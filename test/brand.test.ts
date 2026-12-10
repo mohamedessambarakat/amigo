@@ -47,4 +47,8 @@ describe('brand check', () => {
   it('prompts and skills stay free of em and en dashes', () => {
     for (const f of files(['prompts', 'skills'])) assert.doesNotMatch(readFileSync(f, 'utf8'), /[–—]/, relative(codeRoot, f));
   });
+
+  it('README.md stays free of em dashes', () => {
+    assert.doesNotMatch(readFileSync(join(codeRoot, 'README.md'), 'utf8'), /\u2014/);
+  });
 });

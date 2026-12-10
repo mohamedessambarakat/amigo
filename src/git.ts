@@ -190,9 +190,6 @@ export function freeBranch(repo: string, name: string, taken: ReadonlySet<string
   throw new Error(`Branches ${name} to ${name}-100 are all taken in ${repo}; give the task a more specific title`);
 }
 
-/** A branch amigo made for a task: <type>/..., survey/..., or amigo/... from before branches were named after their task. */
-const TASK_BRANCH_RE = new RegExp(`^refs/heads/(${[...BRANCH_TYPES, 'survey', 'amigo'].join('|')})/`);
-
 export function isGitRepo(path: string): boolean {
   const r = run('git', ['-C', path, 'rev-parse', '--is-inside-work-tree']);
   return r.status === 0 && r.stdout.trim() === 'true';
@@ -255,61 +252,6 @@ export function deleteBranchIfUnused(repo: string, branch: string, baseSha: stri
 export function branchSha(repo: string, branch: string): string | null {
   const r = run('git', ['-C', repo, 'rev-parse', '--verify', '-q', `refs/heads/${branch}`]);
   return r.status === 0 ? r.stdout.trim() : null;
-}
-
-function commitRefExists(repo: string, ref: string): boolean {
-  return run('git', ['-C', repo, 'rev-parse', '-q', '--verify', `${ref}^{commit}`]).status === 0;
-}
-
-/** Origin's default branch ref (origin/HEAD, else origin/main or origin/master), or null when none exists. */
-function originDefaultRef(repo: string): string | null {
-  const head = run('git', ['-C', repo, 'symbolic-ref', '-q', 'refs/remotes/origin/HEAD']).stdout.trim();
-  return [head, 'refs/remotes/origin/main', 'refs/remotes/origin/master'].find((r) => r && commitRefExists(repo, r)) ?? null;
-}
-
-/**
- * Refs for the repo's default branch (local and on origin) that exist as commits, never including `selfBranch`.
- * Checks origin/HEAD (and its local counterpart), then main/master on origin and locally, falling back to the
- * repo's current HEAD branch (and its origin counterpart) when none of those exist.
- */
-function defaultBranchRefs(repo: string, selfBranch?: string): string[] {
-  const selfRef = selfBranch ? `refs/heads/${selfBranch}` : '';
-  const refs: string[] = [];
-  const add = (ref: string | null) => {
-    if (ref && ref !== selfRef && !refs.includes(ref) && commitRefExists(repo, ref)) refs.push(ref);
-  };
-  const origin = originDefaultRef(repo);
-  if (origin) {
-    add(origin);
-    if (origin.startsWith('refs/remotes/origin/')) add(`refs/heads/${origin.slice('refs/remotes/origin/'.length)}`);
-  }
-  if (!refs.some((r) => r.startsWith('refs/heads/'))) {
-    for (const name of ['main', 'master']) {
-      if (commitRefExists(repo, `refs/heads/${name}`)) {
-        add(`refs/heads/${name}`);
-        break;
-      }
-    }
-  }
-  if (!refs.length) {
-    const localHead = run('git', ['-C', repo, 'symbolic-ref', '-q', 'HEAD']).stdout.trim();
-    if (localHead && localHead !== selfRef && !TASK_BRANCH_RE.test(localHead)) {
-      add(localHead);
-      if (localHead.startsWith('refs/heads/')) add(`refs/remotes/origin/${localHead.slice('refs/heads/'.length)}`);
-    }
-  }
-  return refs;
-}
-
-/** Rev-list arguments for a task branch: commits on `branch` excluding `baseSha` and the repo's local/origin default branch. */
-function taskCommitArgs(repo: string, branch: string, baseSha: string): string[] {
-  const excluded = [baseSha, ...defaultBranchRefs(repo, branch)].map((ref) => `^${ref}`);
-  return [`refs/heads/${branch}`, ...excluded];
-}
-
-/** How many non-merge commits a branch has on top of `baseSha` and the repo's default branch. */
-export function commitsAhead(repo: string, branch: string, baseSha: string): number {
-  return Number(runOrThrow('git', ['-C', repo, 'rev-list', '--count', '--no-merges', ...taskCommitArgs(repo, branch, baseSha), '--']).trim());
 }
 
 export function deleteBranch(repo: string, branch: string): void {
