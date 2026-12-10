@@ -10,8 +10,6 @@ import { landTask, mergeTask, prCheck } from './merge.ts';
 import { reportStatus } from './report.ts';
 import { ringWhenReady, sendMessage } from './steer.ts';
 import { localBriefing, runLiveChecks, startBriefing } from './briefing.ts';
-import { adoptLegacyEnv } from './legacy.ts';
-import { migrateHome } from './migrate.ts';
 import { addProject, tangleBranch } from './projects.ts';
 import { syncProjects } from './sync.ts';
 import { closeMember } from './close.ts';
@@ -43,7 +41,6 @@ export const HELP = `amigo: your right hand. Runs the crew.
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
   amigo projects                                    list registered projects
   amigo sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
-  amigo migrate [--live <project>]... [--drop <project>]... [--dry-run]
                                                     convert a home from before this version: projects become clones, the old gate files go
   amigo note <project> <text>                       add a line to a project's notes (every later crew member gets it)
   amigo spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]
@@ -96,7 +93,7 @@ export const HELP = `amigo: your right hand. Runs the crew.
 Data lives in ${'$'}AMIGO_HOME (default ~/.amigo): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['install-skill', 'brief', 'add', 'projects', 'sync', 'migrate', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'capacity', 'away', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['install-skill', 'brief', 'add', 'projects', 'sync', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'capacity', 'away', 'update', 'help'];
 
 function readStdin(what: string): string {
   if (process.stdin.isTTY) throw new Error(`Pass the ${what} on stdin or as a file (see amigo help)`);
@@ -109,15 +106,14 @@ function parse(argv: string[], options: ParseArgsOptionsConfig) {
 
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
 // Commands only amigo may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
-const MANAGING = new Set(['away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'sync', 'migrate', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest']);
+const MANAGING = new Set(['away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest']);
 /** Managing commands a read-only session (another session holds the session lock) may still run; the digest says read-only itself. */
 const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief']);
 const readOnlyOk = (cmd: string, sub: string | undefined): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
 
 export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.env): Promise<number> {
-  // A session the former name started still counts as a crew member, in the home it was started with.
   // A T3 thread's commands and hooks get their home (and a crew member's task) from amigo's thread registry (t3.ts).
-  const env = adoptT3Env(adoptLegacyEnv(rawEnv));
+  const env = adoptT3Env(rawEnv);
   const internal = argv[0]?.startsWith('_') ?? false;
   // -h or --help anywhere asks for the help; nothing else runs.
   const wantsHelp = !internal && argv.some((a) => a === '--help' || a === '-h');
@@ -220,8 +216,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
   }
   const helping = cmd === 'help';
   const removing = cmd === 'install-skill' && rest.includes('--remove');
-  // migrate works on a home in the old layout, which ensureHome refuses.
-  if (!removing && !helping && cmd !== 'migrate' && ensureHome(env)) {
+  if (!removing && !helping && ensureHome(env)) {
     process.stderr.write(
       `Created ${home(env)} (config/, data/, state/, projects/).\nNext: amigo install-skill (or add your agent to ${configPath(env)}, see the README), then: amigo add <git url or path>\n\n`,
     );
@@ -276,12 +271,6 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
       const agent = leadAgent(loadConfig(env), values.agent as string | undefined, env);
       const briefing = startBriefing(agent, env);
       out(amigoPrompt(agent, env, briefing.text, { live: briefing.live }));
-      return 0;
-    }
-
-    case 'migrate': {
-      const { values } = parse(rest, { live: { type: 'string', multiple: true }, drop: { type: 'string', multiple: true }, 'dry-run': { type: 'boolean' } });
-      for (const line of migrateHome(env, { live: values.live as string[] | undefined, drop: values.drop as string[] | undefined, dryRun: Boolean(values['dry-run']) })) out(line);
       return 0;
     }
 

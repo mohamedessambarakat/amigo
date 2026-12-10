@@ -31,7 +31,6 @@ amigo install-skill
 - `npm install -g .` links the `amigo` command to this folder, so keep the folder where it is (`git pull` or `/updateamigo` updates it). Installing straight from GitHub (`npm install -g github:...`) does not work: Node will not run TypeScript from inside `node_modules`.
 - `amigo install-skill` adds every supported agent CLI it finds to your config. amigo itself runs only on Claude Code (its Stop hook runs the watcher and the turn-end guard), so only Claude Code gets `/amigo`, which reloads amigo's instructions inside a session the `amigo` command started; the other agents run crew members. For Claude Code it also installs your commands inside an amigo session: `/catchup`, `/rundown`, `/remember`, `/updateamigo`, `/afk` and `/quiet`. Where T3 Code is installed it also adds one hook to `~/.claude/settings.json` (see [In T3 Code](#in-t3-code)). It prints every file it writes, never overwrites a file it did not write, and `amigo install-skill --remove` takes them out again.
 - Everything amigo stores lives in `~/.amigo/` (`AMIGO_HOME` puts it elsewhere): `config/` (local choices), `data/` (durable records: the project registry, `boss.md`, `learnings.md`, the backlog, briefs and survey reports), `state/` (runtime records, status events, the wake queue, the worktree pool) and `projects/` (amigo's own clones).
-- **Coming from an older amigo?** A home with `config.json` and `projects.json` at its top is refused until you convert it: close every open task, run `amigo migrate --dry-run` to see the plan, then `amigo migrate`. Each registered folder becomes a clone in `~/.amigo/projects/<name>` (registered `no-mistakes` with yolo on; a folder without an origin becomes `local-only`). `--live <project>` records the old folder as its live install, `--drop <project>` leaves one out. The old gate files are dropped; task history moves to `state/tasks/`.
 
 ## Add your projects
 
@@ -102,8 +101,6 @@ amigo: your right hand. Runs the crew.
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
   amigo projects                                    list registered projects
   amigo sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
-  amigo migrate [--live <project>]... [--drop <project>]... [--dry-run]
-                                                    convert a home from before this version: projects become clones, the old gate files go
   amigo note <project> <text>                       add a line to a project's notes (every later crew member gets it)
   amigo spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]
                                                     start a crew member; the brief comes from stdin unless --brief-file is given. A build's
