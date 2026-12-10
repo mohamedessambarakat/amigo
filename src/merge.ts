@@ -126,7 +126,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   let added = landed.added;
   let unscanned = landed.unscanned.map((u) => u.file);
   if (landed.merges.length || landed.unscanned.length) {
-    refreshRemote(cwd);
+    refreshRemote(cwd, env);
     const local = localAdded(cwd, view.baseRefOid, checks.head, { merges: landed.merges, files: landed.unscanned });
     added = [...added, ...local.added];
     unscanned = local.unscanned;

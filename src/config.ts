@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { clonePath, configDir, configPath, dataDir, projectsDir, projectsPath, stateDir } from './paths.ts';
 
@@ -193,6 +193,12 @@ export function findProject(projects: Project[], name: string): Project {
   if (!p) throw new Error(`Unknown project "${name}". Known: ${projects.map((x) => x.name).join(', ') || '(none yet: amigo add <git url or path>)'}`);
   return p;
 }
+
+/** Do two clone sources name the same place (a local path compared as a real path, a URL as written, less trailing slashes)? */
+export const sameSource = (a: string, b: string): boolean => {
+  const n = (s: string) => (isAbsolute(s) ? (process.platform === 'win32' ? resolve(s).toLowerCase() : resolve(s)) : s.replace(/\/+$/, ''));
+  return n(a) === n(b);
+};
 
 /** A project name from a clone source: "https://github.com/me/My App.git" -> "my-app". */
 export function nameFromSource(source: string): string {

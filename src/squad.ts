@@ -263,7 +263,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     if (!existsSync(project.path)) throw new Error(`The clone of ${project.name} is missing at ${project.path}. Add the project again: amigo add ${project.source} --name ${project.name}`);
     const repo = project.path;
     const taken = new Set(listTasks(env).flatMap((t) => (t.status !== 'closed' && t.repo === repo && t.branch ? [t.branch] : [])));
-    branch = freeBranch(repo, branchName(input.kind === 'survey' ? 'survey' : (input.type as string), title), taken);
+    branch = freeBranch(repo, branchName(input.kind === 'survey' ? 'survey' : (input.type as string), title), taken, env);
   }
   let id = item ? item.id : newId(title, nextMemberNumber(env));
   if (item && !opts.dryRun && !claimTaskDir(id, env)) throw new Error(`A task named ${id} already exists (see amigo status ${id})`);

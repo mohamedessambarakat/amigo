@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { sleepSync } from './fsx.ts';
+import { loadProjects, sameSource } from './config.ts';
 import { projectsDir, worktreePoolDir } from './paths.ts';
 import { run, runOrThrow, type RunOptions, type RunResult } from './proc.ts';
 
@@ -35,6 +36,23 @@ export function liveProblem(clone: string, live: string, env: NodeJS.ProcessEnv 
   const theirs = common(live);
   if (mine && theirs && samePath(mine, theirs)) return "it shares the git directory of amigo's own clone of the project (it is the clone, or one of its worktrees)";
   return null;
+}
+
+/** The refspec every fetch into a clone names: origin's branches into refs/remotes/origin. */
+export const DEFAULT_FETCH_REFSPEC = '+refs/heads/*:refs/remotes/origin/*';
+
+/** The source a registered project's clone was made from (the registry's, never the clone's own config), or null for a clone amigo does not manage. */
+export function registeredSource(clone: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  return loadProjects(env).find((p) => samePath(p.path, clone))?.source ?? null;
+}
+
+/**
+ * The arguments that name what a fetch into `clone` fetches: the registered source URL and the default refspec, so the clone's
+ * configured remote.origin.url and fetch refspecs are never used (a crew member can write them). A clone amigo does not manage keeps `origin`.
+ */
+export function originFetchArgs(clone: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const source = registeredSource(clone, env);
+  return source ? [source, DEFAULT_FETCH_REFSPEC] : ['origin'];
 }
 
 /** Is `path` the folder `parent` or somewhere inside it? */
@@ -104,7 +122,7 @@ const bool = (v: string): boolean => /^(true|false|yes|no|on|off|0|1)$/i.test(v)
  * git) and the value, and says whether that setting is allowed. What real clones carry: `core.repositoryformatversion|filemode|bare|
  * logallrefupdates|symlinks|ignorecase`, `remote.<n>.url|fetch` (also for no-mistakes' own `no-mistakes` remote, which holds a local
  * path) and `branch.<n>.remote|merge`. Added, and clearly inert: `core.precomposeunicode|longpaths|autocrlf|eol` (platform settings
- * git itself writes), `extensions.worktreeconfig|objectformat`, `remote.<n>.pushurl|promisor|partialclonefilter`, `branch.<n>.rebase`,
+ * git itself writes), `extensions.worktreeconfig|objectformat`, `remote.<n>.pushurl`, `branch.<n>.rebase`,
  * `user.name|email`, `init.defaultbranch`, an LFS install (the exact filter values, `lfs.repositoryformatversion`).
  *   - core.hooksPath and a boolean core.fsmonitor are allowed because every git call amigo makes overrides them (see SAFE_GIT_CONFIG): husky sets the first.
  *   - Remote URLs must not name a `<x>::` helper transport or a UNC share; at run time only https, http, ssh and file are allowed at all.
@@ -115,7 +133,7 @@ const ALLOWED_CONFIG: readonly ((key: string, value: string) => boolean)[] = [
   (k, v) => k === 'core.fsmonitor' && bool(v),
   (k) => k === 'extensions.worktreeconfig' || k === 'extensions.objectformat',
   (k, v) => /^remote\..+\.(url|pushurl)$/.test(k) && !unsafeUrl(v),
-  (k) => /^remote\..+\.(fetch|promisor|partialclonefilter)$/.test(k),
+  (k) => /^remote\..+\.fetch$/.test(k), // and only in the default form: see configProblem
   (k, v) => /^branch\..+\.remote$/.test(k) && !unsafeUrl(v),
   (k) => /^branch\..+\.(merge|rebase)$/.test(k),
   (k) => k === 'user.name' || k === 'user.email' || k === 'init.defaultbranch',
@@ -130,16 +148,26 @@ const ALLOWED_CONFIG: readonly ((key: string, value: string) => boolean)[] = [
  * setting that is not on the list may make git run a program, or write outside the clone, as amigo's lead, the next time amigo
  * checks out, merges, diffs or fetches there. Names the first such key.
  */
-export function configProblem(gitArgs: string[], where: string): string | null {
+export function configProblem(gitArgs: string[], where: string, clone?: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const r = run('git', [...gitArgs, 'config', '--list', '--show-scope', '-z']);
   if (r.error || r.status !== 0) return `could not read the git config of ${where} (${(r.error?.message || r.stderr || r.stdout).trim()}); refusing to run git there`;
   const tokens = r.stdout.split('\0');
+  const source = clone ? registeredSource(clone, env) : null;
+  const sameUrl = (a: string, b: string): boolean => sameSource(a.replace(/\.git$/, ''), b.replace(/\.git$/, ''));
   for (let i = 0; i + 1 < tokens.length; i += 2) {
     if (tokens[i] !== 'local' && tokens[i] !== 'worktree') continue;
     const entry = tokens[i + 1] as string;
     const nl = entry.indexOf('\n');
     const key = nl < 0 ? entry : entry.slice(0, nl);
     const value = nl < 0 ? '' : entry.slice(nl + 1);
+    // The URL a registered project's origin must name, and the one fetch refspec of each remote: a clone that says otherwise was changed.
+    const lower = key.toLowerCase();
+    const fetchOf = /^remote\.(.+)\.fetch$/i.exec(key);
+    const changed = (lower === 'remote.origin.url' && source !== null && !sameUrl(value, source) ? `which differs from the project's registered source` : '') ||
+      (fetchOf && value !== `+refs/heads/*:refs/remotes/${fetchOf[1]}/*` ? `which is not the default refspec +refs/heads/*:refs/remotes/${fetchOf[1]}/*` : '');
+    if (changed) {
+      return `refusing to run git in ${where}: its git config sets ${key}, ${changed}, so a fetch would not be the project's own. Inspect it in ${tokens[i] === 'worktree' ? 'config.worktree' : '.git/config'}, and if it is not wanted put it back with \`git -C "${where}" config ${key} <the registered value>\`, then try again. Nothing was run.`;
+    }
     if (!ALLOWED_CONFIG.some((allowed) => allowed(key.toLowerCase(), value))) {
       return `refusing to run git in ${where}: its git config sets ${key}, which is not on amigo's list of settings it runs git with (a setting like it can make git run a program, or write outside the clone, as the lead; a crew member can write that config from its worktree). Inspect it in ${tokens[i] === 'worktree' ? 'config.worktree' : '.git/config'}, and if it is not wanted remove it with \`git -C "${where}" config --unset-all ${key}\`, then try again. Nothing was run.`;
     }
@@ -148,13 +176,13 @@ export function configProblem(gitArgs: string[], where: string): string | null {
 }
 
 /** Throws configProblem's refusal. `gitArgs` are the leading git arguments that select the repo (-C <dir>, or --git-dir and --work-tree). */
-export function assertConfigSafe(gitArgs: string[], where: string): void {
-  const problem = configProblem(gitArgs, where);
+export function assertConfigSafe(gitArgs: string[], where: string, clone?: string, env: NodeJS.ProcessEnv = process.env): void {
+  const problem = configProblem(gitArgs, where, clone, env);
   if (problem) throw new Error(problem);
 }
 
 /** configProblem for the clone itself. */
-export const cloneConfigProblem = (clone: string): string | null => configProblem(['-C', clone], clone);
+export const cloneConfigProblem = (clone: string, env: NodeJS.ProcessEnv = process.env): string | null => configProblem(['-C', clone], clone, clone, env);
 
 /**
  * The git dir `git worktree add` made for a worktree, found from the repo's own records (each <common>/worktrees/<name>/gitdir
@@ -198,7 +226,7 @@ export interface WorktreeOptions extends RunOptions {
 export function worktreeRun(repo: string, worktree: string, args: string[], opts: WorktreeOptions = {}): RunResult {
   const { gitDir, ...runOpts } = opts;
   assertWorktreeIntact(repo, worktree, gitDir);
-  assertConfigSafe(worktreeGitArgs(repo, worktree, [], gitDir), worktree);
+  assertConfigSafe(worktreeGitArgs(repo, worktree, [], gitDir), worktree, repo);
   return run('git', worktreeGitArgs(repo, worktree, args, gitDir), runOpts);
 }
 
@@ -206,7 +234,7 @@ export function worktreeRun(repo: string, worktree: string, args: string[], opts
 export function worktreeGit(repo: string, worktree: string, args: string[], opts: WorktreeOptions = {}): string {
   const { gitDir, ...runOpts } = opts;
   assertWorktreeIntact(repo, worktree, gitDir);
-  assertConfigSafe(worktreeGitArgs(repo, worktree, [], gitDir), worktree);
+  assertConfigSafe(worktreeGitArgs(repo, worktree, [], gitDir), worktree, repo);
   return runOrThrow('git', worktreeGitArgs(repo, worktree, args, gitDir), runOpts);
 }
 
@@ -336,10 +364,10 @@ export function branchName(type: string, title: string): string {
 }
 
 /** The branch names `repo` already has: local, origin's as it is now (ls-remote), and the tracking refs from its last fetch. */
-function branchNames(repo: string): Set<string> {
+function branchNames(repo: string, env: NodeJS.ProcessEnv): Set<string> {
   const names = new Set<string>();
   // origin is asked directly because the tracking refs can be stale; if it cannot be reached, the tracking refs are all there is.
-  const remote = run('git', ['-C', repo, 'ls-remote', '--heads', 'origin'], { timeoutMs: 60_000 });
+  const remote = run('git', ['-C', repo, 'ls-remote', '--heads', originFetchArgs(repo, env)[0] as string], { timeoutMs: 60_000 });
   for (const line of remote.status === 0 ? remote.stdout.split(/\r?\n/) : []) {
     const ref = line.split('\t')[1];
     if (ref?.startsWith('refs/heads/')) names.add(ref.slice('refs/heads/'.length));
@@ -356,8 +384,8 @@ function branchNames(repo: string): Set<string> {
  * `name`, else name-2, name-3...: the first that no branch of `repo` (local or origin's) and nothing in `taken` holds. Git
  * cannot keep a/b beside a or a/b/c, so a name also counts as taken when an existing one is a folder of it or inside it.
  */
-export function freeBranch(repo: string, name: string, taken: ReadonlySet<string>): string {
-  const names = new Set([...branchNames(repo), ...taken]);
+export function freeBranch(repo: string, name: string, taken: ReadonlySet<string>, env: NodeJS.ProcessEnv = process.env): string {
+  const names = new Set([...branchNames(repo, env), ...taken]);
   const type = name.split('/')[0] as string;
   if (names.has(type)) throw new Error(`${repo} has a branch named "${type}", so git cannot make ${name} beside it. Rename or delete that branch, or pick another --type.`);
   const used = (b: string) => [...names].some((n) => n === b || b.startsWith(`${n}/`) || n.startsWith(`${b}/`));

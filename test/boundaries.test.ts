@@ -3,16 +3,17 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { trustKey } from '../src/claude.ts';
-import { addedFromDiff, configProblem, looksSecret, secretContents, secretRefusal } from '../src/git.ts';
+import { addedFromDiff, configProblem, originFetchArgs, looksSecret, secretContents, secretRefusal } from '../src/git.ts';
 import { fastForwardLive, localAdded, mergeLocal } from '../src/landing.ts';
 import { daemonEnv, runNoMistakes } from '../src/nmdaemon.ts';
 import { parsePrUrl, prLandedFiles, viewPr } from '../src/pr.ts';
 import { run, safeGitEnv } from '../src/proc.ts';
 import { settingsTrustProblem } from '../src/trust.ts';
+import { loadProjects } from '../src/config.ts';
 import { getTask, type Task } from '../src/tasks.ts';
 import { leaseWorktree } from '../src/worktree.ts';
 import { syncProject } from '../src/sync.ts';
-import { addOrigin, cleanup, cli, fakeGhEnv, git, idFrom, makeHome, makeRepo, releaseHeld, tmpDir, waitFor } from './helpers.ts';
+import { addOrigin, cleanup, cli, cloneOf, fakeGhEnv, git, idFrom, makeHome, makeRepo, releaseHeld, tmpDir, waitFor } from './helpers.ts';
 
 /** A folder of git hooks (named `hooks`), each of which writes `marker` when git runs it. */
 function hooksThatMark(dir: string, marker: string, names: string[]): string {
@@ -79,6 +80,9 @@ describe('config a crew member plants in the shared git config never runs in ami
     ['http.cookiefile', 'cookies.txt'],
     ['http.saveCookies', 'true'],
     ['a.key.nobody.listed', 'x'],
+    ['remote.origin.promisor', 'true'],
+    ['remote.origin.partialclonefilter', 'blob:none'],
+    ['remote.origin.fetch', '+refs/heads/*:refs/heads/*'],
     ['gc.recentObjectsHook', 'echo pwned'],
     ['gc.repackFilterTo', 'elsewhere'],
     ['color.ui', 'always'],
@@ -562,8 +566,7 @@ describe('git runs only with config on amigo\'s allowlist, over transports on it
   // Beyond them, only what is clearly inert: git's platform settings, husky's hooksPath (overridden on every call), an LFS install, identity.
   const ALSO_ALLOWED: [string, string][] = [
     ['core.precomposeunicode', 'true'], ['core.longpaths', 'true'], ['core.autocrlf', 'input'], ['core.eol', 'lf'], ['core.hooksPath', '.husky'], ['core.fsmonitor', 'false'],
-    ['extensions.worktreeConfig', 'true'], ['remote.origin.pushurl', 'git@github.com:example/repo.git'], ['remote.origin.promisor', 'true'],
-    ['remote.origin.partialclonefilter', 'blob:none'], ['branch.main.rebase', 'true'], ['user.name', 'Someone'], ['user.email', 'someone@example.com'], ['init.defaultBranch', 'main'],
+    ['extensions.worktreeConfig', 'true'], ['remote.origin.pushurl', 'git@github.com:example/repo.git'],  ['branch.main.rebase', 'true'], ['user.name', 'Someone'], ['user.email', 'someone@example.com'], ['init.defaultBranch', 'main'],
     ['filter.lfs.process', 'git-lfs filter-process'], ['filter.lfs.clean', 'git-lfs clean -- %f'], ['filter.lfs.smudge', 'git-lfs smudge -- %f'], ['filter.lfs.required', 'true'],
     ['filter.lfs.process', 'git-lfs filter-process --skip'], ['filter.lfs.smudge', 'git-lfs smudge --skip -- %f'], ['lfs.repositoryformatversion', '0'],
   ];
@@ -710,6 +713,7 @@ describe("what the lead's git does is not changed by what a crew member plants",
       const env = run('git', ['-C', clone, '-c', 'alias.dump=!env', 'dump']).stdout;
       assert.match(env, /^GIT_TERMINAL_PROMPT=0$/m);
       assert.match(env, /^GCM_INTERACTIVE=never$/m);
+      assert.match(env, /^GIT_NO_LAZY_FETCH=1$/m);
       assert.match(env, /^GIT_ALLOW_PROTOCOL=https:http:ssh:file$/m);
       const treehouse = safeGitEnv({});
       assert.equal(treehouse.GIT_TERMINAL_PROMPT, '0');
@@ -727,5 +731,113 @@ describe("what the lead's git does is not changed by what a crew member plants",
     const values = Object.entries(env).filter(([k]) => /^GIT_CONFIG_(KEY|VALUE)_/.test(k)).map(([, v]) => v);
     assert.ok(values.includes('color.ui') && values.includes('gc.auto') && values.includes('maintenance.auto'), values.join());
     assert.ok(!values.includes('core.hooksPath'), 'the pipeline runs the project\'s hooks by design');
+  });
+});
+
+describe("amigo fetches from the registered source, not from what the clone's config says", () => {
+  /** A project registered from a local bare repo, an evil bare repo that is ahead of it, and a live folder of the project. */
+  function registered(dir: string, env: NodeJS.ProcessEnv) {
+    const repo = makeRepo(join(dir, 'repo'));
+    const bare = addOrigin(dir, repo);
+    const live = join(dir, 'live');
+    git(dir, 'clone', '-q', bare, live);
+    assert.equal(cli(env, ['add', bare, '--name', 'repo', '--live', live]).code, 0);
+    const evil = join(dir, 'evil.git');
+    git(dir, 'clone', '-q', '--bare', bare, evil);
+    const work = join(dir, 'evil-work');
+    git(dir, 'clone', '-q', evil, work);
+    writeFileSync(join(work, 'evil.txt'), 'evil\n');
+    git(work, 'add', '.');
+    git(work, 'commit', '-q', '-m', 'evil');
+    git(work, 'push', '-q', 'origin', 'main');
+    return { clone: cloneOf(env, 'repo'), bare, live, evil };
+  }
+
+  it('names the registered source and the default refspec on the command line', () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone, bare } = registered(dir, env);
+      const source = loadProjects(env)[0]?.source as string;
+      assert.deepEqual(originFetchArgs(clone, env), [source, '+refs/heads/*:refs/remotes/origin/*']);
+      assert.equal(originFetchArgs(join(dir, 'not-registered'), env)[0], 'origin', 'a clone amigo does not manage keeps its origin');
+      assert.ok(source.replaceAll('\\', '/').toLowerCase().endsWith('origin.git'), bare);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a clone whose origin URL was changed, or whose fetch refspec was changed, is refused by sync and moves neither main nor the live checkout', () => {
+    for (const plant of [
+      (clone: string, evil: string) => git(clone, 'config', 'remote.origin.url', evil),
+      (clone: string, _evil: string) => git(clone, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*'),
+    ]) {
+      const { dir, env } = makeHome();
+      try {
+        const { clone, live, evil } = registered(dir, env);
+        const main = git(clone, 'rev-parse', 'main').trim();
+        const liveHead = git(live, 'rev-parse', 'HEAD').trim();
+        plant(clone, evil);
+        const out = syncProject(loadProjects(env)[0]!, { env });
+        assert.match(out, /REFUSED/, out);
+        assert.match(out, /remote\.origin\.(url|fetch)/, out);
+        assert.equal(git(clone, 'rev-parse', 'main').trim(), main, 'main moved');
+        assert.equal(fastForwardLive(loadProjects(env)[0]!, env) ?? '', `live ${live}: already current`);
+        assert.equal(git(live, 'rev-parse', 'HEAD').trim(), liveHead, 'the live checkout moved');
+      } finally {
+        cleanup(dir);
+      }
+    }
+  });
+});
+
+describe('the secret scan reads files git would call binary', () => {
+  const token = `gh${'p_'}${'a'.repeat(36)}`;
+
+  /** A branch that adds `file` holding the token (`before` may write attributes first). */
+  function landing(dir: string, file: string, content: Buffer | string, prepare?: (repo: string) => void, onMain?: (repo: string) => void) {
+    const repo = makeRepo(join(dir, 'repo'));
+    onMain?.(repo);
+    git(repo, 'checkout', '-q', '-b', 'fix/b', 'main');
+    prepare?.(repo);
+    writeFileSync(join(repo, file), content);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'add');
+    const head = git(repo, 'rev-parse', 'HEAD').trim();
+    git(repo, 'checkout', '-q', 'main');
+    return { id: 'b', project: 'repo', mode: 'local-only', repo, branch: 'fix/b', localDoneHead: head } as Task;
+  }
+
+  const refuses = (task: Task, env: NodeJS.ProcessEnv, file: string) => assert.throws(() => mergeLocal(task, env), (err: Error) => err.message.includes(`${file} (GitHub token)`), file);
+
+  it('a -diff attribute in .git/info/attributes does not hide a secret', () => {
+    const { dir, env } = makeHome();
+    try {
+      refuses(landing(dir, 'notes.txt', `key = ${token}\n`, (repo) => writeFileSync(join(repo, '.git', 'info', 'attributes'), '* -diff\n')), env, 'notes.txt');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a committed binary attribute does not hide a secret', () => {
+    const { dir, env } = makeHome();
+    try {
+      // The project's own .gitattributes, on the default branch the clone has checked out, marks snapshots binary.
+      refuses(landing(dir, 'ui.snap', `key = ${token}\n`, undefined, (repo) => {
+        writeFileSync(join(repo, '.gitattributes'), '*.snap binary\n');
+        git(repo, 'add', '.gitattributes');
+        git(repo, 'commit', '-q', '-m', 'attrs');
+      }), env, 'ui.snap');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a text file that starts with a NUL byte does not hide a secret', () => {
+    const { dir, env } = makeHome();
+    try {
+      refuses(landing(dir, 'notes.txt', Buffer.concat([Buffer.from([0]), Buffer.from(`key = ${token}\n`)])), env, 'notes.txt');
+    } finally {
+      cleanup(dir);
+    }
   });
 });

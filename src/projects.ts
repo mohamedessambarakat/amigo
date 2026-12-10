@@ -1,6 +1,6 @@
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { DELIVERY_MODES, DEFAULT_MODE, findProject, loadProjects, nameFromSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
+import { DELIVERY_MODES, DEFAULT_MODE, findProject, loadProjects, nameFromSource, sameSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
 import { withLock } from './fsx.ts';
 import { liveProblem } from './git.ts';
 import { clonePath, lockPath } from './paths.ts';
@@ -47,10 +47,6 @@ function checkLive(live: string | undefined): string | undefined {
   return abs;
 }
 
-const sameSource = (a: string, b: string): boolean => {
-  const n = (s: string) => (isAbsolute(s) ? (process.platform === 'win32' ? resolve(s).toLowerCase() : resolve(s)) : s.replace(/\/+$/, ''));
-  return n(a) === n(b);
-};
 
 /** What deleting a clone would lose: uncommitted changes, or commits that no remote branch has (a local-only project lands work only in its clone). */
 function unlandedWork(clone: string): string[] {

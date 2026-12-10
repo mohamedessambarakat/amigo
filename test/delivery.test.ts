@@ -9,7 +9,7 @@ import { mergeLocal } from '../src/landing.ts';
 import { inboxBody, pendingMessages, writeInbox } from '../src/steer.ts';
 import { getTask, type Task } from '../src/tasks.ts';
 import { scan } from '../src/watch.ts';
-import { addOrigin, branchOf, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubOrigin, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
+import { addOrigin, branchOf, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubSource, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
 
 const BRIEF = "Title: Write the file\n## Boss's intent\nwrite the member output file\n## amigo spec\nKeep it to one file.\n";
 
@@ -225,8 +225,8 @@ describe('direct-PR delivery, merge and cleanup', () => {
       const live = join(dir, 'live');
       git(dir, 'clone', '-q', bare, live);
       const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, AMIGO_MERGE_RETRY_MS: '50' };
-      assert.equal(cli(env, ['add', bare, '--name', 'repo', '--mode', 'direct-PR', '--live', live]).code, 0);
-      githubOrigin(cloneOf(env, 'repo'), bare);
+      const source = githubSource(bare);
+      assert.equal(cli(env, ['add', source, '--name', 'repo', '--mode', 'direct-PR', '--live', live]).code, 0);
       const clone = cloneOf(env, 'repo');
 
       // A crew member that reports its PR without pushing is refused, and reads blocked with the reason.
@@ -250,7 +250,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       assert.match(cli(env, ['merge', id]).err, /merges only when the Boss says "merge it"/);
       assert.match(cli(env, ['merge', id, '--boss']).err, /refusing to merge [\s\S]*check 'test' is not green/);
       assert.match(cli(env, ['merge', id, '--allow-red', 'test']).err, /needs a current, explicit instruction from the Boss/);
-      assert.equal(cli(env, ['add', bare, '--name', 'repo', '--yolo']).code, 0);
+      assert.equal(cli(env, ['add', source, '--name', 'repo', '--yolo']).code, 0);
       assert.match(cli(env, ['merge', id, '--boss', '--expected-head', 'f'.repeat(40)]).err, /not the expected f{40}/);
       assert.equal(getTask(id, env)?.merge, undefined, 'nothing was recorded');
 
@@ -335,8 +335,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       git(dir, 'clone', '-q', bare, live);
       writeFileSync(join(live, 'a.txt'), 'local edit\n');
       const env = { ...base, ...gh.env, FAKE_GH_PR: prFile };
-      cli(env, ['add', bare, '--name', 'repo', '--mode', 'direct-PR', '--live', live]);
-      githubOrigin(cloneOf(env, 'repo'), bare);
+      cli(env, ['add', githubSource(bare), '--name', 'repo', '--mode', 'direct-PR', '--live', live]);
       const id = idFrom(cli(env, ['spawn', '--project', 'repo'], BRIEF).out);
       assert.equal((await waitFor(id, env, ['done', 'blocked', 'failed'])).status, 'done');
       const head = git(cloneOf(env, 'repo'), 'rev-parse', branchOf(env, id)).trim();
@@ -367,8 +366,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       const repo = makeRepo(join(dir, 'repo'));
       const bare = addOrigin(dir, repo);
       const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, AMIGO_PR_POLL_SECS: '0', AMIGO_SIGNAL_GRACE_SECS: '0' };
-      cli(env, ['add', bare, '--name', 'repo', '--mode', 'direct-PR']);
-      githubOrigin(cloneOf(env, 'repo'), bare);
+      cli(env, ['add', githubSource(bare), '--name', 'repo', '--mode', 'direct-PR']);
       const id = idFrom(cli(env, ['spawn', '--project', 'repo'], BRIEF).out);
       assert.equal((await waitFor(id, env, ['done', 'blocked', 'failed'])).status, 'done');
       const head = git(cloneOf(env, 'repo'), 'rev-parse', branchOf(env, id)).trim();
