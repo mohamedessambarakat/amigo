@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadProjects } from '../src/config.ts';
 import { prWatch } from '../src/merge.ts';
+import { renderBrief } from '../src/delivery.ts';
 import { codeRoot } from '../src/paths.ts';
 import { verifyMergeable } from '../src/pr.ts';
 import { syncProject } from '../src/sync.ts';
@@ -808,5 +809,13 @@ describe('a close taken over never tears out a slot that is no longer the task\'
     } finally {
       cleanup(dir);
     }
+  });
+});
+
+describe('the no-mistakes brief tells the crew what to do after a pipeline rebase', () => {
+  it('names git checkout --detach, not axi sync', () => {
+    const text = renderBrief({ id: '3-x', project: 'web', mode: 'no-mistakes', branch: 'fix/x', clone: '/home/projects/web', intent: 'the ask', spec: 'the spec', dataDir: '/d/3-x', statusFile: '/s/3-x/status', inboxDir: '/s/3-x/inbox' });
+    assert.match(text, /rebase[\s\S]*git checkout --detach <pushed sha>/);
+    assert.doesNotMatch(text, /axi sync/);
   });
 });
