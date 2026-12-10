@@ -34,7 +34,14 @@ if (args[0] === 'pr' && args[1] === 'create') {
 // A pull request whose live state is a JSON file (FAKE_GH_PR): `pr view` prints it, `pr merge` merges it. With FAKE_GH_ORIGIN (a bare
 // repo), a merge moves that repo's main to the PR head, as a fast-forward merge on GitHub would.
 const prFile = process.env.FAKE_GH_PR;
-const readPr = () => JSON.parse(readFileSync(prFile, 'utf8'));
+// A PR file without headRefOid has the tip of its headRefName branch in FAKE_GH_ORIGIN, as on GitHub (the PR head is the pushed branch).
+const readPr = () => {
+  const pr = JSON.parse(readFileSync(prFile, 'utf8'));
+  if (!pr.headRefOid && process.env.FAKE_GH_ORIGIN && pr.headRefName) {
+    pr.headRefOid = execFileSync('git', ['--git-dir', process.env.FAKE_GH_ORIGIN, 'rev-parse', `refs/heads/${pr.headRefName}`], { encoding: 'utf8' }).trim();
+  }
+  return pr;
+};
 if (args[0] === 'pr' && args[1] === 'view' && prFile) {
   const pr = readPr();
   // FAKE_GH_UNKNOWN_READS: the first N reads say mergeable UNKNOWN, as while GitHub is still computing it.

@@ -94,14 +94,14 @@ describe('crew members cannot reach managing commands by blanking their environm
 });
 
 /** A direct-PR project whose origin is github.com/example/repo (really a local bare repo), with the fake gh answering from `prFile`. */
-function prProject(extra: NodeJS.ProcessEnv = {}) {
+function prProject(extra: NodeJS.ProcessEnv = {}, mode = 'direct-PR') {
   const { dir, env: base } = makeHome();
   const gh = fakeGhEnv(dir);
   const prFile = join(dir, 'pr.json');
   const repo = makeRepo(join(dir, 'repo'));
   const bare = addOrigin(dir, repo);
   const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, AMIGO_MERGE_RETRY_MS: '50', ...extra };
-  assert.equal(cli(env, ['add', bare, '--name', 'repo', '--mode', 'direct-PR', '--yolo']).code, 0);
+  assert.equal(cli(env, ['add', bare, '--name', 'repo', '--mode', mode, '--yolo']).code, 0);
   githubOrigin(cloneOf(env, 'repo'), bare);
   return { dir, env, prFile, bare, clone: cloneOf(env, 'repo') };
 }
@@ -178,6 +178,50 @@ describe('a PR is tied to the task that reported it', () => {
       assert.match(cli(p.env, ['merge', unpushed, '--boss', '--pr', 'https://github.com/example/repo/pull/7']).err, /no accepted PR head/);
     } finally {
       cleanup(p.dir);
+    }
+  });
+});
+
+describe('a no-mistakes done is judged against the PR the pipeline pushed', () => {
+  const NM_BRIEF = BRIEF.replace('write the member output file', 'write the member output file MODE:nmship MODE:pipelinefix');
+  const noHead = (more: object = {}): string => JSON.stringify({ ...JSON.parse(openPr('x')), headRefOid: undefined, ...more });
+
+  it('accepts a PR whose head holds pipeline fix commits past the worktree HEAD, records the live head and merges it', async () => {
+    const p = prProject({}, 'no-mistakes');
+    try {
+      writeFileSync(p.prFile, noHead());
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], NM_BRIEF).out);
+      const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(t.status, 'done', t.summary);
+      const local = git(t.worktree as string, 'rev-parse', 'HEAD').trim();
+      const live = git(p.bare, 'rev-parse', BRANCH).trim();
+      assert.notEqual(live, local, 'the pipeline pushed a commit this worktree does not have');
+      assert.equal(t.prHead, live, 'the live PR head is what was accepted, never the old local HEAD');
+      const merged = cli(p.env, ['merge', id]);
+      assert.equal(merged.code, 0, merged.err);
+      assert.equal(getTask(id, p.env)?.merge?.head, live);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('refuses, with a no-mistakes message, when the live PR cannot be read or is not a descendant of the worktree HEAD', async () => {
+    for (const [pr, why] of [
+      [null, /done refused: could not read .*pull\/7 .*in no-mistakes mode/],
+      [noHead({ headRefOid: 'a'.repeat(40) }), /done refused: .*is not a descendant of your HEAD/],
+    ] as const) {
+      const p = prProject({}, 'no-mistakes');
+      try {
+        if (pr) writeFileSync(p.prFile, pr);
+        const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], NM_BRIEF).out);
+        const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+        assert.equal(t.status, 'blocked');
+        assert.match(t.summary ?? '', why);
+        assert.doesNotMatch(t.summary ?? '', /git push/, 'the no-mistakes contract never tells the crew member to push');
+        assert.equal(t.prHead, undefined);
+      } finally {
+        cleanup(p.dir);
+      }
     }
   });
 });
