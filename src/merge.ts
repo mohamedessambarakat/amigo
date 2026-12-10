@@ -133,7 +133,7 @@ export function afterMerge(id: string, env: NodeJS.ProcessEnv = process.env): st
   if (!t.merge) throw new Error(`${id} has no confirmed merge`);
   const out: string[] = [];
   const p = loadProjects(env).find((x) => x.name === t.project);
-  if (p && t.mode !== 'local-only') out.push(`clone: ${syncProject(p)}`);
+  if (p && t.mode !== 'local-only') out.push(`clone: ${syncProject(p, { env })}`);
   const live = p ? fastForwardLive(p) : null;
   if (live) out.push(live);
   if (t.status === 'closed') return out;
