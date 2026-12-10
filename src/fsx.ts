@@ -1,10 +1,19 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { stateDir } from './paths.ts';
 
 export function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
+
+/** A hook must never break the session: its errors go to state/hook-errors.log, one timestamped line each. */
+export function logHookError(env: NodeJS.ProcessEnv, line: string): void {
+  mkdirSync(stateDir(env), { recursive: true });
+  appendFileSync(join(stateDir(env), 'hook-errors.log'), `${new Date().toISOString()} ${line}\n`);
+}
+
+export const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
 export function readJson<T>(path: string, fallback: T): T {
   try {

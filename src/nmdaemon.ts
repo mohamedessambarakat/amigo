@@ -1,8 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
-import { resolveExecutable } from './command.ts';
+import { join, resolve } from 'node:path';
+import { isCmdShim, resolveExecutable } from './command.ts';
 import { readJson, sleepSync, withLock, writeJsonAtomic } from './fsx.ts';
 import { lockPath, stateDir } from './paths.ts';
 import { listTasks, type Task } from './tasks.ts';
@@ -61,11 +61,15 @@ function nmCommand(env: NodeJS.ProcessEnv): NmCommand | null {
   if (o && /\.(m|c)?js$/i.test(o)) return existsSync(o) ? { file: process.execPath, pre: [o] } : null;
   const file = resolveExecutable(o || 'no-mistakes', env);
   if (!file) return null;
-  if (process.platform === 'win32' && /^\.(cmd|bat)$/i.test(extname(file))) return { file: env.ComSpec || 'cmd.exe', pre: [], shim: file };
+  if (isCmdShim(file)) return { file: env.ComSpec || 'cmd.exe', pre: [], shim: file };
   return { file, pre: [] };
 }
 
-/** Quote one argument for a Windows command line (the CommandLineToArgvW rules). */
+/**
+ * Quote one argument for a Windows command line (the CommandLineToArgvW rules): it escapes `"` and keeps `%`, which
+ * quoteForCmd (command.ts) refuses. They stay separate because these lines also go to programs that parse their own argv,
+ * not only to cmd.exe.
+ */
 export function quoteWinArg(a: string): string {
   if (a && !/[\s"]/.test(a)) return a;
   return `"${a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;

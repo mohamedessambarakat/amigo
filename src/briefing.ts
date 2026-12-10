@@ -36,11 +36,8 @@ export function defaultLive(project: Project, env: NodeJS.ProcessEnv): LiveComma
   return DEFAULT_LIVE.map((args) => ({ kind: 'gh' as const, file: gh, args: [...args], label: `gh ${args.join(' ')}` }));
 }
 
-/**
- * The live commands to run for a project. Its own commands run only once the user confirmed them (confirm-gates, which needs a
- * terminal): they are shell commands that start in the project folder at every amigo start. Otherwise `skipped` says so.
- */
-export function livePlan(project: Project, env: NodeJS.ProcessEnv): { commands: LiveCommand[]; skipped?: string } {
+/** The live commands to run for a project: its own `liveCommands` (shell commands that start in the project folder at every amigo start), else the defaults. */
+export function livePlan(project: Project, env: NodeJS.ProcessEnv): { commands: LiveCommand[] } {
   if (project.liveCommands === undefined) return { commands: defaultLive(project, env) };
   if (!project.liveCommands.length) return { commands: [] };
   return { commands: project.liveCommands.map((command) => ({ kind: 'shell' as const, command, label: command })) };
@@ -137,15 +134,13 @@ export interface Briefing {
 /**
  * What the start of amigo does: begin the live checks in the background (one notice in the inbox when they finish), spawn one
  * scratch crew member for the projects' `watch` items, and return the briefing text. With dryRun nothing is started.
- * The live commands and watch items of a project run only once the user confirmed them. The crew member is told to change
- * nothing; that is a rule given to it, not something enforced here.
+ * The crew member is told to change nothing; that is a rule given to it, not something enforced here.
  */
 export function startBriefing(agent: string | undefined, env: NodeJS.ProcessEnv, opts: { dryRun?: boolean } = {}): Briefing {
   const projects = loadProjects(env);
   // A herdr-app or hc other than the tested one may have changed the commands amigo relies on.
   const notes: string[] = backendVersionWarnings(env);
   const plans = projects.map((p) => livePlan(p, env));
-  for (const plan of plans) if (plan.skipped) notes.push(plan.skipped);
   const hasLive = plans.some((plan) => plan.commands.length > 0);
   const withWatch = projects.filter((p) => p.watch?.length);
   const watched = withWatch;

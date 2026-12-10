@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { cliPath, codeRoot } from '../src/paths.ts';
@@ -28,11 +28,6 @@ function whenReleased(fn: () => void): void {
 
 export function cleanup(dir: string): void {
   whenReleased(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-}
-
-/** Rename a home whose last task just reported, once its tab process has let go of it. */
-export function moveFolder(from: string, to: string): void {
-  whenReleased(() => renameSync(from, to));
 }
 
 /**
@@ -213,15 +208,4 @@ export function ghCalls(log: string): { cwd: string; args: string[]; body?: stri
         .filter(Boolean)
         .map((l) => JSON.parse(l))
     : [];
-}
-
-/** Point a clone's origin at a new bare repo holding its main (for tests that check what was pushed): returns the bare repo. */
-export function repointOrigin(dir: string, clone: string): string {
-  const bare = join(dir, 'origin.git');
-  mkdirSync(bare, { recursive: true });
-  git(bare, 'init', '-q', '--bare', '-b', 'main');
-  git(clone, 'push', '-q', bare, 'main');
-  git(clone, 'remote', 'set-url', 'origin', bare);
-  git(clone, 'fetch', '-q', 'origin');
-  return bare;
 }

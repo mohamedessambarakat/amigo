@@ -1,7 +1,7 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import os from 'node:os';
-import { quoteForCmd } from './command.ts';
+import { spawnSyncShim } from './command.ts';
 import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
 import { home } from './paths.ts';
 import type { RunResult } from './proc.ts';
@@ -37,8 +37,7 @@ export function t3Runner(env: NodeJS.ProcessEnv): T3Runner {
     const cli = env.T3CODE_CLI_PATH;
     if (!cli) return { status: null, stdout: '', stderr: '', error: new Error('T3CODE_CLI_PATH is not set: this does not run inside T3 Code') };
     const opts = { env: { ...process.env, ...env }, encoding: 'utf8' as const, windowsHide: true, timeout: T3_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, ...(input !== undefined ? { input } : {}) };
-    const shim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(cli);
-    const r = shim ? spawnSync([cli, ...args].map(quoteForCmd).join(' '), { ...opts, shell: true }) : spawnSync(cli, args, opts);
+    const r = spawnSyncShim(cli, args, opts);
     const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', ...(r.error ? { error: timedOut ? new Error(`t3 ${args.slice(0, 2).join(' ')} timed out after ${T3_TIMEOUT_MS / 1000}s`) : r.error } : {}) };
   };

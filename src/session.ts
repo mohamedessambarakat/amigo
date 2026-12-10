@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pidAlive, withLock, writeJsonAtomic } from './fsx.ts';
 import { home, lockPath, stateDir } from './paths.ts';
@@ -114,15 +114,6 @@ export function acquireSessionLock(env: NodeJS.ProcessEnv, me: Identity): Acquir
     if (cur.state === 'owned') return { result: 'reanchored' as const, lock, previous: cur.lock };
     if (cur.state === 'stale') return { result: 'reclaimed' as const, lock, previous: cur.lock };
     return { result: 'acquired' as const, lock };
-  });
-}
-
-/** Give the lock up, only if this session holds it. */
-export function releaseSessionLock(env: NodeJS.ProcessEnv, me: Identity): boolean {
-  return withLock(lockPath('session', env), () => {
-    if (!ownsLock(readSessionLock(env), me)) return false;
-    rmSync(sessionLockPath(env), { force: true });
-    return true;
   });
 }
 

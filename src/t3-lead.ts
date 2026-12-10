@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
 import { localBriefing, startBriefing } from './briefing.ts';
 import { loadConfig } from './config.ts';
 import { sessionDigest } from './digest.ts';
-import { readJson, writeJsonAtomic } from './fsx.ts';
-import { cliPath, codeRoot, home, stateDir } from './paths.ts';
+import { logHookError, readJson, sleep, writeJsonAtomic } from './fsx.ts';
+import { cliPath, codeRoot, home } from './paths.ts';
 import { identity, lockState } from './session.ts';
 import { amigoPrompt, applyHook, leadAgent } from './squad.ts';
 import { autoArm, turnEndGuard, type HookPayload, type HookResult } from './supervise.ts';
@@ -91,12 +91,11 @@ export async function t3Arm(event: 'stop' | 'stop-failure', session: string | un
   if (!isT3Lead(env)) return;
   let sent = runner(['thread', 'send', env.T3CODE_THREAD_ID, '-', '--json'], r.stderr);
   for (let attempt = 1; attempt < WAKE_SENDS && (sent.error || sent.status !== 0); attempt++) {
-    await new Promise((done) => setTimeout(done, 3000 * attempt));
+    await sleep(3000 * attempt);
     sent = runner(['thread', 'send', env.T3CODE_THREAD_ID, '-', '--json'], r.stderr);
   }
   if (sent.error || sent.status !== 0) {
-    mkdirSync(stateDir(env), { recursive: true });
-    appendFileSync(join(stateDir(env), 'hook-errors.log'), `${new Date().toISOString()} amigo t3 wake: could not send to thread ${env.T3CODE_THREAD_ID}: ${sent.error?.message ?? (sent.stderr || sent.stdout).trim()}\n`);
+    logHookError(env, `amigo t3 wake: could not send to thread ${env.T3CODE_THREAD_ID}: ${sent.error?.message ?? (sent.stderr || sent.stdout).trim()}`);
   }
 }
 

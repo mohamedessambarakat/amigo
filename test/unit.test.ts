@@ -211,9 +211,6 @@ describe('agent templates and skills', () => {
       assert.ok(!installSkills('claude', env, userHome).some((l) => l.includes('added its template')), 'never adds an agent twice');
 
       // Other agent CLIs are crew members only: their template is added, and no slash command is written.
-      const legacy = join(userHome, '.agents', 'skills', 'amigo', 'SKILL.md');
-      mkdirSync(join(legacy, '..'), { recursive: true });
-      writeFileSync(legacy, '<!-- installed by amigo --> an older /amigo for codex');
       const codex = installSkills('codex', env, userHome);
       assert.ok(codex.some((l) => /codex: crew members only - amigo itself runs on Claude Code/.test(l)), codex.join('\n'));
       assert.deepEqual(JSON.parse(readFileSync(join(env.AMIGO_HOME as string, 'config', 'config.json'), 'utf8')).agents.codex, TEMPLATES.codex);
@@ -221,16 +218,11 @@ describe('agent templates and skills', () => {
       installSkills('gemini', env, userHome);
       assert.ok(!existsSync(join(userHome, '.gemini', 'commands', 'amigo.toml')));
 
-      const foreign = join(userHome, '.gemini', 'config', 'skills', 'amigo', 'SKILL.md');
-      mkdirSync(join(foreign, '..'), { recursive: true });
-      writeFileSync(foreign, 'someone else');
-
       const removed = removeSkills(undefined, userHome);
-      assert.equal(removed.length, 2 + USER_SKILLS.length - 1, 'the /amigo skill, the older codex one, and every user skill but the foreign /afk');
+      assert.equal(removed.length, 1 + USER_SKILLS.length - 1, 'the /amigo skill and every user skill but the foreign /afk');
       assert.equal(readFileSync(theirs, 'utf8'), 'their own afk');
       assert.ok(!existsSync(join(userHome, '.claude', 'skills', 'catchup')), 'an emptied skill folder goes too');
-      assert.ok(!existsSync(skill) && !existsSync(legacy));
-      assert.equal(readFileSync(foreign, 'utf8'), 'someone else', 'foreign files are left alone');
+      assert.ok(!existsSync(skill));
       assert.throws(() => installSkills('some-agent', env, userHome), /No built-in template for "some-agent"/);
     } finally {
       cleanup(dir);

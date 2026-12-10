@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pidAlive, readJson, withLock, writeJsonAtomic } from './fsx.ts';
+import { pidAlive, readJson, sleep, withLock, writeJsonAtomic } from './fsx.ts';
 import { home, lockPath, stateDir } from './paths.ts';
 import { run } from './proc.ts';
 import { processStarted } from './session.ts';
@@ -446,8 +446,6 @@ export function watcherHealthy(env: NodeJS.ProcessEnv): boolean {
 }
 
 export type CycleResult = { kind: 'reason'; text: string; attached: boolean } | { kind: 'failed'; text: string };
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The holder still runs and is the process that took the lock (a reused pid is not). */
 const holderRuns = (l: WatchLock): boolean => {

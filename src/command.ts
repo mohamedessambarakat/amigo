@@ -1,3 +1,4 @@
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { delimiter, extname, isAbsolute, join, resolve } from 'node:path';
 
@@ -47,13 +48,21 @@ export function resolveExecutable(cmd: string, env: NodeJS.ProcessEnv = process.
 }
 
 /**
- * Quote one argument for cmd.exe. Plain tokens pass as they are; anything else is wrapped in double quotes.
+ * Quote one argument for cmd.exe, on a command line or in a .cmd file. Plain tokens pass as they are; anything else is wrapped in double quotes.
  * cmd.exe expands % even inside quotes and cannot carry " or a newline inside one argument, so those are refused.
  */
 export function quoteForCmd(arg: string): string {
   if (/^[A-Za-z0-9_.:\\/=+@,-]+$/.test(arg)) return arg;
-  if (/["%\r\n]/.test(arg)) throw new Error(`Cannot pass this argument through cmd.exe: ${JSON.stringify(arg.slice(0, 80))}`);
+  if (/["%\r\n]/.test(arg)) throw new Error(`Cannot pass this argument through cmd.exe or put it in a .cmd file: ${JSON.stringify(arg.slice(0, 80))}`);
   return `"${arg}"`;
+}
+
+/** A Windows .cmd or .bat shim (an npm global) only starts through cmd.exe. */
+export const isCmdShim = (file: string, platform: NodeJS.Platform = process.platform): boolean => platform === 'win32' && /\.(cmd|bat)$/i.test(file);
+
+/** spawnSync that starts a .cmd shim through cmd.exe, and any other program directly. */
+export function spawnSyncShim(file: string, args: string[], opts: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string> {
+  return isCmdShim(file) ? spawnSync([file, ...args].map(quoteForCmd).join(' '), { ...opts, shell: true }) : spawnSync(file, args, opts);
 }
 
 export function fill(template: string[], vars: Record<string, string>): string[] {
@@ -76,7 +85,7 @@ export function buildLaunch(
   const [cmd, ...rest] = template as [string, ...string[]];
   const file = resolveExecutable(cmd, env, platform);
   if (!file) throw new Error(`Agent command "${cmd}" was not found on PATH. Install it or fix the template in config.json.`);
-  const shell = platform === 'win32' && /\.(cmd|bat)$/i.test(file);
+  const shell = isCmdShim(file, platform);
   const viaFile = shell || opts.prompt.length > INLINE_LIMIT;
   const args = fill(rest, { prompt: viaFile ? pointerLine(opts.promptFile) : opts.prompt, ...(opts.cwd ? { cwd: opts.cwd.replaceAll('\\', '/') } : {}) });
   if (!shell) return { file, args, shell };

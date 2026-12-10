@@ -48,6 +48,3 @@ export const scratchDir = (id: string, env: NodeJS.ProcessEnv = process.env): st
 export const noticesPath = (env: NodeJS.ProcessEnv = process.env): string => join(stateDir(env), 'notices.json');
 /** Where amigo writes the briefs and messages it drafts. */
 export const draftsDir = (env: NodeJS.ProcessEnv = process.env): string => join(stateDir(env), 'drafts');
-
-/** Files at the top of a home that only the old layout has: their presence means `amigo migrate` has not run. */
-export const OLD_LAYOUT_FILES: readonly string[] = ['config.json', 'projects.json'];

@@ -1,7 +1,6 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { quoteForCmd, resolveExecutable } from './command.ts';
+import { resolveExecutable, spawnSyncShim } from './command.ts';
 import { assertWorktreeIntact, findAdminDir, samePath, worktreeRun } from './git.ts';
 import { worktreePoolDir } from './paths.ts';
 import { run, type RunResult } from './proc.ts';
@@ -31,11 +30,7 @@ function runTreehouse(args: string[], cwd: string, env: NodeJS.ProcessEnv): RunR
   const file = treehousePath(env);
   if (!file) throw new Error('treehouse is not installed: amigo takes every worktree from its pool. Install it from https://github.com/kunchenguid/treehouse, then try again.');
   const toolEnv = { ...env, TREEHOUSE_ROOT: poolRoot(env) };
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
-    const r = spawnSync([file, ...args].map(quoteForCmd).join(' '), { cwd, env: toolEnv, encoding: 'utf8', shell: true, windowsHide: true, timeout: TOOL_TIMEOUT_MS });
-    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
-  }
-  const r = spawnSync(file, args, { cwd, env: toolEnv, encoding: 'utf8', windowsHide: true, timeout: TOOL_TIMEOUT_MS });
+  const r = spawnSyncShim(file, args, { cwd, env: toolEnv, encoding: 'utf8', windowsHide: true, timeout: TOOL_TIMEOUT_MS });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
 }
 

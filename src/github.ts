@@ -1,5 +1,4 @@
-import { spawnSync } from 'node:child_process';
-import { resolveExecutable, quoteForCmd } from './command.ts';
+import { isCmdShim, resolveExecutable, spawnSyncShim } from './command.ts';
 import { run, type RunResult } from './proc.ts';
 
 /** The GitHub CLI: `gh` on PATH, or AMIGO_GH (a path to another program, for tests). */
@@ -16,8 +15,8 @@ export function requireGh(env: NodeJS.ProcessEnv): string {
 /** Run gh in `cwd` with `env`. A Windows .cmd shim only starts through cmd.exe. */
 export function runGh(args: string[], cwd: string, env: NodeJS.ProcessEnv): RunResult {
   const file = requireGh(env);
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
-    const r = spawnSync([file, ...args].map(quoteForCmd).join(' '), { cwd, env, encoding: 'utf8', shell: true, windowsHide: true });
+  if (isCmdShim(file)) {
+    const r = spawnSyncShim(file, args, { cwd, env, encoding: 'utf8', windowsHide: true });
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
   }
   return run(file, args, { cwd, env });

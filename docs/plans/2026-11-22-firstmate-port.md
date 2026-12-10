@@ -1,6 +1,6 @@
 # Port firstmate's workflow into amigo
 
-Created 2026-11-22. Status: approved design, not started.
+Created 2026-11-22. Status: shipped (PR #8).
 
 ## Goal
 

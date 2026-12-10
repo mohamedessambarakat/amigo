@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.ts';
-import { clonePath, configDir, configPath, dataDir, home, OLD_LAYOUT_FILES, projectsDir, projectsPath, stateDir } from './paths.ts';
+import { clonePath, configDir, configPath, dataDir, projectsDir, projectsPath, stateDir } from './paths.ts';
 
 /** How to start one agent CLI. Each is an argv array; `{prompt}` is replaced by the prompt text. */
 export interface AgentTemplate {
@@ -64,19 +64,8 @@ export interface Project {
 
 const STARTER_CONFIG: Config = { agents: {}, memberMb: 600, reserveMb: 2048, rotateAtTokens: 500_000 };
 
-/** True when the home still has the layout from before projects became clones (config.json and projects.json at its top). */
-export function oldLayout(env: NodeJS.ProcessEnv = process.env): boolean {
-  return OLD_LAYOUT_FILES.some((f) => existsSync(join(home(env), f)));
-}
-
-/** Refuse to work on a home in the old layout: `amigo migrate` converts it first. */
-export function requireNewLayout(env: NodeJS.ProcessEnv = process.env): void {
-  if (oldLayout(env)) throw new Error(`${home(env)} still has the layout from before this version (config.json and projects.json at its top). Run: amigo migrate --dry-run, then amigo migrate.`);
-}
-
 /** Create the home's folders with an empty config and project registry. Returns true on the first run. */
 export function ensureHome(env: NodeJS.ProcessEnv = process.env): boolean {
-  requireNewLayout(env);
   let created = false;
   for (const dir of [configDir(env), dataDir(env), stateDir(env), projectsDir(env)]) mkdirSync(dir, { recursive: true });
   if (!existsSync(configPath(env))) {
@@ -126,7 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 /** The agent to use: the one asked for, else defaultAgent, else the first configured. */
 export function pickAgent(config: Config, wanted: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
   const names = Object.keys(config.agents);
-  if (names.length === 0) throw new Error(`No agent configured yet. Add one to ${configPath(env)} (see "Configure your agent" in the README).`);
+  if (names.length === 0) throw new Error(`No agent configured yet. Add one to ${configPath(env)} (see "Agents" in the README).`);
   const name = wanted ?? config.defaultAgent ?? (names[0] as string);
   if (!config.agents[name]) throw new Error(`Unknown agent "${name}". Configured: ${names.join(', ')}`);
   return name;

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pidAlive, processStartMs, withLock } from './fsx.ts';
+import { pidAlive, processStartMs, sleep, withLock } from './fsx.ts';
 import { cliPath, home, lockPath, taskDir } from './paths.ts';
 import { run, type RunOptions, type RunResult } from './proc.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
@@ -262,7 +262,7 @@ export async function ringWhenReady(
   opts: { token?: string; runner?: Runner; waitMs?: number; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<string> {
   const now = opts.now ?? Date.now;
-  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const wait = opts.sleep ?? sleep;
   const waitMs = opts.waitMs ?? RING_WAIT_MS;
   const deadline = now() + waitMs;
   const runner = opts.runner ?? (env.AMIGO_TERMINAL === 'test' ? undefined : patientRunner());
@@ -291,7 +291,7 @@ export async function ringWhenReady(
         outcome = `did not ring: its agent was still not ready after ${Math.round(waitMs / 1000)}s (${r.why})`;
         break;
       }
-      await sleep(opts.pollMs ?? RING_POLL_MS);
+      await wait(opts.pollMs ?? RING_POLL_MS);
     }
   } catch (err) {
     outcome = `did not ring (${(err as Error).message})`;

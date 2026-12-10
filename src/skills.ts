@@ -34,13 +34,6 @@ export const TARGETS: SkillTarget[] = [
   { agent: 'claude', invoke: '/amigo', file: (h) => join(h, '.claude', 'skills', 'amigo', 'SKILL.md'), content: () => skillMd(runLine('claude')) },
 ];
 
-/** Slash commands older versions wrote for other agent CLIs: removed by --remove, never written again. */
-const LEGACY_FILES = (h: string): string[] => [
-  join(h, '.agents', 'skills', 'amigo', 'SKILL.md'),
-  join(h, '.gemini', 'commands', 'amigo.toml'),
-  join(h, '.gemini', 'config', 'skills', 'amigo', 'SKILL.md'),
-];
-
 const commandOf = (agent: string): string => TEMPLATES[agent]?.member[0] ?? agent;
 
 /** The known agents to set up: one named, or every one found on PATH. */
@@ -118,7 +111,7 @@ export function removeSkills(agent: string | undefined, userHome: string = os.ho
   agentsFor(agent ?? 'claude');
   const targets = !agent || agent === 'claude' ? TARGETS : [];
   const out: string[] = [];
-  for (const file of new Set([...targets.map((t) => t.file(userHome)), ...(agent && agent !== 'claude' ? [] : LEGACY_FILES(userHome))])) {
+  for (const file of targets.map((t) => t.file(userHome))) {
     if (!ours(file)) continue;
     rmSync(file);
     const dir = dirname(file);
