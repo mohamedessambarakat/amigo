@@ -91,7 +91,10 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     const unbound = prBindingProblem(t, ref, view.headRefName);
     if (unbound) throw new Error(`refusing to merge ${url}: ${unbound}. Nothing was merged.`);
     if (!opts.expectedHead && view.headRefOid !== accepted) {
-      throw new Error(`refusing to merge ${url}: its head moved from ${accepted} to ${view.headRefOid} after ${id}'s done was accepted. The new head was never checked: have the crew member report done again, so it is accepted, then merge. Nothing was merged.`);
+      const how = t.mode === 'no-mistakes'
+        ? `the no-mistakes pipeline (its CI monitor rebases when the branch falls behind or conflicts) probably pushed it. Have the crew member run \`git checkout --detach ${view.headRefOid}\` in its worktree and report done again`
+        : 'have the crew member report done again';
+      throw new Error(`refusing to merge ${url}: its head moved from ${accepted} to ${view.headRefOid} after ${id}'s done was accepted. The new head was never checked: ${how}, so it is accepted, then merge. Nothing was merged.`);
     }
     checks = verifyMergeable(view, readProducers(ref, view.headRefOid, requiredChecks(ref, view.baseRefName, cwd, env), cwd, env), { allowRed: opts.allowRed, allowMissing: opts.allowMissing, expectedHead: accepted, noCi: p.noCi });
     if (!checks.unknownOnly || Date.now() >= end) break;

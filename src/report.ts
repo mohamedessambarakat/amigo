@@ -50,7 +50,7 @@ export function ingestStatus(id: string, env: NodeJS.ProcessEnv = process.env, a
   const last = latestEvent(fresh);
   if (last?.state === 'done' && (!gate || gate.line !== last.line)) {
     try {
-      gate = { line: last.line, patch: acceptDone(before, last.text, ghPeek(before, env)) };
+      gate = { line: last.line, patch: acceptDone(before, last.text, ghPeek(before, env), env) };
     } catch (err) {
       gate = { line: last.line, refused: (err as Error).message };
     }
@@ -87,7 +87,7 @@ export function reportStatus(id: string, state: string, text: string, opts: { ke
   const t = requireTask(id, env);
   if (t.status === 'closed' || t.status === 'closing') throw new Error(`Task ${id} is ${t.status}`);
   const line = formatStatusLine(state, text, { key: opts.key });
-  const patch = state === 'done' ? acceptDone(t, text.trim(), ghPeek(t, env)) : {};
+  const patch = state === 'done' ? acceptDone(t, text.trim(), ghPeek(t, env), env) : {};
   appendStatus(id, line, env);
   const lineNo = readStatus(id, env).at(-1)?.line ?? 0;
   const after = ingestStatus(id, env, { line: lineNo, patch });
