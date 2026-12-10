@@ -11,7 +11,7 @@ import { codeRoot } from '../src/paths.ts';
 import { verifyMergeable } from '../src/pr.ts';
 import { syncProject } from '../src/sync.ts';
 import { claimTaskDir, getTask, saveTask, type Task } from '../src/tasks.ts';
-import { addOrigin, cleanup, cli, cloneOf, deadPid, fakeGhEnv, ghCalls, git, githubSource, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
+import { addOrigin, cleanup, cli, cloneOf, deadPid, fakeGhEnv, ghCalls, git, githubSource, idFrom, makeHome, makeRepo, releaseHeld, taskFilePath, waitFor } from './helpers.ts';
 
 /** A task record with only what a test needs (the daemon tests seed theirs the same way). */
 function seed(env: NodeJS.ProcessEnv, id: string, patch: Partial<Task> = {}): void {
@@ -222,7 +222,7 @@ describe('a no-mistakes done is judged against the PR the pipeline pushed', () =
         if (pr) writeFileSync(p.prFile, pr);
         const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], NM_BRIEF).out);
         const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
-        assert.equal(t.status, 'blocked');
+        if (t.status !== 'blocked') assert.fail(`${id} is ${t.status}, not blocked: ${t.summary}\n--- its output.log ---\n${readFileSync(taskFilePath(p.env, id, 'output.log'), 'utf8').slice(-1500)}`);
         assert.match(t.summary ?? '', why);
         assert.doesNotMatch(t.summary ?? '', /git push/, 'the no-mistakes contract never tells the crew member to push');
         assert.equal(t.prHead, undefined);
