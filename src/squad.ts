@@ -8,6 +8,7 @@ import {
   claudeMemberNotes,
   claudeMemberTemplate,
   claudeAmigoTemplate,
+  forgetFolder,
   guessTranscriptPath,
   amigoSettings,
   isClaude,
@@ -24,8 +25,9 @@ import { sleep, withLock, writeJsonAtomic } from './fsx.ts';
 import { BRANCH_TYPES, branchName, changedFiles, freeBranch } from './git.ts';
 import { fetchIssue, type Issue } from './github.ts';
 import { cliPath, codeRoot, draftsDir, home, lockPath, scratchDir, stateDir, taskDataDir, taskDir } from './paths.ts';
-import { noticesPending, takeNotices, type Notice } from './notices.ts';
+import { beginNotice, finishNotice, noticesPending, takeNotices, type Notice } from './notices.ts';
 import { killTree } from './proc.ts';
+import { settingsTrustProblem } from './trust.ts';
 import { clearOrphanRotation, LAUNCHER_ENV, newLauncher, rotationStopped } from './rotate.ts';
 import { freeMemMb, ramAllows } from './ram.ts';
 import { eventsThisTurn, ingestStatus } from './report.ts';
@@ -261,7 +263,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     if (!existsSync(project.path)) throw new Error(`The clone of ${project.name} is missing at ${project.path}. Add the project again: amigo add ${project.source} --name ${project.name}`);
     const repo = project.path;
     const taken = new Set(listTasks(env).flatMap((t) => (t.status !== 'closed' && t.repo === repo && t.branch ? [t.branch] : [])));
-    branch = freeBranch(repo, branchName(input.kind === 'survey' ? 'survey' : (input.type as string), title), taken);
+    branch = freeBranch(repo, branchName(input.kind === 'survey' ? 'survey' : (input.type as string), title), taken, env);
   }
   let id = item ? item.id : newId(title, nextMemberNumber(env));
   if (item && !opts.dryRun && !claimTaskDir(id, env)) throw new Error(`A task named ${id} already exists (see amigo status ${id})`);
@@ -497,6 +499,21 @@ export function herdrPlacement(t: Task, env: NodeJS.ProcessEnv, amigoSpace: stri
   return { label: herdrLabel(t.id, t.title), ownSpace: Boolean(t.worktree), spaces };
 }
 
+/**
+ * Trust a Claude crew member's folder in ~/.claude.json, unless its .claude settings could run hooks the Boss never confirmed (see
+ * settingsTrustProblem). Then the folder is not trusted (an entry amigo added earlier is taken back), the session still opens with
+ * Claude Code's own trust dialog for the Boss, and the lead is told why in the log and the inbox. True when amigo added the trust.
+ */
+function trustMemberFolder(t: Task, env: NodeJS.ProcessEnv): boolean {
+  const problem = t.repo ? settingsTrustProblem(t.repo, t.cwd, loadProjects(env).find((p) => p.name === t.project)?.trustHooks === true) : null;
+  if (!problem) return trustFolder(t.cwd, env);
+  if (t.trustAdded) forgetFolder(t.cwd, env);
+  const text = `${t.id} was not trusted: ${problem}. Its Claude session opens with Claude Code's own trust dialog (no hook in .claude/ runs before the Boss answers it in the tab). Ask the Boss whether to trust it as it is.`;
+  appendLog(t.id, `amigo: ${text}\n`, env);
+  finishNotice(beginNotice(`trust ${t.id}`, env), text, env);
+  return false;
+}
+
 /** Start one queued crew member: write its prompt, mark it running, open its tab. Exported with a runner so tests need no real terminal. */
 export function startMember(t: Task, config: Config, env: NodeJS.ProcessEnv, runner?: Runner, t3Runner?: T3Runner): boolean {
   try {
@@ -528,7 +545,7 @@ export function startMember(t: Task, config: Config, env: NodeJS.ProcessEnv, run
     let trustAdded = false;
     if (claude) {
       writeJsonAtomic(settingsFile(t.id, env), memberSettings());
-      trustAdded = trustFolder(t.cwd, env);
+      trustAdded = trustMemberFolder(t, env);
     }
     const now = mutateTask(
       t.id,

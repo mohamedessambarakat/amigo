@@ -1,10 +1,9 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { Project } from './config.ts';
 import { classifyDone } from './delivery.ts';
 import { withLock } from './fsx.ts';
-import { assertWorktreeIntact, branchSha, secretRefusal, worktreeRun } from './git.ts';
+import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, liveProblem, originFetchArgs, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
@@ -23,9 +22,11 @@ const git = (dir: string, args: string[]) => run('git', ['-C', dir, ...args]);
  * work as pushed that is gone. A no-mistakes pipeline pushes from its own clone, so nothing else brings that push here. Returns why
  * it could not, or null.
  */
-export function refreshRemote(clone: string): string | null {
+export function refreshRemote(clone: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const unsafe = cloneConfigProblem(clone, env);
+  if (unsafe) return unsafe;
   if (git(clone, ['remote', 'get-url', 'origin']).status !== 0) return 'no origin remote';
-  const r = run('git', ['-C', clone, 'fetch', '--quiet', '--prune', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
+  const r = run('git', ['-C', clone, 'fetch', '--quiet', '--prune', ...originFetchArgs(clone, env)], { timeoutMs: FETCH_TIMEOUT_MS });
   return r.error || r.status !== 0 ? firstLine(r.error?.message || r.stderr || r.stdout) || 'fetch failed' : null;
 }
 
@@ -89,7 +90,9 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.Pro
   }
   const bound = prBindingProblem(t, parsePrUrl(claim.url));
   if (bound) throw new Error(`done refused: ${bound}. Report the PR of your own branch ${t.branch}.`);
-  const fetchProblem = refreshRemote(t.repo);
+  const unsafe = cloneConfigProblem(t.repo, env);
+  if (unsafe) throw new Error(`done refused: ${unsafe}`);
+  const fetchProblem = refreshRemote(t.repo, env);
   if (t.mode !== 'no-mistakes' && !remoteRefsContaining(t.repo, head).length) {
     throw new Error(`done refused: your HEAD ${head.slice(0, 12)} exists only in this copy, not on any remote branch${fetchProblem ? ` (could not refresh from origin: ${fetchProblem}; decided on the last-known refs, so retry once origin is reachable)` : ''}. Push it to your PR branch (git push origin ${t.branch}), then report done again.`);
   }
@@ -148,6 +151,15 @@ export interface PipelineCheck {
 type PipelineRuns = { problem: string } | { status: { stdout: string }; branchRuns: NmRun[] };
 
 function pipelineRuns(t: Task, env: NodeJS.ProcessEnv): PipelineRuns {
+  if (t.repo && t.worktree && existsSync(t.worktree)) {
+    // no-mistakes runs git in the crew member's worktree: its config must be safe first (the status read itself gets no hooks off).
+    try {
+      assertWorktreeIntact(t.repo, t.worktree, t.gitDir);
+      assertConfigSafe(worktreeGitArgs(t.repo, t.worktree, [], t.gitDir), t.worktree);
+    } catch (err) {
+      return { problem: (err as Error).message };
+    }
+  }
   const status = t.worktree && existsSync(t.worktree) ? runNoMistakes(['axi', 'status'], t.worktree, env) : null;
   if (!status) return { problem: 'no-mistakes could not be run in the worktree' };
   if (!status.ok) return { problem: `no-mistakes axi status failed: ${status.said}` };
@@ -277,6 +289,8 @@ export function landedWork(t: Task): Landed {
  */
 export function landedCommit(t: Pick<Task, 'mode' | 'merge' | 'prHead'> & { repo: string }, head: string, refresh = true): Landed {
   const short = head.slice(0, 12);
+  const unsafe = cloneConfigProblem(t.repo);
+  if (unsafe) return { landed: false, why: unsafe };
   const problem = refresh ? refreshRemote(t.repo) : null;
   if (remoteRefsContaining(t.repo, head).length) return { landed: true, why: `${short} is on a remote branch` };
   const def = defaultBranch(t.repo);
@@ -296,6 +310,38 @@ export function landedCommit(t: Pick<Task, 'mode' | 'merge' | 'prHead'> & { repo
   return { landed: false, why: `${short} is on no remote branch, not in the default branch, and its content is not in origin's default branch${problem && problem !== 'no origin remote' ? ` (could not refresh from origin: ${problem})` : ''}` };
 }
 
+/** The lines a git diff or log command adds, read with the real objects and as text (`--text`: an attribute, or a NUL byte, must not hide a file from the scan). Throws (a landing never goes on a guess) when git cannot show them. */
+function addedLines(clone: string, args: string[], paths: string[] = []): AddedText[] {
+  const r = git(clone, ['--no-replace-objects', ...args, '-p', '--text', '-U0', '--no-ext-diff', '--no-textconv', '--no-renames', '--format=', ...(paths.length ? ['--', ...paths] : [])]);
+  if (r.status !== 0) throw new Error(`Could not read the lines added by \`git ${args.join(' ')}\` in ${clone}: ${firstLine(r.stderr || r.stdout)}${args.includes('--remerge-diff') ? ' (--remerge-diff needs git 2.36 or newer)' : ''}. Nothing was merged.`);
+  return addedFromDiff(r.stdout);
+}
+
+/**
+ * What GitHub's patches cannot show for a PR, read from the clone (which has fetched the head): the lines the conflict resolutions
+ * of `merges` added, and the lines of `files` (changed files GitHub sent no patch for, in the final diff or in commit `sha`). A binary
+ * file adds no line. Throws when the merge commits cannot be read; a file that cannot be read is returned in `unscanned`.
+ */
+export function localAdded(clone: string, base: string, head: string, need: { merges: string[]; files: { file: string; sha?: string }[] }): { added: AddedText[]; unscanned: string[] } {
+  const has = (sha: string): boolean => git(clone, ['--no-replace-objects', 'cat-file', '-e', `${sha}^{commit}`]).status === 0;
+  const readable = has(base) && has(head);
+  const added: AddedText[] = [];
+  if (need.merges.length) {
+    if (!readable) throw new Error(`Could not read the merge commits of the PR in ${clone}: it has not fetched ${base.slice(0, 12)}...${head.slice(0, 12)}, so what their conflict resolutions add cannot be checked for secrets. Nothing was merged.`);
+    added.push(...addedLines(clone, ['log', '--merges', '--remerge-diff', `${base}..${head}`]));
+  }
+  const unscanned: string[] = [];
+  for (const { file, sha } of need.files) {
+    try {
+      if (!readable || (sha && !has(sha))) throw new Error('commit not in the clone');
+      added.push(...addedLines(clone, sha ? ['show', sha] : ['diff', base, head], [file]));
+    } catch {
+      unscanned.push(file);
+    }
+  }
+  return { added, unscanned };
+}
+
 /**
  * Land a local-only build: fast-forward the clone's default branch to the latched done head. The
  * one sanctioned write to a clone outside the guarded sync, and narrow: the branch must still point at that exact head, the
@@ -309,6 +355,7 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
   const clone = t.repo as string;
   const branch = t.branch as string;
   return withLock(lockPath(`land-${t.project}`, env), () => {
+    assertConfigSafe(['-C', clone], clone);
     if (branchSha(clone, branch) !== head) throw new Error(`Branch ${branch} differs from the accepted done head ${head.slice(0, 12)}; refusing. Have the crew member report done again.`);
     const def = defaultBranch(clone);
     if (!def) throw new Error(`Cannot determine the default branch of ${clone}; expected origin/HEAD, main or master`);
@@ -332,19 +379,21 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
       if (r.status !== 0) throw new Error(`Could not read the files ${branch} changes in ${clone}: ${firstLine(r.stderr || r.stdout)}. Nothing was merged.`);
       return r.stdout.split(/[\0\r\n]+/).filter(Boolean);
     };
-    const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '-m', '--format=', `${before}..${head}`]));
+    // The branch's own added lines are scanned too (git's own textconv and external diff drivers stay off): its net change, each
+    // commit that is not a merge, so a secret added and deleted again still refuses, and the conflict resolutions of its merge commits
+    // (`--remerge-diff`: a merge's plain diff against main's side would show main's changes as the branch's).
+    const added = [...addedLines(clone, ['diff', before, head]), ...addedLines(clone, ['log', '--no-merges', `${before}..${head}`]), ...addedLines(clone, ['log', '--merges', '--remerge-diff', `${before}..${head}`])];
+    const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '--diff-merges=separate', '--format=', `${before}..${head}`]), added);
     if (secrets) throw new Error(secrets);
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
     const staged = real(['read-tree', '-m', '-u', before, head]);
     if (staged.status !== 0) throw new Error(`Could not stage the fast-forward in ${clone}: ${firstLine(staged.stderr || staged.stdout)}`);
-    const tx = spawnSync('git', ['-C', clone, '--no-replace-objects', 'update-ref', '-m', `merge ${branch}: Fast-forward`, '--stdin'], {
+    const tx = run('git', ['-C', clone, '--no-replace-objects', 'update-ref', '-m', `merge ${branch}: Fast-forward`, '--stdin'], {
       input: `start\nverify refs/heads/${branch} ${head}\nupdate refs/heads/${def} ${head} ${before}\nprepare\ncommit\n`,
-      encoding: 'utf8',
-      windowsHide: true,
     });
     if (tx.status !== 0) {
       real(['read-tree', '-m', '-u', head, before]);
-      throw new Error(`The local merge was refused and ${def} left as it was: ${firstLine(tx.stderr || tx.stdout || String(tx.error ?? ''))}`);
+      throw new Error(`The local merge was refused and ${def} left as it was: ${firstLine(tx.error?.message || tx.stderr || tx.stdout)}`);
     }
     return `merged ${branch} into local ${def} (${before.slice(0, 7)} -> ${head.slice(0, 7)}) in ${clone}`;
   });
@@ -352,26 +401,31 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
 
 /**
  * Bring a project's live install up to the merged default branch: fetch it from amigo's clone and fast-forward. Skipped and
- * reported, never forced, when the folder is not a git repo, is on another branch, has uncommitted changes, or has diverged.
+ * reported, never forced, when the folder is not a git repo, is on another branch, has uncommitted changes, or has diverged. The
+ * folder is the Boss's own checkout, so git runs in it as configured, its hooks included (the one place amigo's safe git config is off).
  */
-export function fastForwardLive(project: Pick<Project, 'name' | 'path' | 'live'>): string | null {
+export function fastForwardLive(project: Pick<Project, 'name' | 'path' | 'live'>, env: NodeJS.ProcessEnv = process.env): string | null {
   const live = project.live;
   if (!live) return null;
   const label = `live ${live}`;
+  // The live folder is the Boss's own checkout, not a crew member's: its git runs as configured, its hooks included.
+  const own = (args: string[]) => run('git', ['-C', live, ...args], { ownCheckout: true });
   if (!existsSync(live)) return `${label}: skipped: the folder is missing`;
-  if (git(live, ['rev-parse', '--is-inside-work-tree']).stdout.trim() !== 'true') return `${label}: skipped: not a git repo`;
+  const shared = liveProblem(project.path, live, env);
+  if (shared) return `${label}: skipped: ${shared}`;
+  if (own(['rev-parse', '--is-inside-work-tree']).stdout.trim() !== 'true') return `${label}: skipped: not a git repo`;
   const def = defaultBranch(project.path);
   if (!def) return `${label}: skipped: cannot determine the default branch of ${project.path}`;
-  const cur = git(live, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
+  const cur = own(['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
   if (cur !== def) return `${label}: skipped: on '${cur || 'a detached HEAD'}', not ${def} - needs attention`;
-  if (git(live, ['status', '--porcelain']).stdout.trim()) return `${label}: skipped: uncommitted changes - needs attention`;
-  const fetched = run('git', ['-C', live, 'fetch', '--quiet', project.path, `refs/heads/${def}`], { timeoutMs: FETCH_TIMEOUT_MS });
+  if (own(['status', '--porcelain']).stdout.trim()) return `${label}: skipped: uncommitted changes - needs attention`;
+  const fetched = run('git', ['-C', live, 'fetch', '--quiet', project.path, `refs/heads/${def}`], { timeoutMs: FETCH_TIMEOUT_MS, ownCheckout: true });
   if (fetched.error || fetched.status !== 0) return `${label}: skipped: could not fetch from ${project.path}: ${firstLine(fetched.error?.message || fetched.stderr || fetched.stdout)}`;
-  const target = git(live, ['rev-parse', 'FETCH_HEAD']).stdout.trim();
-  const before = git(live, ['rev-parse', 'HEAD']).stdout.trim();
+  const target = own(['rev-parse', 'FETCH_HEAD']).stdout.trim();
+  const before = own(['rev-parse', 'HEAD']).stdout.trim();
   if (before === target) return `${label}: already current`;
-  if (git(live, ['merge-base', '--is-ancestor', before, target]).status !== 0) return `${label}: skipped: diverged from ${def} - needs attention`;
-  const merged = git(live, ['merge', '--ff-only', '--quiet', target]);
+  if (own(['merge-base', '--is-ancestor', before, target]).status !== 0) return `${label}: skipped: diverged from ${def} - needs attention`;
+  const merged = own(['merge', '--ff-only', '--quiet', target]);
   if (merged.status !== 0) return `${label}: skipped: fast-forward failed: ${firstLine(merged.stderr || merged.stdout)}`;
   return `${label}: fast-forwarded ${before.slice(0, 7)}..${target.slice(0, 7)}`;
 }

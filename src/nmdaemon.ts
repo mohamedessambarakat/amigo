@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { isCmdShim, resolveExecutable } from './command.ts';
 import { readJson, sleepSync, withLock, writeJsonAtomic } from './fsx.ts';
 import { lockPath, stateDir } from './paths.ts';
+import { READ_GIT_CONFIG, safeGitEnv } from './proc.ts';
 import { listTasks, type Task } from './tasks.ts';
 
 /**
@@ -220,12 +221,15 @@ export function parseNmRunState(text: string, id: string): NmRunState | null {
   return blocks.find((b) => b.id === id) ?? null;
 }
 
-/** Run `no-mistakes <args>` in `cwd`, bounded. Null when no-mistakes is not installed. */
+/**
+ * Run `no-mistakes <args>` in `cwd`, bounded. Null when no-mistakes is not installed. It reads only, so it gets the safe git config
+ * without the hooks off (READ_GIT_CONFIG): it may start the daemon, which would carry that setting into every pipeline git call.
+ */
 export function runNoMistakes(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs = 60_000): { ok: boolean; stdout: string; said: string } | null {
   const nm = nmCommand(env);
   if (!nm) return null;
   const inv = invocation(nm, args);
-  const r = spawnSync(inv.file, inv.args, { cwd, env, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: inv.verbatim, timeout: timeoutMs, maxBuffer: 1024 * 1024 });
+  const r = spawnSync(inv.file, inv.args, { cwd, env: safeGitEnv(env, READ_GIT_CONFIG), encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: inv.verbatim, timeout: timeoutMs, maxBuffer: 1024 * 1024 });
   const said = meaningful(`${r.stdout ?? ''}\n${r.stderr ?? ''}`).slice(0, 300);
   return { ok: !r.error && r.status === 0, stdout: r.stdout ?? '', said: r.error ? r.error.message : said };
 }
@@ -313,9 +317,12 @@ Remove-Item Env:AMIGO_NM_NO_BREAKAWAY -ErrorAction SilentlyContinue
 
 /**
  * The environment the daemon gets: none of amigo's, Claude Code's or T3 Code's own variables, so its agents never look like
- * amigo's lead, or (T3CODE_THREAD_ID) like the crew thread that started it.
+ * amigo's lead, or (T3CODE_THREAD_ID) like the crew thread that started it. It also gets the safe git environment without the hooks
+ * switched off (READ_GIT_CONFIG): the transport allowlist, no colour, no auto gc or maintenance, no prompts. Its pipeline runs crew
+ * code and the project's own hooks by design, so hooksPath stays as the project has it, but a planted remote URL still cannot run a
+ * program in it, nor a credential dialog open.
  */
-const daemonEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env).filter(([k]) => !/^(AMIGO_|CLAUDE|T3CODE_)/i.test(k)));
+export const daemonEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => safeGitEnv(Object.fromEntries(Object.entries(env).filter(([k]) => !/^(AMIGO_|CLAUDE|T3CODE_)/i.test(k))), READ_GIT_CONFIG);
 
 /** Launch `daemon start` so neither it nor the daemon it spawns belongs to this process or its terminal. It does not wait. */
 export function launchStart(env: NodeJS.ProcessEnv): { ok: true; how: string } | { ok: false; error: string } {

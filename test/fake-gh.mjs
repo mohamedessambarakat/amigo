@@ -75,7 +75,8 @@ if (args[0] === 'api' && args.some((a) => /\/check-runs$/.test(a))) {
 // What a merge would land, for the compare read and each commit read, as amigo's --jq filters print them.
 // FAKE_GH_PR_FILES: JSON lines {filename, status}, the PR's final files; "fail" fails the compare read. Unset: no files.
 // FAKE_GH_PR_COMMITS: a JSON object {sha: [{filename, status}, ...]} in commit order; "fail" fails each commit read. Unset: one
-// commit, the PR's head, holding the final files.
+// commit, the PR's head, holding the final files. FAKE_GH_PR_MERGES: a JSON list of the commit shas that are merge commits.
+
 const fail = () => {
   console.error('gh: Server Error (HTTP 502)');
   process.exit(1);
@@ -91,7 +92,7 @@ if (args[0] === 'api' && compareArg && prFile) {
   const commits = Object.keys(prCommits());
   // FAKE_GH_AFTER_COMPARE: JSON fields the PR takes right after this read (a base that moves or is retargeted meanwhile).
   if (process.env.FAKE_GH_AFTER_COMPARE) writeFileSync(prFile, JSON.stringify({ ...readPr(), ...JSON.parse(process.env.FAKE_GH_AFTER_COMPARE) }));
-  console.log(JSON.stringify({ total: commits.length, commits, files: finalFiles() }));
+  console.log(JSON.stringify({ total: commits.length, commits, merges: JSON.parse(process.env.FAKE_GH_PR_MERGES ?? '[]'), files: finalFiles() }));
   process.exit(0);
 }
 const commitArg = args.find((a) => /\/commits\/[0-9a-f]{40}(\?|$)/.test(a));

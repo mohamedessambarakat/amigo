@@ -3,7 +3,7 @@ import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
 import { sleep, sleepSync } from './fsx.ts';
 import { secretRefusal } from './git.ts';
-import { fastForwardLive, mergeLocal, pipelineHeadCheck, pipelineReviewProof } from './landing.ts';
+import { fastForwardLive, localAdded, mergeLocal, pipelineHeadCheck, pipelineReviewProof, refreshRemote } from './landing.ts';
 import { describePr, mergePinned, parsePrUrl, prBindingProblem, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
 import { syncProject } from './sync.ts';
@@ -122,7 +122,16 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   // read again after them: a moved head, base commit or base branch refuses, so they belong to what the merge pins.
   const method = opts.method ?? 'squash';
   const landed = prLandedFiles(ref, view.baseRefOid, checks.head, cwd, env);
-  const secrets = secretRefusal(url, landed.files, landed.history);
+  // What GitHub's patches cannot show (a merge commit's conflict resolution, a file it sent no patch for) the clone reads itself.
+  let added = landed.added;
+  let unscanned = landed.unscanned.map((u) => u.file);
+  if (landed.merges.length || landed.unscanned.length) {
+    refreshRemote(cwd, env);
+    const local = localAdded(cwd, view.baseRefOid, checks.head, { merges: landed.merges, files: landed.unscanned });
+    added = [...added, ...local.added];
+    unscanned = local.unscanned;
+  }
+  const secrets = secretRefusal(url, landed.files, landed.history, added, unscanned);
   if (secrets) throw new Error(secrets);
   const again = viewPr(url, cwd, env);
   const moved = [
@@ -154,7 +163,7 @@ export function afterMerge(id: string, env: NodeJS.ProcessEnv = process.env): st
   const out: string[] = [];
   const p = loadProjects(env).find((x) => x.name === t.project);
   if (p && t.mode !== 'local-only') out.push(`clone: ${syncProject(p, { env })}`);
-  const live = p ? fastForwardLive(p) : null;
+  const live = p ? fastForwardLive(p, env) : null;
   if (live) out.push(live);
   if (t.status === 'closed') return out;
   if (isActive(t)) {
