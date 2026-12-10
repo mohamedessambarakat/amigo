@@ -15,8 +15,8 @@ function files(roots: string[]): string[] {
   return out;
 }
 
-/** The ported workflow's ship words, and the retired "squad member". */
-const FORBIDDEN = /\b(captain|firstmate|first mate|crewmates?|ahoy|shipshape|aye)\b|squad members?/gi;
+/** The ported workflow's ship words, the retired "squad member", the former product name, and the removed approval gates. */
+const FORBIDDEN = /\b(captain|firstmate|first mate|crewmates?|ahoy|shipshape|aye)\b|squad members?|octomaxxing|approve-policy|confirm-gates|policy files?/gi;
 
 /** The only places a forbidden word may appear: the credit line, and tasks-axi's fixed hold kind (its vocabulary, not amigo's). */
 const ALLOWED: { file: string; line: RegExp }[] = [
@@ -37,7 +37,7 @@ describe('brand check', () => {
           hits.push(`${rel}:${i + 1}: ${line.trim().slice(0, 120)}`);
         });
     }
-    assert.deepEqual(hits, [], 'use the Brand mapping words (Boss, amigo, crew member, build, survey...)');
+    assert.deepEqual(hits, [], 'use the Brand mapping words (Boss, amigo, crew member, build, survey...); the former name and the removed gates stay gone');
   });
 
   it('the credit line is kept', () => {
