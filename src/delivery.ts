@@ -182,7 +182,8 @@ ${nmDrivingBlock()}
 After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back from GitHub and confirm it is not a draft ${DRAFT_CHECK}
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then report \`${R} done "PR <url> checks green"\` and stop. You are finished.
-That CI-ready done is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the run; the check tests that commit, not merely that a branch moved.
+Commit nothing yourself after the run. That CI-ready done is accepted when the PR's head is your HEAD, or has your HEAD's commits or content in it (the pipeline's fix commits, or a clean rebase).
+The pipeline's rebase step, and its CI monitor when the branch falls behind or conflicts, can push a head that is none of those. When your done is refused for that, or amigo merge tells you the PR head moved, run \`git fetch origin\` and \`git checkout --detach <pushed sha>\` in your worktree (the sha is the PR's head: \`gh pr view <number> --json headRefOid\`), so your HEAD is the commit the pipeline pushed, then report the done again.
 If you deliberately keep the PR a draft, report \`${R} paused "<why the draft is held>"\` instead of done.`;
   }
 }
