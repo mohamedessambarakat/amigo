@@ -294,11 +294,17 @@ function addedText(files: unknown[]): AddedText[] {
 /** File types that are not text: GitHub sends no patch for them, and there is no line to read. */
 const BINARY_NAME = /\.(png|jpe?g|gif|ico|webp|bmp|pdf|zip|gz|tgz|bz2|xz|7z|jar|war|woff2?|ttf|otf|eot|mp[34]|mov|wav|ogg|wasm|exe|dll|so|dylib|bin|class|o|a)$/i;
 
-/** The added or changed files of a list whose patch GitHub left out although they changed lines (a very large file), binary types aside. */
-function unscannedFiles(files: unknown[]): string[] {
+/** A changed file whose added lines GitHub did not send (in the final diff, or in the commit `sha`). */
+export interface Unscanned {
+  file: string;
+  sha?: string;
+}
+
+/** The added or changed files of a list whose patch GitHub left out although they changed lines (a very large file), known binary types aside: the clone reads those itself (see localAdded). */
+function unscannedFiles(files: unknown[], sha?: string): Unscanned[] {
   return (files as { filename: string; status: string; patch?: unknown; changes?: unknown }[])
     .filter((f) => f.status !== 'removed' && typeof f.patch !== 'string' && typeof f.changes === 'number' && f.changes > 0 && !BINARY_NAME.test(f.filename))
-    .map((f) => f.filename);
+    .map((f) => ({ file: f.filename, ...(sha ? { sha } : {}) }));
 }
 
 /** One gh read printing a single JSON value. */
@@ -316,10 +322,11 @@ function ghJson(args: string[], fail: (why: string) => Error, cwd: string, env: 
  * What a merge of a PR would land, read live and pinned to commits (never to the PR's current base, which can be retargeted,
  * nor to a file list that may lag a fresh push): `files`, the paths the PR adds or changes from `base` to `head` overall, and
  * `history`, the paths any of its commits adds or changes, a file a later commit deletes again included, and `added`, the lines
- * every commit adds (from GitHub's patches: a file it sends none for is not scanned). Throws when any list
+ * every non-merge commit adds (from GitHub's patches), `unscanned`, the changed files it sent no patch for, and `merges`, the merge
+ * commits, whose conflict resolutions only the clone can show (see localAdded). Throws when any list
  * cannot be read in full: a merge never proceeds on a guess.
  */
-export function prLandedFiles(ref: PrRef, base: string, head: string, cwd: string, env: NodeJS.ProcessEnv): { files: string[]; history: string[]; added: AddedText[]; unscanned: string[] } {
+export function prLandedFiles(ref: PrRef, base: string, head: string, cwd: string, env: NodeJS.ProcessEnv): { files: string[]; history: string[]; added: AddedText[]; unscanned: Unscanned[]; merges: string[] } {
   const fail = (why: string) => new Error(`could not read the files and commits of ${ref.url} (${base.slice(0, 12)}...${head.slice(0, 12)}): ${why}`);
   if (!SHA.test(base) || !SHA.test(head)) throw fail('its base or head commit is unknown');
   const cmp = ghJson(['api', `repos/${ref.owner}/${ref.repo}/compare/${base}...${head}`, '--jq', '{total: .total_commits, commits: [.commits[]?.sha], merges: [.commits[]? | select((.parents | length) > 1) | .sha], files: .files}'], fail, cwd, env) as { total?: unknown; commits?: unknown; merges?: unknown; files?: unknown };
@@ -333,7 +340,7 @@ export function prLandedFiles(ref: PrRef, base: string, head: string, cwd: strin
   // patch is left out of the scan: it shows main's changes as the branch's.
   const merges = new Set(Array.isArray(cmp.merges) ? (cmp.merges as unknown[]).filter((m): m is string => typeof m === 'string') : []);
   const added: AddedText[] = [...addedText(cmp.files as unknown[])];
-  const unscanned: string[] = [...unscannedFiles(cmp.files as unknown[])];
+  const unscanned: Unscanned[] = [...unscannedFiles(cmp.files as unknown[])];
   const history = shas.flatMap((sha) => {
     const r = gh(['api', '--paginate', `repos/${ref.owner}/${ref.repo}/commits/${sha}?per_page=100`, '--jq', '.files[] | {filename, status, patch, changes}'], cwd, env);
     if (!r.ok) throw fail(r.err || 'gh failed');
@@ -348,11 +355,11 @@ export function prLandedFiles(ref: PrRef, base: string, head: string, cwd: strin
     const names = addedOrChanged(list, fail);
     if (!merges.has(sha)) {
       added.push(...addedText(list));
-      unscanned.push(...unscannedFiles(list));
+      unscanned.push(...unscannedFiles(list, sha));
     }
     return names;
   });
-  return { files, history, added, unscanned: [...new Set(unscanned)] };
+  return { files, history, added, unscanned, merges: [...merges] };
 }
 
 /** Merge with the verified head pinned: a push that lands between the read and the merge fails the merge. */

@@ -2,6 +2,7 @@ import { existsSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { DELIVERY_MODES, DEFAULT_MODE, findProject, loadProjects, nameFromSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
 import { withLock } from './fsx.ts';
+import { liveProblem } from './git.ts';
 import { clonePath, lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { listTasks } from './tasks.ts';
@@ -126,6 +127,8 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     ...((opts.watch ?? old?.watch) ? { watch: opts.watch ?? old?.watch } : {}),
   };
   try {
+    const bad = project.live ? liveProblem(dest, project.live, env) : null;
+    if (bad) throw new Error(`--live ${project.live} cannot be used: ${bad}`);
     const next = saveProjects(old ? projects.map((p) => (p.name === name ? project : p)) : [...projects, project], env);
     return { project: findProject(next, name), updated: Boolean(old), cloned };
   } catch (err) {

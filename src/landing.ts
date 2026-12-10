@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import type { Project } from './config.ts';
 import { classifyDone } from './delivery.ts';
 import { withLock } from './fsx.ts';
-import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
+import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, liveProblem, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
@@ -316,6 +316,38 @@ export function landedCommit(t: Pick<Task, 'mode' | 'merge' | 'prHead'> & { repo
  * clone must be on its default branch and clean, and the move must be a fast-forward. Git's ref transaction verifies the
  * branch and moves the default branch together. Returns one line; throws with the refusal.
  */
+/** The lines a git diff or log command adds, read with the real objects. Throws (a landing never goes on a guess) when git cannot show them. */
+function addedLines(clone: string, args: string[], paths: string[] = []): AddedText[] {
+  const r = git(clone, ['--no-replace-objects', ...args, '-p', '-U0', '--no-ext-diff', '--no-textconv', '--no-renames', '--format=', ...(paths.length ? ['--', ...paths] : [])]);
+  if (r.status !== 0) throw new Error(`Could not read the lines added by \`git ${args.join(' ')}\` in ${clone}: ${firstLine(r.stderr || r.stdout)}${args.includes('--remerge-diff') ? ' (--remerge-diff needs git 2.36 or newer)' : ''}. Nothing was merged.`);
+  return addedFromDiff(r.stdout);
+}
+
+/**
+ * What GitHub's patches cannot show for a PR, read from the clone (which has fetched the head): the lines the conflict resolutions
+ * of `merges` added, and the lines of `files` (changed files GitHub sent no patch for, in the final diff or in commit `sha`). A binary
+ * file adds no line. Throws when the merge commits cannot be read; a file that cannot be read is returned in `unscanned`.
+ */
+export function localAdded(clone: string, base: string, head: string, need: { merges: string[]; files: { file: string; sha?: string }[] }): { added: AddedText[]; unscanned: string[] } {
+  const has = (sha: string): boolean => git(clone, ['--no-replace-objects', 'cat-file', '-e', `${sha}^{commit}`]).status === 0;
+  const readable = has(base) && has(head);
+  const added: AddedText[] = [];
+  if (need.merges.length) {
+    if (!readable) throw new Error(`Could not read the merge commits of the PR in ${clone}: it has not fetched ${base.slice(0, 12)}...${head.slice(0, 12)}, so what their conflict resolutions add cannot be checked for secrets. Nothing was merged.`);
+    added.push(...addedLines(clone, ['log', '--merges', '--remerge-diff', `${base}..${head}`]));
+  }
+  const unscanned: string[] = [];
+  for (const { file, sha } of need.files) {
+    try {
+      if (!readable || (sha && !has(sha))) throw new Error('commit not in the clone');
+      added.push(...addedLines(clone, sha ? ['show', sha] : ['diff', base, head], [file]));
+    } catch {
+      unscanned.push(file);
+    }
+  }
+  return { added, unscanned };
+}
+
 export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
   if (t.mode !== 'local-only') throw new Error(`Task ${t.id} is mode ${t.mode ?? 'unknown'}, not local-only: merge its PR instead`);
   const head = t.localDoneHead;
@@ -347,15 +379,10 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
       if (r.status !== 0) throw new Error(`Could not read the files ${branch} changes in ${clone}: ${firstLine(r.stderr || r.stdout)}. Nothing was merged.`);
       return r.stdout.split(/[\0\r\n]+/).filter(Boolean);
     };
-    // The branch's own added lines are scanned too (git's own textconv and external diff drivers stay off): its net change, and each
-    // commit that is not a merge, so a secret added and deleted again still refuses. A merge commit's diff against main's side would
-    // show main's changes as the branch's.
-    const lines = (args: string[]): AddedText[] => {
-      const r = real([...args, '-p', '-U0', '--no-ext-diff', '--no-textconv', '--no-renames', '--format=']);
-      if (r.status !== 0) throw new Error(`Could not read the lines ${branch} adds in ${clone}: ${firstLine(r.stderr || r.stdout)}. Nothing was merged.`);
-      return addedFromDiff(r.stdout);
-    };
-    const added = [...lines(['diff', before, head]), ...lines(['log', '--no-merges', `${before}..${head}`])];
+    // The branch's own added lines are scanned too (git's own textconv and external diff drivers stay off): its net change, each
+    // commit that is not a merge, so a secret added and deleted again still refuses, and the conflict resolutions of its merge commits
+    // (`--remerge-diff`: a merge's plain diff against main's side would show main's changes as the branch's).
+    const added = [...addedLines(clone, ['diff', before, head]), ...addedLines(clone, ['log', '--no-merges', `${before}..${head}`]), ...addedLines(clone, ['log', '--merges', '--remerge-diff', `${before}..${head}`])];
     const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '-m', '--format=', `${before}..${head}`]), added);
     if (secrets) throw new Error(secrets);
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
@@ -377,13 +404,15 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
  * reported, never forced, when the folder is not a git repo, is on another branch, has uncommitted changes, or has diverged. The
  * folder is the Boss's own checkout, so git runs in it as configured, its hooks included (the one place amigo's safe git config is off).
  */
-export function fastForwardLive(project: Pick<Project, 'name' | 'path' | 'live'>): string | null {
+export function fastForwardLive(project: Pick<Project, 'name' | 'path' | 'live'>, env: NodeJS.ProcessEnv = process.env): string | null {
   const live = project.live;
   if (!live) return null;
   const label = `live ${live}`;
   // The live folder is the Boss's own checkout, not a crew member's: its git runs as configured, its hooks included.
   const own = (args: string[]) => run('git', ['-C', live, ...args], { ownCheckout: true });
   if (!existsSync(live)) return `${label}: skipped: the folder is missing`;
+  const shared = liveProblem(project.path, live, env);
+  if (shared) return `${label}: skipped: ${shared}`;
   if (own(['rev-parse', '--is-inside-work-tree']).stdout.trim() !== 'true') return `${label}: skipped: not a git repo`;
   const def = defaultBranch(project.path);
   if (!def) return `${label}: skipped: cannot determine the default branch of ${project.path}`;
