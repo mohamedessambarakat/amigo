@@ -877,6 +877,11 @@ describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run f
         // a run still going has not passed until it has tested and pushed and opened the PR
         [{ ...running, FAKE_NM_STEP_PUSH: 'running' }, /push step is running/],
         [{ ...running, FAKE_NM_STEP_PR: 'pending' }, /pr step is pending/],
+        // ci is the only CI signal of a --no-ci project: awaiting approval, failed or absent is not green
+        [{ ...running, FAKE_NM_STEP_CI: 'awaiting_approval' }, /ci step is awaiting_approval/],
+        [{ ...running, FAKE_NM_STEP_CI: 'none' }, /ci step is missing/],
+        [{ FAKE_NM_STEP_CI: 'failed' }, /failed ci step/],
+        [{ ...running, FAKE_NM_STEP_CI: 'pending' }, /ci step is pending/],
       ];
       for (const mode of ['detail', 'table']) {
         for (const [more, why] of cases) {
@@ -895,7 +900,7 @@ describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run f
 
   it('merges when a passed run of this branch and PR is at the head, in either status shape; a run still in its CI monitor counts once pushed; another run\'s block in the answer is ignored', async () => {
     const monitoring = { FAKE_NM_RUN_STATUS: 'running', FAKE_NM_OUTCOME: 'none', FAKE_NM_STEP_CI: 'running' };
-    for (const more of [{}, { FAKE_NM_RUN_MODE: 'table' }, monitoring, { FAKE_NM_OUTCOME: 'checks-passed' }, { FAKE_NM_RUN_MODE: 'table', FAKE_NM_ID_MISMATCH: '1' }]) {
+    for (const more of [{}, { FAKE_NM_RUN_MODE: 'table' }, monitoring, { FAKE_NM_STEP_CI: 'skipped' }, { FAKE_NM_OUTCOME: 'checks-passed' }, { FAKE_NM_RUN_MODE: 'table', FAKE_NM_ID_MISMATCH: '1' }]) {
       const { p, id, head } = await ready();
       try {
         const r = merge(p, id, { FAKE_NM_RUN: RUN, ...more });

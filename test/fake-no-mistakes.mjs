@@ -10,7 +10,7 @@
 // no-mistakes does from a worktree that is on no branch. FAKE_NM_RUN_ID overrides the run id. FAKE_NM_NESTED=1 gives the run another head_sha and puts the real one in a nested block under it
 // (a branch_sync with its own id, branch and head_sha), which is not the run's. Without FAKE_NM_RUN it fails.
 // The run is a real passed one, with the steps table no-mistakes prints: every step completed. FAKE_NM_REVIEW=<status> sets the review step's status (skipped, failed, running),
-// FAKE_NM_STEP_<NAME>=<status> any other step's (FAKE_NM_STEP_PUSH=running), FAKE_NM_RUN_STATUS the run's status (default completed; `none` leaves the line out), FAKE_NM_OUTCOME the closing `outcome:` line
+// FAKE_NM_STEP_<NAME>=<status> any other step's (FAKE_NM_STEP_PUSH=running; `none` leaves its row out), FAKE_NM_RUN_STATUS the run's status (default completed; `none` leaves the line out), FAKE_NM_OUTCOME the closing `outcome:` line
 // (default passed; `none` leaves it out), FAKE_NM_HEAD another head_sha, and FAKE_NM_STEPS=none leaves the steps table out (output in a shape amigo cannot read).
 // FAKE_NM_NEWER=1 adds a newer run (id 01FAKENEWER) of the same branch at the same head_sha that failed and has no PR; FAKE_NM_ID_MISMATCH=1 makes `--run <id>` answer with another run's block first.
 // `daemon start` turns the state to up, after FAKE_NM_START_DELAY_MS (FAKE_NM_START_FAILS: it fails instead). Every call is logged
@@ -42,7 +42,8 @@ if (args[0] === 'axi' && args[1] === 'status') {
   /** One run as the detail block prints it. */
   const detailOf = (r) => {
     const nested = r.nested ? `\n  branch_sync:\n    id: "${r.id}"\n    branch: ${branch}\n    head_sha: ${sha}` : '';
-    const steps = r.steps ? `\n  steps[${stepNames.length}]{step,status,findings,duration_ms}:\n${stepNames.map((n) => `    ${n},${r.failed ? 'failed' : stepStatus(n)},0,1000`).join('\n')}` : '';
+    const listed = stepNames.filter((n) => stepStatus(n) !== 'none');
+    const steps = r.steps ? `\n  steps[${listed.length}]{step,status,findings,duration_ms}:\n${listed.map((n) => `    ${n},${r.failed ? 'failed' : stepStatus(n)},0,1000`).join('\n')}` : '';
     return `  id: "${r.id}"\n  branch: ${branch}\n${r.status === 'none' ? '' : `  status: ${r.status}\n`}  head: ${r.head.slice(0, 8)}\n  head_sha: ${r.head}\n  verification_plan: none\n  pr: "${r.pr}"\n  findings: none${steps}${nested}${r.outcome === 'none' ? '' : `\noutcome: ${r.outcome}`}`;
   };
   const mine = { id, pr, head: own, status: process.env.FAKE_NM_RUN_STATUS ?? 'completed', outcome: process.env.FAKE_NM_OUTCOME ?? 'passed', steps: process.env.FAKE_NM_STEPS !== 'none', nested: Boolean(process.env.FAKE_NM_NESTED) };
