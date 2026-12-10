@@ -125,7 +125,11 @@ function pipelineHeadProblem(t: Task, url: string, head: string, live: string, f
   }
   if (live === head || git(repo, ['merge-base', '--is-ancestor', head, live]).status === 0) return null;
   const merged = git(repo, ['merge-tree', '--write-tree', live, head]);
-  if (merged.status === 0 && firstLine(merged.stdout) === git(repo, ['rev-parse', `${live}^{tree}`]).stdout.trim()) return null;
+  if (merged.status === 0) {
+    if (firstLine(merged.stdout) === git(repo, ['rev-parse', `${live}^{tree}`]).stdout.trim()) return null;
+    // Merging HEAD into the live head adds changes: the live head lost some of the crew member's work. No proof makes that acceptable.
+    return `the PR head ${live.slice(0, 12)} is missing changes from your HEAD ${head.slice(0, 12)} (the pipeline's head dropped some of your files or edits). Do not detach to it: tell amigo, so the Boss looks at the PR before anything is accepted.`;
+  }
   const ran = pipelineHeadCheck(t, url, live, env);
   if (ran.state === 'vouched') return null;
   const tail = ran.state === 'unreadable'
@@ -140,7 +144,7 @@ export interface PipelineCheck {
   why: string;
 }
 
-/** Ask no-mistakes (run in the worktree) whether a run of this branch for this PR pushed `live`. Fails closed: an id that is not a plain token is never passed on. */
+/** Ask no-mistakes (run in the worktree) whether a run of this branch for this PR pushed `live`. Fails closed: an id that is not a plain token, or starts like an option, is never passed on. */
 export function pipelineHeadCheck(t: Task, url: string, live: string, env: NodeJS.ProcessEnv): PipelineCheck {
   const status = t.worktree && existsSync(t.worktree) ? runNoMistakes(['axi', 'status'], t.worktree, env) : null;
   if (!status) return { state: 'unreadable', why: 'no-mistakes could not be run in the worktree' };
@@ -150,7 +154,7 @@ export function pipelineHeadCheck(t: Task, url: string, live: string, env: NodeJ
   const mine = runs.filter((r) => r.branch === t.branch && r.pr === url);
   for (const run of mine.slice(0, 5)) {
     let sha = run.headSha;
-    if (!sha && run.id && /^[0-9A-Za-z_-]+$/.test(run.id)) {
+    if (!sha && run.id && /^[0-9A-Za-z][0-9A-Za-z_-]*$/.test(run.id)) {
       const detail = runNoMistakes(['axi', 'status', '--run', run.id], t.worktree as string, env);
       sha = detail?.ok ? parseNmStatus(detail.stdout).find((r) => r.id === run.id)?.headSha : undefined;
     }

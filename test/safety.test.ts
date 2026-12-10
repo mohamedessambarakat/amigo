@@ -569,7 +569,8 @@ describe('a close taken over never tears out a slot that is no longer the task\'
       const live = rebase(p, 'drop');
       const r = cli(p.env, ['report', 'done', DONE, '--task', id]);
       assert.notEqual(r.code, 0);
-      assert.match(r.err, new RegExp(`done refused: .*${live.slice(0, 12)}`));
+      assert.match(r.err, new RegExp(`done refused: .*${live.slice(0, 12)}.*missing changes from your HEAD.*the Boss looks`));
+      assert.doesNotMatch(r.err, /git checkout --detach/, 'detaching would make a head that lost the crew member\'s work the accepted one');
       assert.equal(getTask(id, p.env)?.prHead, t.prHead);
     } finally {
       cleanup(p.dir);
@@ -597,17 +598,19 @@ describe('a close taken over never tears out a slot that is no longer the task\'
     }
   });
 
-  it('a run id that is not a plain token is never passed to --run', async () => {
+  it('a run id that is not a plain token, or starts like an option, is never passed to --run', async () => {
     const { p, id, t } = await accepted();
     try {
       rebase(p, 'conflict');
-      const log = join(p.dir, 'nm.log');
-      const r = cli({ ...p.env, FAKE_NM_RUN: `${BRANCH}|${URL}`, FAKE_NM_RUN_MODE: 'table', FAKE_NM_RUN_ID: '01X --abort', FAKE_NM_LOG: log }, ['report', 'done', DONE, '--task', id]);
-      assert.notEqual(r.code, 0);
-      const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).args as string[]);
-      assert.ok(calls.some((a) => a[1] === 'status'), 'status was read');
-      assert.ok(!calls.some((a) => a.includes('--run')), 'no --run call was made');
-      assert.equal(getTask(id, p.env)?.prHead, t.prHead);
+      for (const [n, runId] of ['01X --abort', '--help', '-x'].entries()) {
+        const log = join(p.dir, `nm-${n}.log`);
+        const r = cli({ ...p.env, FAKE_NM_RUN: `${BRANCH}|${URL}`, FAKE_NM_RUN_MODE: 'table', FAKE_NM_RUN_ID: runId, FAKE_NM_LOG: log }, ['report', 'done', DONE, '--task', id]);
+        assert.notEqual(r.code, 0, runId);
+        const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).args as string[]);
+        assert.ok(calls.some((a) => a[1] === 'status'), `${runId}: status was read`);
+        assert.ok(!calls.some((a) => a.includes('--run')), `${runId}: no --run call was made`);
+        assert.equal(getTask(id, p.env)?.prHead, t.prHead);
+      }
     } finally {
       cleanup(p.dir);
     }
@@ -916,6 +919,35 @@ describe('a crew member found by its folder reports only its own task', () => {
 });
 
 describe('a taken-over close and a detached worktree', () => {
+  it('a branch rebased onto a newer main does not make that main commit this task\'s: a slot detached there is left alone', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const done = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(done.status, 'done', done.summary);
+      const wt = done.worktree as string;
+      // main moves on (another task's merge), and the pipeline rebases the branch onto it.
+      const main = git(p.clone, 'rev-parse', 'origin/main').trim();
+      const newer = git(p.clone, 'commit-tree', `${main}^{tree}`, '-p', main, '-m', 'another task merged').trim();
+      git(p.clone, 'push', '-q', 'origin', `${newer}:refs/heads/main`);
+      const rebased = git(p.clone, 'commit-tree', `${git(p.clone, 'rev-parse', BRANCH).trim()}^{tree}`, '-p', newer, '-m', 'rebased').trim();
+      git(p.clone, 'push', '-q', '-f', 'origin', `${rebased}:refs/heads/${BRANCH}`);
+      git(p.clone, 'fetch', '-q', 'origin');
+      // The slot went on to another task, which detached at that newer main commit.
+      git(wt, 'checkout', '-q', '--detach', newer);
+      const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: spawnSync(process.execPath, ['-e', '']).pid, started: null, previous: 'done' } }));
+      const r = cli(p.env, ['close', id]);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /Warning: .*detached at [0-9a-f]{12}.*not this task's.*The Boss should check/);
+      assert.doesNotMatch(r.out, /--force/);
+      assert.equal(ghCalls(join(p.dir, 'treehouse.log')).filter((c) => c.args[0] === 'return').length, 0, 'treehouse return never ran');
+      assert.equal(git(wt, 'rev-parse', 'HEAD').trim(), newer);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
   it('a worktree detached at another branch\'s pushed commit (or on origin/main) is left alone: landed is not the same as this task\'s', async () => {
     const p = prProject();
     try {
@@ -981,7 +1013,7 @@ describe('a taken-over close and a detached worktree', () => {
       closingByDeadCloser(p, id);
       const r = cli(p.env, ['close', id]);
       assert.equal(r.code, 0, r.err);
-      assert.match(r.out, new RegExp(`Warning: .*detached at ${extra.slice(0, 12)}.*not this task's.*Inspect it`));
+      assert.match(r.out, new RegExp(`Warning: .*detached at ${extra.slice(0, 12)}.*not this task's.*The Boss should check`));
       assert.doesNotMatch(r.out, /treehouse return --force/);
       assert.equal(returns(p), 0);
       assert.equal(git(wt, 'rev-parse', 'HEAD').trim(), extra, 'the commit is untouched');
