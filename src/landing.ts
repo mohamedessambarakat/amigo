@@ -7,7 +7,9 @@ import { withLock } from './fsx.ts';
 import { assertWorktreeIntact, branchSha, secretRefusal, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
+import { parseNmStatus, runNoMistakes } from './nmdaemon.ts';
 import { defaultBranch } from './projects.ts';
+import { parsePrUrl, prBindingProblem } from './pr.ts';
 import type { Task } from './tasks.ts';
 
 /** How long a fetch the gates make may take before they decide on the refs they already have. */
@@ -17,12 +19,13 @@ const firstLine = (s: string): string => s.trim().split(/\r?\n/)[0] ?? '';
 const git = (dir: string, args: string[]) => run('git', ['-C', dir, ...args]);
 
 /**
- * Refresh the clone's remote-tracking refs from origin (bounded). A no-mistakes pipeline pushes from its own clone, so nothing
- * else brings that push here. Returns why it could not, or null.
+ * Refresh the clone's remote-tracking refs from origin (bounded), dropping those of branches deleted there: a stale ref would show
+ * work as pushed that is gone. A no-mistakes pipeline pushes from its own clone, so nothing else brings that push here. Returns why
+ * it could not, or null.
  */
 export function refreshRemote(clone: string): string | null {
   if (git(clone, ['remote', 'get-url', 'origin']).status !== 0) return 'no origin remote';
-  const r = run('git', ['-C', clone, 'fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
+  const r = run('git', ['-C', clone, 'fetch', '--quiet', '--prune', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
   return r.error || r.status !== 0 ? firstLine(r.error?.message || r.stderr || r.stdout) || 'fetch failed' : null;
 }
 
@@ -54,7 +57,7 @@ function worktreeHead(t: Task): string {
 }
 
 /** What a live PR read gives the done gate; null when it could not be read (which does not refuse). */
-export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string } | null;
+export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string; headRefName?: string } | null;
 
 /**
  * The Definition-of-done gate on a build's done line. Returns what to record on the task,
@@ -64,10 +67,13 @@ export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string }
  * direct-PR     `PR <url>`.
  * local-only    `ready in branch <branch>`: the worktree is clean and its HEAD is the branch itself; that head is latched.
  *
- * A PR ready line passes only when the worktree is clean and its HEAD is on a remote-tracking ref after a fetch: a done whose
- * named head exists only in the crew member's disposable copy is not ready. A PR GitHub reports as a draft is refused.
+ * A direct-PR ready line passes only when the worktree is clean and its HEAD is on a remote-tracking ref after a fetch: a done whose
+ * named head exists only in the crew member's disposable copy is not ready. The PR must be one of the project's repository (and,
+ * when GitHub can be read, have the task's branch as its head, at this HEAD); a draft is refused. A no-mistakes ready line is
+ * judged against the PR the pipeline pushed (see pipelineHeadProblem): its head is not this worktree's HEAD. The accepted head is
+ * recorded as prHead, the one commit amigo merge will merge.
  */
-export function acceptDone(t: Task, note: string, peek?: PrPeek): Partial<Task> {
+export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.ProcessEnv = process.env): Partial<Task> {
   if (!t.mode || !t.repo || !t.branch || !t.worktree) return {};
   const claim = classifyDone(t.mode, note);
   if (claim.kind === 'handoff') return {};
@@ -81,26 +87,96 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek): Partial<Task> 
     if (tip !== head) throw new Error(`done refused: your HEAD ${head.slice(0, 12)} is not your branch ${t.branch}${tip ? ` (${tip.slice(0, 12)})` : ' (it does not exist)'}. Commit on ${t.branch} itself, then report done again.`);
     return { localDoneHead: head };
   }
+  const bound = prBindingProblem(t, parsePrUrl(claim.url));
+  if (bound) throw new Error(`done refused: ${bound}. Report the PR of your own branch ${t.branch}.`);
   const fetchProblem = refreshRemote(t.repo);
-  if (!remoteRefsContaining(t.repo, head).length) {
-    const how = t.mode === 'no-mistakes' ? 'Commit nothing after the /no-mistakes run, and recover its fix commits with `no-mistakes axi sync` if it made any' : `Push it to your PR branch (git push origin ${t.branch})`;
-    throw new Error(`done refused: your HEAD ${head.slice(0, 12)} exists only in this copy, not on any remote branch${fetchProblem ? ` (could not refresh from origin: ${fetchProblem}; decided on the last-known refs, so retry once origin is reachable)` : ''}. ${how}, then report done again.`);
+  if (t.mode !== 'no-mistakes' && !remoteRefsContaining(t.repo, head).length) {
+    throw new Error(`done refused: your HEAD ${head.slice(0, 12)} exists only in this copy, not on any remote branch${fetchProblem ? ` (could not refresh from origin: ${fetchProblem}; decided on the last-known refs, so retry once origin is reachable)` : ''}. Push it to your PR branch (git push origin ${t.branch}), then report done again.`);
   }
   const live = peek?.(claim.url) ?? null;
+  const wrongBranch = live?.headRefName !== undefined ? prBindingProblem(t, parsePrUrl(claim.url), live.headRefName) : null;
+  if (wrongBranch) throw new Error(`done refused: ${wrongBranch}. Report the PR of your own branch ${t.branch}.`);
+  let accepted = head;
+  if (t.mode === 'no-mistakes') {
+    if (!live?.headRefOid) throw new Error(`done refused: could not read ${claim.url} from GitHub (is gh installed and logged in?), and in no-mistakes mode its head cannot be taken from this worktree, because the pipeline pushes from its own clone. Report done again once the PR can be read.`);
+    const problem = pipelineHeadProblem(t, claim.url, head, live.headRefOid, fetchProblem, env);
+    if (problem) throw new Error(`done refused: ${problem}`);
+    accepted = live.headRefOid;
+  } else if (live?.headRefOid && live.headRefOid !== head) {
+    throw new Error(`done refused: ${claim.url}'s head is ${live.headRefOid.slice(0, 12)}, not your HEAD ${head.slice(0, 12)}. Push your HEAD to your PR branch (git push origin ${t.branch}), then report done again.`);
+  }
   if (live?.isDraft === true) throw new Error(`done refused: ${claim.url} is a draft, and a draft cannot be merged. Mark it ready (gh pr ready), then report done again; to keep it a draft on purpose, report paused instead.`);
-  return { pr: claim.url, ...(live?.headRefOid ? { prHead: live.headRefOid } : {}) };
+  return { pr: claim.url, prHead: accepted };
+}
+
+/**
+ * Why the live head of a no-mistakes PR is not acceptable for this worktree's HEAD, or null when it is. The pipeline pushes from its
+ * own clone: fix commits land on top of this HEAD, but its rebase step and its CI monitor (after a conflict, or when the branch falls
+ * behind) push a head that does not descend from it. So after a fetch the live head must be what origin has for the branch, and it
+ * must be this HEAD, descend from it, or contain its content (merging HEAD into it changes nothing, as with a clean rebase); else
+ * no-mistakes itself must report a run of this branch for this PR that pushed that head (a rebase that resolved conflicts). Never
+ * a head amigo could not tie to this task.
+ */
+function pipelineHeadProblem(t: Task, url: string, head: string, live: string, fetchProblem: string | null, env: NodeJS.ProcessEnv): string | null {
+  const repo = t.repo as string;
+  const origin = git(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${t.branch}^{commit}`]).stdout.trim();
+  if (origin !== live) {
+    return `GitHub says the head of ${url} is ${live.slice(0, 12)}, but origin/${t.branch} is ${origin ? origin.slice(0, 12) : 'missing'} in this clone${fetchProblem ? ` (could not refresh from origin: ${fetchProblem})` : ''}. Report done again once the pipeline's push has settled.`;
+  }
+  if (live === head || git(repo, ['merge-base', '--is-ancestor', head, live]).status === 0) return null;
+  const merged = git(repo, ['merge-tree', '--write-tree', live, head]);
+  if (merged.status === 0) {
+    if (firstLine(merged.stdout) === git(repo, ['rev-parse', `${live}^{tree}`]).stdout.trim()) return null;
+    // Merging HEAD into the live head adds changes: the live head lost some of the crew member's work. No proof makes that acceptable.
+    return `the PR head ${live.slice(0, 12)} is missing changes from your HEAD ${head.slice(0, 12)} (the pipeline's head dropped some of your files or edits). Do not detach to it: tell amigo, so the Boss looks at the PR before anything is accepted.`;
+  }
+  const ran = pipelineHeadCheck(t, url, live, env);
+  if (ran.state === 'vouched') return null;
+  const tail = ran.state === 'unreadable'
+    ? `Run \`git checkout --detach ${live}\` in this worktree, so your HEAD is the commit the pipeline pushed, then report done again.`
+    : 'Something other than the pipeline moved the branch: do not detach to it. Tell amigo, so the Boss looks at the PR.';
+  return `the PR head ${live.slice(0, 12)} does not descend from your HEAD ${head.slice(0, 12)} and does not contain its content, and no-mistakes does not vouch for it (${ran.why}). ${tail}`;
+}
+
+/** What `no-mistakes axi status` says about the live head: vouched (a run of this branch for this PR pushed it), unreadable (no answer), or a run that did not (other: it pushed another head, none: no run). */
+export interface PipelineCheck {
+  state: 'vouched' | 'unreadable' | 'other' | 'none';
+  why: string;
+}
+
+/** Ask no-mistakes (run in the worktree) whether a run of this branch for this PR pushed `live`. Fails closed: an id that is not a plain token, or starts like an option, is never passed on. */
+export function pipelineHeadCheck(t: Task, url: string, live: string, env: NodeJS.ProcessEnv): PipelineCheck {
+  const status = t.worktree && existsSync(t.worktree) ? runNoMistakes(['axi', 'status'], t.worktree, env) : null;
+  if (!status) return { state: 'unreadable', why: 'no-mistakes could not be run in the worktree' };
+  if (!status.ok) return { state: 'unreadable', why: `no-mistakes axi status failed: ${status.said}` };
+  const runs = parseNmStatus(status.stdout);
+  if (!runs.length) return { state: 'unreadable', why: 'no-mistakes axi status printed no runs amigo can read' };
+  const mine = runs.filter((r) => r.branch === t.branch && r.pr === url);
+  for (const run of mine.slice(0, 5)) {
+    let sha = run.headSha;
+    if (!sha && run.id && /^[0-9A-Za-z][0-9A-Za-z_-]*$/.test(run.id)) {
+      const detail = runNoMistakes(['axi', 'status', '--run', run.id], t.worktree as string, env);
+      sha = detail?.ok ? parseNmStatus(detail.stdout).find((r) => r.id === run.id)?.headSha : undefined;
+    }
+    if (sha === live) return { state: 'vouched', why: 'a run of this branch pushed it' };
+  }
+  return mine.length
+    ? { state: 'other', why: `its runs of ${t.branch} for this PR pushed another head` }
+    : { state: 'none', why: `it reports no run of ${t.branch} for this PR` };
 }
 
 export interface Landed {
   landed: boolean;
   why: string;
+  /** landedWork: the worktree HEAD that was tested. */
+  head?: string;
 }
 
 /**
  * The landed-work test teardown runs before it discards a worktree. Uncommitted changes are never
- * landed. Committed work has landed when its HEAD is on a remote-tracking ref (after a refresh), or is in the local default
- * branch (local-only, or a project without origin), or the task's merged PR head contains it, or its content is already in
- * origin's default branch (the squash-merge-then-delete-branch case). Anything else is not landed.
+ * landed. Committed work has landed when its HEAD has (see landedCommit): on a remote branch, in the local default branch
+ * (local-only, or a project without origin), in the task's merged PR head, or its content already in origin's default branch (the
+ * squash-merge-then-delete-branch case). Anything else is not landed.
  */
 export function landedWork(t: Task): Landed {
   if (!t.worktree || !t.repo) return { landed: true, why: 'no worktree' };
@@ -119,9 +195,18 @@ export function landedWork(t: Task): Landed {
     return { landed: false, why: (err as Error).message };
   }
   if (dirty.length) return { landed: false, why: `uncommitted changes in the worktree (${dirty.slice(0, 10).join(', ')}${dirty.length > 10 ? ', ...' : ''})` };
+  return { ...landedCommit({ mode: t.mode, merge: t.merge, prHead: t.prHead, repo: t.repo }, head), head };
+}
+
+/**
+ * Whether one commit of the clone has landed: on a remote branch, in the local default branch (local-only, or no origin), in the
+ * task's merged PR head, or with its content already in origin's default branch. origin is fetched with --prune first, so a
+ * remote-tracking ref of a branch deleted on the forge is gone and does not count; when origin cannot be reached, the last-known
+ * refs decide. `refresh: false` skips that fetch for a caller that has just made it.
+ */
+export function landedCommit(t: Pick<Task, 'mode' | 'merge' | 'prHead'> & { repo: string }, head: string, refresh = true): Landed {
   const short = head.slice(0, 12);
-  if (remoteRefsContaining(t.repo, head).length) return { landed: true, why: `${short} is on a remote branch` };
-  const problem = refreshRemote(t.repo);
+  const problem = refresh ? refreshRemote(t.repo) : null;
   if (remoteRefsContaining(t.repo, head).length) return { landed: true, why: `${short} is on a remote branch` };
   const def = defaultBranch(t.repo);
   if (def && (t.mode === 'local-only' || problem === 'no origin remote') && git(t.repo, ['merge-base', '--is-ancestor', head, `refs/heads/${def}`]).status === 0) {

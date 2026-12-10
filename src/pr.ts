@@ -1,4 +1,6 @@
 import { runGh } from './github.ts';
+import { run } from './proc.ts';
+import type { Task } from './tasks.ts';
 
 /**
  * GitHub pull requests: the live reads `amigo merge` and the after-PR watch rely on (GitHub
@@ -35,6 +37,8 @@ export interface PrView {
   mergeable: string;
   mergeStateStatus: string;
   headRefOid: string;
+  /** The PR's head branch (the one the crew member pushed). */
+  headRefName: string;
   baseRefName: string;
   /** The base branch's commit; empty when gh did not give one (then a merge refuses). */
   baseRefOid: string;
@@ -42,7 +46,7 @@ export interface PrView {
   mergeCommit?: { oid?: string } | null;
 }
 
-const VIEW_FIELDS = 'state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,baseRefOid,statusCheckRollup,mergeCommit';
+const VIEW_FIELDS = 'state,isDraft,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,statusCheckRollup,mergeCommit';
 
 function gh(args: string[], cwd: string, env: NodeJS.ProcessEnv): { ok: boolean; out: string; err: string } {
   const r = runGh(args, cwd, env);
@@ -60,7 +64,7 @@ export function viewPr(url: string, cwd: string, env: NodeJS.ProcessEnv): PrView
   } catch {
     throw new Error(`could not read the GitHub pull request state of ${url}: gh printed no JSON`);
   }
-  if (typeof j.state !== 'string' || typeof j.headRefOid !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(j.headRefOid) || typeof j.baseRefName !== 'string' || !j.baseRefName || !Array.isArray(j.statusCheckRollup)) {
+  if (typeof j.state !== 'string' || typeof j.headRefOid !== 'string' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(j.headRefOid) || typeof j.headRefName !== 'string' || !j.headRefName || typeof j.baseRefName !== 'string' || !j.baseRefName || !Array.isArray(j.statusCheckRollup)) {
     throw new Error(`could not read the GitHub pull request state of ${url}: unexpected answer`);
   }
   return {
@@ -69,11 +73,33 @@ export function viewPr(url: string, cwd: string, env: NodeJS.ProcessEnv): PrView
     mergeable: String(j.mergeable ?? ''),
     mergeStateStatus: String(j.mergeStateStatus ?? ''),
     headRefOid: j.headRefOid,
+    headRefName: j.headRefName,
     baseRefName: j.baseRefName,
     baseRefOid: typeof j.baseRefOid === 'string' ? j.baseRefOid : '',
     statusCheckRollup: j.statusCheckRollup,
     mergeCommit: j.mergeCommit ?? null,
   };
+}
+
+/** The GitHub repository a clone's origin names (as configured, not as a rewrite rule resolves it); null when origin is missing or not on github.com. */
+export function originRepo(clone: string): { owner: string; repo: string } | null {
+  const r = run('git', ['-C', clone, 'config', '--get', 'remote.origin.url']);
+  const m = /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|git:\/\/|git@)github\.com[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(r.status === 0 ? r.stdout.trim() : '');
+  return m ? { owner: m[1] as string, repo: m[2] as string } : null;
+}
+
+/**
+ * Why a PR is not this task's, or null when it is: it must belong to the repository the project's clone has as origin, and, when
+ * its head branch is known, be the task's own branch. A done line or `--pr` is the crew member's or caller's word, not proof.
+ */
+export function prBindingProblem(t: Pick<Task, 'project' | 'repo' | 'branch'>, ref: PrRef, headRefName?: string): string | null {
+  const origin = t.repo ? originRepo(t.repo) : null;
+  if (!origin) return `cannot tell which GitHub repository ${t.project} is (its clone's origin is not a github.com repository), so ${ref.url} cannot be tied to it`;
+  if (ref.owner.toLowerCase() !== origin.owner.toLowerCase() || ref.repo.toLowerCase() !== origin.repo.toLowerCase()) {
+    return `${ref.url} is a pull request of ${ref.owner}/${ref.repo}, not of ${t.project}'s repository ${origin.owner}/${origin.repo}`;
+  }
+  if (headRefName !== undefined && headRefName !== t.branch) return `${ref.url}'s head branch is ${headRefName}, not this task's branch ${t.branch}`;
+  return null;
 }
 
 const isRun = (e: RollupEntry): boolean => e.__typename === 'CheckRun';
@@ -211,14 +237,17 @@ export interface MergeChecks {
 }
 
 /**
- * The pre-merge conditions: open, not a draft, mergeable, no conflicts, every unwaived
- * check green at the current head, every unwaived required check reported, and the head the caller pinned (if any).
+ * The pre-merge conditions: open, not a draft, mergeable, no conflicts, at least one check reported (unless the project has no
+ * CI: an empty list proves nothing is green), every unwaived check green at the current head, every unwaived required check reported, and the head the caller pinned (if any).
  */
-export function verifyMergeable(view: PrView, required: RequiredChecks, opts: { allowRed?: string; allowMissing?: string; expectedHead?: string } = {}): MergeChecks {
+export function verifyMergeable(view: PrView, required: RequiredChecks, opts: { allowRed?: string; allowMissing?: string; expectedHead?: string; noCi?: boolean } = {}): MergeChecks {
   const refusals: string[] = [];
   if (view.state.toUpperCase() !== 'OPEN') refusals.push(`state is "${view.state || 'unreadable'}", not open`);
   if (view.isDraft !== false) refusals.push('the pull request is a draft');
   if (view.mergeStateStatus === 'DIRTY') refusals.push('mergeStateStatus is DIRTY (conflicts)');
+  if (!view.statusCheckRollup.length && !opts.noCi) {
+    refusals.push(`no checks have reported at head ${view.headRefOid} (CI may not have started yet; a project with no CI is registered with amigo add <source> --no-ci)`);
+  }
   const red = checksNotGreen(view.statusCheckRollup).filter((n) => n !== opts.allowRed);
   for (const n of red) refusals.push(`check '${n}' is not green`);
   for (const e of required.errors) refusals.push(`${e}, so a required check that has not reported cannot be ruled out`);

@@ -85,6 +85,11 @@ const finish = (what) => {
     if (mode === 'local-only') report('done', `ready in branch ${branch}`);
     else if (mode === 'direct-PR' || has('MODE:nmship')) {
       if (!has('MODE:nopush')) execFileSync('git', ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`]);
+      if (has('MODE:pipelinefix')) {
+        // What the no-mistakes pipeline does: it pushes fix commits from its own clone, so this worktree's HEAD stays behind the PR head.
+        const fix = execFileSync('git', ['-c', 'user.name=nm', '-c', 'user.email=nm@localhost', 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'fix: pipeline fix'], { encoding: 'utf8' }).trim();
+        execFileSync('git', ['push', '-q', 'origin', `${fix}:refs/heads/${branch}`]);
+      }
       report('done', `PR ${process.env.FAKE_PR_URL ?? 'https://github.com/example/repo/pull/7'}${mode === 'no-mistakes' ? ' checks green' : ''}`);
     } else report('done', what);
   }

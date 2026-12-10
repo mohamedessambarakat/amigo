@@ -13,7 +13,7 @@ import { addProject, removeProject, tangleBranch } from './projects.ts';
 import { syncProjects } from './sync.ts';
 import { closeMember } from './close.ts';
 import { addNote, ensureHome, loadConfig, loadProjects } from './config.ts';
-import { resolveId } from './tasks.ts';
+import { crewMember, resolveId } from './tasks.ts';
 import { logHookError } from './fsx.ts';
 import { codeRoot, configPath, home } from './paths.ts';
 import { installSkills, removeSkills } from './skills.ts';
@@ -36,7 +36,7 @@ export const HELP = `amigo: your right hand. Runs the crew.
   amigo [--agent <name>] [--dry-run]                start amigo in this terminal (in a T3 Code thread: make the thread amigo): a briefing first, then you just talk to it
   amigo install-skill [<agent>] [--remove]          set up your agent CLIs: /amigo for Claude Code (and its T3 Code hook), crew templates for the rest
   amigo brief --agent <name>                        print amigo's instructions and the briefing (what /amigo runs; only inside a session amigo started, or a T3 Code thread)
-  amigo add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo]
+  amigo add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
             [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
   amigo projects                                    list registered projects
@@ -115,7 +115,7 @@ function timeoutMs(values: { 'timeout-min'?: unknown }): number {
 
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
 // Commands only amigo may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
-const MANAGING = new Set(['away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest']);
+const MANAGING = new Set(['away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
 /** Managing commands a read-only session (another session holds the session lock) may still run; the digest says read-only itself. */
 const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief']);
 const readOnlyOk = (cmd: string, sub: string | undefined): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
@@ -211,8 +211,9 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
     }
     return 0;
   }
-  if (env.AMIGO_TASK && (bare || MANAGING.has(cmd))) {
-    throw new Error(`You are running inside crew member ${env.AMIGO_TASK}: only amigo can ${bare ? 'start a session' : cmd}. Report back with amigo report instead.`);
+  const crew = bare || MANAGING.has(cmd) ? crewMember(env) : null;
+  if (crew) {
+    throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: only amigo can ${bare ? 'start a session' : cmd}. Report back with amigo report instead.`);
   }
   if (MANAGING.has(cmd) && !readOnlyOk(cmd, rest[0])) {
     // One controlling session per home: another Claude session that does not hold the session lock is read-only.
@@ -296,6 +297,8 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
         mode: { type: 'string' },
         yolo: { type: 'boolean' },
         'no-yolo': { type: 'boolean' },
+        'no-ci': { type: 'boolean' },
+        ci: { type: 'boolean' },
         live: { type: 'string' },
         notes: { type: 'string' },
         'live-command': { type: 'string', multiple: true },
@@ -303,6 +306,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
       });
       if (!positionals[0]) throw new Error('add needs a git URL or a folder to clone: amigo add <git url or path>');
       if (values.yolo && values['no-yolo']) throw new Error('--yolo and --no-yolo contradict each other');
+      if (values.ci && values['no-ci']) throw new Error('--ci and --no-ci contradict each other');
       // A repeated flag replaces the whole list; an empty value (--watch "") clears it.
       const list = (v: unknown): string[] | undefined => (v === undefined ? undefined : (v as string[]).filter((x) => x.trim() !== ''));
       const { project: p, updated, cloned } = addProject(
@@ -311,6 +315,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
           name: values.name as string | undefined,
           mode: values.mode as string | undefined,
           yolo: values.yolo ? true : values['no-yolo'] ? false : undefined,
+          noCi: values['no-ci'] ? true : values.ci ? false : undefined,
           live: values.live as string | undefined,
           notes: values.notes as string | undefined,
           liveCommands: list(values['live-command']),
@@ -319,7 +324,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
         env,
       );
       out(`${updated ? 'Updated' : 'Added'} ${p.name}: ${cloned ? 'cloned' : 'clone of'} ${p.source} ${cloned ? 'into' : 'at'} ${p.path}`);
-      out(`delivery: ${p.mode}${p.yolo ? ' +yolo (amigo may merge green work itself)' : ', yolo off (the Boss says "merge it")'}; branches <type>/<task title>`);
+      out(`delivery: ${p.mode}${p.yolo ? ' +yolo (amigo may merge green work itself)' : ', yolo off (the Boss says "merge it")'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
       if (p.live) out(`live install: ${p.live} (fast-forwarded after a confirmed merge)`);
       if (p.liveCommands) out(p.liveCommands.length ? `live commands (briefing): ${p.liveCommands.join(' | ')}` : 'live commands (briefing): none');
       if (p.watch?.length) out(`watch (briefing): ${p.watch.join(' | ')}`);
@@ -463,6 +468,12 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
       const id = env.AMIGO_TASK ?? (values.task as string | undefined);
       if (!id) throw new Error('report is for crew members (it runs inside one, where AMIGO_TASK names the task); amigo itself passes --task <id>');
       if (!state) throw new Error('report needs a state: amigo report <state> "<one short line>"');
+      // With AMIGO_TASK unset, a process running in a crew folder is a crew member whose variable was dropped: it reports for the task that
+      // owns that folder, never another. (A blank AMIGO_TASK is refused above; an unset one from outside any crew folder is the lead.)
+      const crew = env.AMIGO_TASK === undefined ? crewMember(env) : null;
+      if (crew && crew.id !== resolveId(id, env)) {
+        throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: it may report only its own task, not ${resolveId(id, env)}.`);
+      }
       out(reportStatus(env.AMIGO_TASK ? id : resolveId(id, env), state, words.join(' '), { key: values.key as string | undefined }, env));
       return 0;
     }
