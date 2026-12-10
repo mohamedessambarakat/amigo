@@ -30,7 +30,7 @@ export function t3LeadBrief(agentName: string | undefined, env: NodeJS.ProcessEn
   const agent = leadAgent(loadConfig(env), agentName, env);
   const digest = sessionDigest(env);
   const owned = lockState(env, identity(env)).state === 'owned';
-  const hooks = t3HooksInstalled(userSettingsPath(env)) ? '' : `\n\nSUPERVISION IS DOWN: amigo's T3 hook is not in ${userSettingsPath(env)}, so no watcher arms and crew members' turns are not recorded. Tell the Boss to run amigo install-skill, then start a new T3 thread with /amigo.`;
+  const hooks = t3HooksInstalled(userSettingsPath(env)) ? '' : `\n\nSUPERVISION IS DOWN: amigo's T3 hook is not set up on this machine (its entry in ${userSettingsPath(env)} or its launcher ~/.amigo/t3-hook.mjs is missing or stale), so no watcher arms and crew members' turns are not recorded. Tell the Boss to run amigo install-skill, then start a new T3 thread with /amigo.`;
   // Another session leads this home: this thread only gets the digest (it says read-only and why), never the lead's contract.
   if (!owned) return `${digest}\nThis T3 thread is not amigo: another session leads ${home(env)}. Work in that session, or close it, then type /amigo here again.\n`;
   registerLead(agent, env, opts.runner ?? t3Runner(env));
