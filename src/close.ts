@@ -20,12 +20,22 @@ import { discardSurveyBranch, reportWritten, surveyCloseProblem } from './survey
  */
 const UNVERIFIABLE_CLOSER_MS = 60 * 60_000;
 
-/** Whether the worktree still has this task's branch checked out: a slot that went back to the pool, or was leased on, does not. */
-function holdsBranch(t: Task, worktree: string): boolean {
+/**
+ * Whether a worktree is still this task's, or why it is not (null: it is). Its task's branch checked out is; so is a detached HEAD at
+ * the accepted PR head or at a commit that has landed (a crew member detaches to follow a pipeline rebase). Another branch means the
+ * pool leased the slot on. A detached HEAD at anything else may hold unlanded commits, which no one may return the slot over.
+ */
+function foreignWorktree(t: Task, worktree: string): string | null {
   try {
-    return worktreeRun(t.repo as string, worktree, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { gitDir: t.gitDir }).stdout.trim() === t.branch;
-  } catch {
-    return false;
+    const run = (args: string[]) => worktreeRun(t.repo as string, worktree, args, { gitDir: t.gitDir }).stdout.trim();
+    const branch = run(['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    if (branch === t.branch) return null;
+    if (branch) return `is no longer on ${t.branch} (it is on ${branch}: an earlier close gave it back and the pool leased it on); left alone`;
+    const head = run(['rev-parse', '--verify', 'HEAD']);
+    if (head === t.prHead || landedCommit({ mode: t.mode, merge: t.merge, prHead: t.prHead, repo: t.repo as string }, head).landed) return null;
+    return `is detached at ${head.slice(0, 12)}, which has not landed and is not the accepted PR head, so it may hold work nowhere else: left alone. Inspect it before anything returns the slot`;
+  } catch (err) {
+    return `could not be inspected (${(err as Error).message}): left alone`;
   }
 }
 
@@ -94,9 +104,10 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
   let returnedFrom = t.returnedWorktree;
   let returned = false;
   // A close taken over may have been killed after it gave the worktree back but before it recorded that, and the pool may have leased
-  // the slot to another task since. Only a worktree still on this task's branch is torn down; any other is left alone.
-  if (previousCloser && worktree && !holdsBranch(t, worktree)) {
-    out.push(`Warning: ${worktree} is no longer on ${t.branch} (an earlier close gave it back, or the pool leased it on); left alone. If treehouse still lists it for ${id}: treehouse return --force "${worktree}".`);
+  // the slot to another task since. Only a worktree that is still this task's is torn down; any other is left alone.
+  const foreign = previousCloser && worktree ? foreignWorktree(t, worktree) : null;
+  if (worktree && foreign) {
+    out.push(`Warning: ${worktree} ${foreign}.`);
     returnedFrom = worktree;
     worktree = null;
     returned = true;
