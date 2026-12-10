@@ -243,7 +243,7 @@ describe('amigo in a T3 thread', () => {
       assert.equal(lead.code, 0, lead.err);
       assert.match(lead.out, /LOCK: this session controls/);
       assert.match(lead.out, /you run in a T3 Code thread/);
-      assert.match(lead.out, /SUPERVISION IS DOWN: amigo's T3 hook is not in/, 'no dispatcher hook installed in this test');
+      assert.match(lead.out, /SUPERVISION IS DOWN: amigo's T3 hook is not set up on this machine/, 'no dispatcher hook installed in this test');
       assert.doesNotMatch(lead.out, /SendMessage to `amigo-<id>`/);
       assert.equal(registry(env).threads[LEAD]?.role, 'lead');
       assert.equal(registry(env).threads[LEAD]?.model, 'sonnet', "the lead thread's model, read from T3");
