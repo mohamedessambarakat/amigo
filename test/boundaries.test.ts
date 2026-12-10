@@ -5,9 +5,9 @@ import { describe, it } from 'node:test';
 import { trustKey } from '../src/claude.ts';
 import { addedFromDiff, configProblem, looksSecret, secretContents, secretRefusal } from '../src/git.ts';
 import { fastForwardLive, localAdded, mergeLocal } from '../src/landing.ts';
-import { runNoMistakes } from '../src/nmdaemon.ts';
+import { daemonEnv, runNoMistakes } from '../src/nmdaemon.ts';
 import { parsePrUrl, prLandedFiles, viewPr } from '../src/pr.ts';
-import { run } from '../src/proc.ts';
+import { run, safeGitEnv } from '../src/proc.ts';
 import { settingsTrustProblem } from '../src/trust.ts';
 import { getTask, type Task } from '../src/tasks.ts';
 import { leaseWorktree } from '../src/worktree.ts';
@@ -79,6 +79,14 @@ describe('config a crew member plants in the shared git config never runs in ami
     ['http.cookiefile', 'cookies.txt'],
     ['http.saveCookies', 'true'],
     ['a.key.nobody.listed', 'x'],
+    ['gc.recentObjectsHook', 'echo pwned'],
+    ['gc.repackFilterTo', 'elsewhere'],
+    ['color.ui', 'always'],
+    ['log.diffMerges', 'off'],
+    ['url.https://example.com/.insteadOf', 'ex:'],
+    ['core.excludesFile', 'x'],
+    ['remote.origin.url', '//host/share/repo'],
+    ['remote.origin.pushurl', '\\\\host\\share\\repo'],
     ['credential.helper', '!echo pwned'],
     ['diff.external', 'echo pwned'],
     ['filter.evil.clean', 'echo pwned'],
@@ -100,11 +108,10 @@ describe('config a crew member plants in the shared git config never runs in ami
     });
   }
 
-  it('config that only names harmless things (an insteadOf, a user name) refuses nothing', () => {
+  it('config that only names harmless things (a user name) refuses nothing', () => {
     const { dir, env } = makeHome();
     try {
       const { clone } = cloneWithOrigin(dir);
-      git(clone, 'config', 'url.https://example.com/.insteadOf', 'ex:');
       git(clone, 'config', 'user.name', 'someone');
       const out = syncProject({ name: 'p', path: clone, mode: 'direct-PR' }, { env });
       assert.match(out, /already current/, out);
@@ -374,7 +381,7 @@ describe('config that makes git run a program through a URL, a work tree or a su
     }
   });
 
-  it('the exact git-lfs filter values are allowed; submodule.*.update that is not a command and protocol...allow=never are too', () => {
+  it('the exact git-lfs filter values are allowed', () => {
     const { dir, env } = makeHome();
     try {
       const { clone } = cloneWithOrigin(dir);
@@ -382,8 +389,6 @@ describe('config that makes git run a program through a URL, a work tree or a su
       git(clone, 'config', 'filter.lfs.clean', 'git-lfs clean -- %f');
       git(clone, 'config', 'filter.lfs.smudge', 'git-lfs smudge -- %f');
       git(clone, 'config', 'filter.lfs.required', 'true');
-      git(clone, 'config', 'submodule.x.update', 'checkout');
-      git(clone, 'config', 'protocol.git.allow', 'never');
       git(clone, 'config', 'core.bare', 'false');
       assert.match(syncProject({ name: 'p', path: clone, mode: 'direct-PR' }, { env }), /already current/);
     } finally {
@@ -546,30 +551,28 @@ describe('git runs only with config on amigo\'s allowlist, over transports on it
     }
   });
 
-  // The settings real clones carry: git's own, what `git clone`, treehouse and no-mistakes write, an LFS install, an IDE and tuning.
-  const REAL: [string, string][] = [
+  // The keys of the real clones under ~/.amigo/projects (git's own, the no-mistakes remote with a local path, a worktree's: the same shared config).
+  const REAL_CLONES: [string, string][] = [
     ['core.repositoryformatversion', '0'], ['core.filemode', 'false'], ['core.bare', 'false'], ['core.logallrefupdates', 'true'], ['core.symlinks', 'false'], ['core.ignorecase', 'true'],
-    ['core.precomposeunicode', 'true'], ['core.longpaths', 'true'], ['core.autocrlf', 'input'], ['core.eol', 'lf'], ['core.hooksPath', '.husky'], ['core.fsmonitor', 'false'], ['core.untrackedCache', 'true'],
-    ['remote.origin.url', 'https://github.com/example/repo.git'], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], ['remote.origin.pushurl', 'git@github.com:example/repo.git'],
-    ['remote.origin.promisor', 'true'], ['remote.origin.partialclonefilter', 'blob:none'], ['remote.origin.tagopt', '--no-tags'], ['remote.origin.prune', 'true'],
+    ['remote.origin.url', 'https://github.com/example/repo.git'], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
     ['remote.no-mistakes.url', 'C:\\Users\\someone\\.no-mistakes\\repos\\0123456789ab.git'], ['remote.no-mistakes.fetch', '+refs/heads/*:refs/remotes/no-mistakes/*'],
-    ['branch.main.remote', 'origin'], ['branch.main.merge', 'refs/heads/main'], ['branch.main.rebase', 'true'], ['branch.feat/x.vscode-merge-base', 'origin/main'], ['branch.autoSetupRebase', 'always'],
-    ['user.name', 'Someone'], ['user.email', 'someone@example.com'], ['extensions.worktreeConfig', 'true'], ['extensions.partialClone', 'origin'],
-    ['gc.auto', '0'], ['gc.pruneExpire', 'now'], ['pack.threads', '2'], ['repack.writeBitmaps', 'false'], ['fetch.prune', 'true'], ['fetch.pruneTags', 'true'], ['fetch.parallel', '4'],
-    ['pull.rebase', 'true'], ['pull.ff', 'only'], ['push.default', 'current'], ['push.autoSetupRemote', 'true'], ['merge.ff', 'false'], ['merge.conflictStyle', 'zdiff3'], ['rebase.autoStash', 'true'],
-    ['diff.renames', 'true'], ['status.showUntrackedFiles', 'all'], ['maintenance.auto', 'false'], ['maintenance.strategy', 'incremental'], ['feature.manyFiles', 'true'], ['index.version', '4'],
-    ['filter.lfs.process', 'git-lfs filter-process'], ['filter.lfs.clean', 'git-lfs clean -- %f'], ['filter.lfs.smudge', 'git-lfs smudge -- %f'], ['filter.lfs.required', 'true'],
-    ['lfs.repositoryformatversion', '0'], ['lfs.locksverify', 'false'], ['url.https://github.com/.insteadOf', 'gh:'], ['protocol.version', '2'], ['protocol.ext.allow', 'never'],
-    ['submodule.lib.url', 'https://github.com/example/lib.git'], ['submodule.lib.active', 'true'], ['submodule.lib.update', 'checkout'], ['checkout.defaultRemote', 'origin'], ['advice.detachedHead', 'false'],
+    ['branch.main.remote', 'origin'], ['branch.main.merge', 'refs/heads/main'],
   ];
 
-  it('every setting real clones and their tools write is on the allowlist', () => {
+  // Beyond them, only what is clearly inert: git's platform settings, husky's hooksPath (overridden on every call), an LFS install, identity.
+  const ALSO_ALLOWED: [string, string][] = [
+    ['core.precomposeunicode', 'true'], ['core.longpaths', 'true'], ['core.autocrlf', 'input'], ['core.eol', 'lf'], ['core.hooksPath', '.husky'], ['core.fsmonitor', 'false'],
+    ['extensions.worktreeConfig', 'true'], ['remote.origin.pushurl', 'git@github.com:example/repo.git'], ['remote.origin.promisor', 'true'],
+    ['remote.origin.partialclonefilter', 'blob:none'], ['branch.main.rebase', 'true'], ['user.name', 'Someone'], ['user.email', 'someone@example.com'], ['init.defaultBranch', 'main'],
+    ['filter.lfs.process', 'git-lfs filter-process'], ['filter.lfs.clean', 'git-lfs clean -- %f'], ['filter.lfs.smudge', 'git-lfs smudge -- %f'], ['filter.lfs.required', 'true'],
+    ['filter.lfs.process', 'git-lfs filter-process --skip'], ['filter.lfs.smudge', 'git-lfs smudge --skip -- %f'], ['lfs.repositoryformatversion', '0'],
+  ];
+
+  it('every setting the real clones carry, and the few inert extras, is on the allowlist', () => {
     const { dir } = makeHome();
     try {
       const { clone } = cloneWithOrigin(dir);
-      for (const [key, value] of REAL) git(clone, 'config', '--add', key, value);
-      git(clone, 'config', '--add', 'filter.lfs.process', 'git-lfs filter-process --skip');
-      git(clone, 'config', '--add', 'filter.lfs.smudge', 'git-lfs smudge --skip -- %f');
+      for (const [key, value] of [...REAL_CLONES, ...ALSO_ALLOWED]) git(clone, 'config', '--add', key, value);
       assert.equal(configProblem(['-C', clone], clone), null);
     } finally {
       cleanup(dir);
@@ -681,5 +684,48 @@ describe('a secret added in a merge commit\'s conflict resolution is found even 
     } finally {
       cleanup(dir);
     }
+  });
+});
+
+describe("what the lead's git does is not changed by what a crew member plants", () => {
+  it('colour is off and gc and maintenance are off on every call, whatever the config says', () => {
+    const { dir } = makeHome();
+    try {
+      const { clone } = cloneWithOrigin(dir);
+      git(clone, 'config', 'color.ui', 'always');
+      git(clone, 'config', 'gc.auto', '1');
+      writeFileSync(join(clone, 'a.txt'), 'changed\n');
+      assert.doesNotMatch(run('git', ['-C', clone, 'diff']).stdout, /\u001b\[/, 'a coloured diff would blind the secret scan');
+      const get = (key: string) => run('git', ['-C', clone, 'config', '--get', key]).stdout.trim();
+      assert.deepEqual([get('color.ui'), get('gc.auto'), get('maintenance.auto')], ['never', '0', 'false']);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('git never prompts for a credential or a terminal, and has the transport allowlist, in its environment', () => {
+    const { dir } = makeHome();
+    try {
+      const { clone } = cloneWithOrigin(dir);
+      const env = run('git', ['-C', clone, '-c', 'alias.dump=!env', 'dump']).stdout;
+      assert.match(env, /^GIT_TERMINAL_PROMPT=0$/m);
+      assert.match(env, /^GCM_INTERACTIVE=never$/m);
+      assert.match(env, /^GIT_ALLOW_PROTOCOL=https:http:ssh:file$/m);
+      const treehouse = safeGitEnv({});
+      assert.equal(treehouse.GIT_TERMINAL_PROMPT, '0');
+      assert.equal(treehouse.GCM_INTERACTIVE, 'never');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('the no-mistakes daemon gets the transport allowlist, no colour, no gc and no prompts, but keeps the project\'s own hooks', () => {
+    const env = daemonEnv({ AMIGO_HOME: 'x', PATH: 'p' });
+    assert.equal(env.AMIGO_HOME, undefined);
+    assert.equal(env.GIT_ALLOW_PROTOCOL, 'https:http:ssh:file');
+    assert.equal(env.GIT_TERMINAL_PROMPT, '0');
+    const values = Object.entries(env).filter(([k]) => /^GIT_CONFIG_(KEY|VALUE)_/.test(k)).map(([, v]) => v);
+    assert.ok(values.includes('color.ui') && values.includes('gc.auto') && values.includes('maintenance.auto'), values.join());
+    assert.ok(!values.includes('core.hooksPath'), 'the pipeline runs the project\'s hooks by design');
   });
 });

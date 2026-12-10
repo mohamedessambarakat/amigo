@@ -383,7 +383,7 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
     // commit that is not a merge, so a secret added and deleted again still refuses, and the conflict resolutions of its merge commits
     // (`--remerge-diff`: a merge's plain diff against main's side would show main's changes as the branch's).
     const added = [...addedLines(clone, ['diff', before, head]), ...addedLines(clone, ['log', '--no-merges', `${before}..${head}`]), ...addedLines(clone, ['log', '--merges', '--remerge-diff', `${before}..${head}`])];
-    const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '-m', '--format=', `${before}..${head}`]), added);
+    const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '--diff-merges=separate', '--format=', `${before}..${head}`]), added);
     if (secrets) throw new Error(secrets);
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
     const staged = real(['read-tree', '-m', '-u', before, head]);

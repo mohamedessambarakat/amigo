@@ -43,6 +43,10 @@ export const SAFE_GIT_CONFIG: readonly (readonly [string, string])[] = [
   ['protocol.http.allow', 'always'],
   ['protocol.ssh.allow', 'always'],
   ['protocol.file.allow', 'always'],
+  // Output amigo parses is never coloured, and the lead's git never runs a gc or maintenance (its hooks and filters) in a repo a crew member writes.
+  ['color.ui', 'never'],
+  ['gc.auto', '0'],
+  ['maintenance.auto', 'false'],
 ];
 
 /** SAFE_GIT_CONFIG without the hooks: for a program that only reads (its git runs no hook) and may start a long-lived daemon that would inherit it. */
@@ -55,13 +59,16 @@ export const SAFE_GIT_ARGS: readonly string[] = SAFE_GIT_CONFIG.flatMap(([k, v])
 export function safeGitEnv(env: NodeJS.ProcessEnv, config: readonly (readonly [string, string])[] = SAFE_GIT_CONFIG): NodeJS.ProcessEnv {
   const have = Number.parseInt(env.GIT_CONFIG_COUNT ?? '', 10);
   const n = Number.isInteger(have) && have > 0 ? have : 0;
-  const out: NodeJS.ProcessEnv = { ...env, GIT_ALLOW_PROTOCOL: ALLOW_PROTOCOL, GIT_CONFIG_COUNT: String(n + config.length) };
+  const out: NodeJS.ProcessEnv = { ...env, GIT_ALLOW_PROTOCOL: ALLOW_PROTOCOL, ...NO_PROMPT, GIT_CONFIG_COUNT: String(n + config.length) };
   config.forEach(([k, v], i) => {
     out[`GIT_CONFIG_KEY_${n + i}`] = k;
     out[`GIT_CONFIG_VALUE_${n + i}`] = v;
   });
   return out;
 }
+
+/** Environment every amigo git call gets: no terminal or credential-manager prompt, so a planted URL cannot pop a dialog or hang a background fetch. */
+const NO_PROMPT = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } as const;
 
 /** The transports git may use, as GIT_ALLOW_PROTOCOL: git applies it over any config, so a crew member's protocol.<name>.allow=always changes nothing. */
 const ALLOW_PROTOCOL = 'https:http:ssh:file';
@@ -71,7 +78,7 @@ const isGit = (cmd: string): boolean => /^git(\.exe)?$/i.test(basename(cmd));
 /** The environment a command gets: this process's, plus opts.env, minus opts.unset. */
 function commandEnv(opts: RunOptions, git = false): NodeJS.ProcessEnv | undefined {
   if (!opts.env && !opts.unset?.length && !git) return undefined;
-  const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, ...(git ? { GIT_ALLOW_PROTOCOL: ALLOW_PROTOCOL } : {}) };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, ...(git ? { GIT_ALLOW_PROTOCOL: ALLOW_PROTOCOL, ...NO_PROMPT } : {}) };
   for (const k of opts.unset ?? []) delete env[k];
   return env;
 }

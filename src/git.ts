@@ -88,46 +88,40 @@ const LFS_FILTER: Readonly<Record<string, readonly string[]>> = {
   'filter.lfs.smudge': ['git-lfs smudge -- %f', 'git-lfs smudge --skip -- %f'],
 };
 
-/** A remote URL or path that names a remote helper transport (`ext::sh ...`, `foo::bar`), or that git would read as an option. */
-const unsafeUrl = (v: string): boolean => /^[A-Za-z0-9+.-]+::/.test(v) || v.startsWith('-');
+/**
+ * A remote URL or path that names a remote helper transport (`ext::sh ...`, `foo::bar`), a UNC share (`//host/x`, `\\host\x`: a
+ * network call on the lead's behalf), or that git would read as an option.
+ */
+const unsafeUrl = (v: string): boolean => /^[A-Za-z0-9+.-]+::/.test(v) || /^[\\/]{2}/.test(v) || v.startsWith('-');
 
 const bool = (v: string): boolean => /^(true|false|yes|no|on|off|0|1)$/i.test(v);
 
 /**
- * The local and worktree-scope config amigo runs git with: an allowlist, not a blocklist, because git has too many settings that
- * name a program or redirect a write (aliases for remote helpers, `credential.helper`, `core.sshCommand`, `diff.external`,
- * `filter.*`, `core.worktree`, `http.cookiefile` ...). Anything not here is refused. Built from what real clones carry: git's own
- * (`core.*`, `branch.*`, `remote.*`), what treehouse and no-mistakes write (a `remote.no-mistakes` with a local path), an LFS
- * install, `user.*`, an IDE's `branch.*.vscode-merge-base` and the tuning sections. Each rule gets the lower-cased key (subsection
- * names keep their case in git, so a URL base is matched case-insensitively) and the value, and says whether that setting is allowed.
- *   - core.hooksPath and core.fsmonitor are allowed because every git call amigo makes overrides them (see SAFE_GIT_CONFIG): husky sets the first.
- *   - Remote URLs, and `url.<base>.insteadOf`, must not name a `<x>::` helper transport; at run time only https, http, ssh and file
- *     are allowed at all.
- *   - `protocol.*.allow` may only be `never`.
+ * The local and worktree-scope config amigo runs git with: an allowlist of EXACT KEYS, never a whole section, because a section holds
+ * keys that name a program or redirect a write (`gc.recentObjectsHook`, `gc.repackFilterTo`, `credential.helper`,
+ * `core.sshCommand`, `diff.external`, `core.worktree`, `http.cookiefile`, an alias for a remote helper ...) or change how output reads
+ * (`color.ui`, `log.diffMerges`). Anything not here is refused. Each rule gets the lower-cased key (subsection names keep their case in
+ * git) and the value, and says whether that setting is allowed. What real clones carry: `core.repositoryformatversion|filemode|bare|
+ * logallrefupdates|symlinks|ignorecase`, `remote.<n>.url|fetch` (also for no-mistakes' own `no-mistakes` remote, which holds a local
+ * path) and `branch.<n>.remote|merge`. Added, and clearly inert: `core.precomposeunicode|longpaths|autocrlf|eol` (platform settings
+ * git itself writes), `extensions.worktreeconfig|objectformat`, `remote.<n>.pushurl|promisor|partialclonefilter`, `branch.<n>.rebase`,
+ * `user.name|email`, `init.defaultbranch`, an LFS install (the exact filter values, `lfs.repositoryformatversion`).
+ *   - core.hooksPath and a boolean core.fsmonitor are allowed because every git call amigo makes overrides them (see SAFE_GIT_CONFIG): husky sets the first.
+ *   - Remote URLs must not name a `<x>::` helper transport or a UNC share; at run time only https, http, ssh and file are allowed at all.
  */
 const ALLOWED_CONFIG: readonly ((key: string, value: string) => boolean)[] = [
-  (k) => /^core\.(repositoryformatversion|filemode|logallrefupdates|symlinks|ignorecase|precomposeunicode|longpaths|autocrlf|eol|safecrlf|trustctime|checkstat|protecthfs|protectntfs|quotepath|whitespace|sparsecheckout|sparsecheckoutcone|untrackedcache|preloadindex|fscache|abbrev|compression|loosecompression|bigfilethreshold|deltabasecachelimit|packedgitlimit|packedwindowsize|commitgraph|multipackindex|fsync|fsyncmethod|excludesfile|hookspath)$/.test(k),
+  (k) => /^core\.(repositoryformatversion|filemode|logallrefupdates|symlinks|ignorecase|precomposeunicode|longpaths|autocrlf|eol|hookspath)$/.test(k),
   (k, v) => k === 'core.bare' && /^(false|no|off|0)$/i.test(v),
   (k, v) => k === 'core.fsmonitor' && bool(v),
-  (k) => /^extensions\.(worktreeconfig|objectformat|partialclone|preciousobjects|relativeworktrees)$/.test(k),
-  (k, v) => /^remote\.[^.].*\.(url|pushurl)$/.test(k) && !unsafeUrl(v),
-  (k) => /^remote\..+\.(fetch|push|tagopt|prune|pruneTags|mirror|skipdefaultupdate|skipfetchall|promisor|partialclonefilter)$/i.test(k),
-  (k, v) => k === 'remote.pushdefault' && !unsafeUrl(v),
-  (k, v) => /^branch\..+\.(remote|pushremote)$/.test(k) && !unsafeUrl(v),
-  (k) => /^branch\..+\.(merge|rebase|description|mergeoptions|vscode-merge-base)$/.test(k) || /^branch\.autosetup(merge|rebase)$/.test(k),
-  (k) => k === 'user.name' || k === 'user.email' || k === 'user.useconfigonly',
-  (k, v) => /^filter\..+\.(clean|smudge|process)$/.test(k) && (LFS_FILTER[k] ?? []).includes(v),
-  (k, v) => k === 'filter.lfs.required' && bool(v),
-  (k) => k === 'lfs.repositoryformatversion' || k === 'lfs.locksverify',
-  (k, v) => (k === 'lfs.url' || k === 'lfs.pushurl') && !unsafeUrl(v),
-  (k, v) => /^url\..+\.(pushinsteadof|insteadof)$/.test(k) && !unsafeUrl(k.slice(4, k.lastIndexOf('.'))) && !unsafeUrl(v),
-  (k, v) => (k === 'protocol.allow' || /^protocol\..+\.allow$/.test(k)) && v.toLowerCase() === 'never',
-  (k) => k === 'protocol.version',
-  (k, v) => /^submodule\..+\.url$/.test(k) && !unsafeUrl(v),
-  (k, v) => /^submodule\..+\.update$/.test(k) && !v.startsWith('!'),
-  (k) => /^submodule\..+\.(active|branch|ignore|fetchrecursesubmodules)$/.test(k) || k === 'submodule.active' || k === 'submodule.recurse',
-  (k) => /^(gc|pack|repack|fetch|transfer|fsck|pull|push|rebase|status|advice|checkout|feature|worktree|rerere|apply|log|column|color|maintenance)\./.test(k) && !/^(maintenance\.repo|log\.showsignature|push\.gpgsign)$/.test(k),
-  (k) => /^(index\.(version|sparse|skiphash)|init\.defaultbranch|merge\.(ff|conflictstyle|renames|autostash|stat|verbosity)|diff\.(renames|algorithm|context|ignoresubmodules|colormoved|submodule))$/.test(k),
+  (k) => k === 'extensions.worktreeconfig' || k === 'extensions.objectformat',
+  (k, v) => /^remote\..+\.(url|pushurl)$/.test(k) && !unsafeUrl(v),
+  (k) => /^remote\..+\.(fetch|promisor|partialclonefilter)$/.test(k),
+  (k, v) => /^branch\..+\.remote$/.test(k) && !unsafeUrl(v),
+  (k) => /^branch\..+\.(merge|rebase)$/.test(k),
+  (k) => k === 'user.name' || k === 'user.email' || k === 'init.defaultbranch',
+  (k, v) => /^filter\.lfs\.(clean|smudge|process)$/.test(k) && (LFS_FILTER[k] ?? []).includes(v),
+  (k, v) => k === 'filter.lfs.required' && v.toLowerCase() === 'true',
+  (k) => k === 'lfs.repositoryformatversion',
 ];
 
 /**
