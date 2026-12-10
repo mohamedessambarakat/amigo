@@ -115,7 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 /** The agent to use: the one asked for, else defaultAgent, else the first configured. */
 export function pickAgent(config: Config, wanted: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
   const names = Object.keys(config.agents);
-  if (names.length === 0) throw new Error(`No agent configured yet. Add one to ${configPath(env)} (see "Configure your agent" in the README).`);
+  if (names.length === 0) throw new Error(`No agent configured yet. Add one to ${configPath(env)} (see "Agents" in the README).`);
   const name = wanted ?? config.defaultAgent ?? (names[0] as string);
   if (!config.agents[name]) throw new Error(`Unknown agent "${name}". Configured: ${names.join(', ')}`);
   return name;
