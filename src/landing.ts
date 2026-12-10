@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import type { Project } from './config.ts';
 import { classifyDone } from './delivery.ts';
 import { withLock } from './fsx.ts';
-import { addedFromDiff, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, secretRefusal, worktreeRun } from './git.ts';
+import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
@@ -151,6 +151,15 @@ export interface PipelineCheck {
 type PipelineRuns = { problem: string } | { status: { stdout: string }; branchRuns: NmRun[] };
 
 function pipelineRuns(t: Task, env: NodeJS.ProcessEnv): PipelineRuns {
+  if (t.repo && t.worktree && existsSync(t.worktree)) {
+    // no-mistakes runs git in the crew member's worktree: its config must be safe first (the status read itself gets no hooks off).
+    try {
+      assertWorktreeIntact(t.repo, t.worktree, t.gitDir);
+      assertConfigSafe(worktreeGitArgs(t.repo, t.worktree, [], t.gitDir), t.worktree);
+    } catch (err) {
+      return { problem: (err as Error).message };
+    }
+  }
   const status = t.worktree && existsSync(t.worktree) ? runNoMistakes(['axi', 'status'], t.worktree, env) : null;
   if (!status) return { problem: 'no-mistakes could not be run in the worktree' };
   if (!status.ok) return { problem: `no-mistakes axi status failed: ${status.said}` };
@@ -338,10 +347,16 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
       if (r.status !== 0) throw new Error(`Could not read the files ${branch} changes in ${clone}: ${firstLine(r.stderr || r.stdout)}. Nothing was merged.`);
       return r.stdout.split(/[\0\r\n]+/).filter(Boolean);
     };
-    // The added lines of every commit are scanned too (git's own textconv and external diff drivers stay off): a secret in a commit lands with the history.
-    const patch = real(['log', '-m', '-p', '-U0', '--no-ext-diff', '--no-textconv', '--no-renames', '--format=', `${before}..${head}`]);
-    if (patch.status !== 0) throw new Error(`Could not read the lines ${branch} adds in ${clone}: ${firstLine(patch.stderr || patch.stdout)}. Nothing was merged.`);
-    const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '-m', '--format=', `${before}..${head}`]), addedFromDiff(patch.stdout));
+    // The branch's own added lines are scanned too (git's own textconv and external diff drivers stay off): its net change, and each
+    // commit that is not a merge, so a secret added and deleted again still refuses. A merge commit's diff against main's side would
+    // show main's changes as the branch's.
+    const lines = (args: string[]): AddedText[] => {
+      const r = real([...args, '-p', '-U0', '--no-ext-diff', '--no-textconv', '--no-renames', '--format=']);
+      if (r.status !== 0) throw new Error(`Could not read the lines ${branch} adds in ${clone}: ${firstLine(r.stderr || r.stdout)}. Nothing was merged.`);
+      return addedFromDiff(r.stdout);
+    };
+    const added = [...lines(['diff', before, head]), ...lines(['log', '--no-merges', `${before}..${head}`])];
+    const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '-m', '--format=', `${before}..${head}`]), added);
     if (secrets) throw new Error(secrets);
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
     const staged = real(['read-tree', '-m', '-u', before, head]);
@@ -359,26 +374,29 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
 
 /**
  * Bring a project's live install up to the merged default branch: fetch it from amigo's clone and fast-forward. Skipped and
- * reported, never forced, when the folder is not a git repo, is on another branch, has uncommitted changes, or has diverged.
+ * reported, never forced, when the folder is not a git repo, is on another branch, has uncommitted changes, or has diverged. The
+ * folder is the Boss's own checkout, so git runs in it as configured, its hooks included (the one place amigo's safe git config is off).
  */
 export function fastForwardLive(project: Pick<Project, 'name' | 'path' | 'live'>): string | null {
   const live = project.live;
   if (!live) return null;
   const label = `live ${live}`;
+  // The live folder is the Boss's own checkout, not a crew member's: its git runs as configured, its hooks included.
+  const own = (args: string[]) => run('git', ['-C', live, ...args], { ownCheckout: true });
   if (!existsSync(live)) return `${label}: skipped: the folder is missing`;
-  if (git(live, ['rev-parse', '--is-inside-work-tree']).stdout.trim() !== 'true') return `${label}: skipped: not a git repo`;
+  if (own(['rev-parse', '--is-inside-work-tree']).stdout.trim() !== 'true') return `${label}: skipped: not a git repo`;
   const def = defaultBranch(project.path);
   if (!def) return `${label}: skipped: cannot determine the default branch of ${project.path}`;
-  const cur = git(live, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
+  const cur = own(['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
   if (cur !== def) return `${label}: skipped: on '${cur || 'a detached HEAD'}', not ${def} - needs attention`;
-  if (git(live, ['status', '--porcelain']).stdout.trim()) return `${label}: skipped: uncommitted changes - needs attention`;
-  const fetched = run('git', ['-C', live, 'fetch', '--quiet', project.path, `refs/heads/${def}`], { timeoutMs: FETCH_TIMEOUT_MS });
+  if (own(['status', '--porcelain']).stdout.trim()) return `${label}: skipped: uncommitted changes - needs attention`;
+  const fetched = run('git', ['-C', live, 'fetch', '--quiet', project.path, `refs/heads/${def}`], { timeoutMs: FETCH_TIMEOUT_MS, ownCheckout: true });
   if (fetched.error || fetched.status !== 0) return `${label}: skipped: could not fetch from ${project.path}: ${firstLine(fetched.error?.message || fetched.stderr || fetched.stdout)}`;
-  const target = git(live, ['rev-parse', 'FETCH_HEAD']).stdout.trim();
-  const before = git(live, ['rev-parse', 'HEAD']).stdout.trim();
+  const target = own(['rev-parse', 'FETCH_HEAD']).stdout.trim();
+  const before = own(['rev-parse', 'HEAD']).stdout.trim();
   if (before === target) return `${label}: already current`;
-  if (git(live, ['merge-base', '--is-ancestor', before, target]).status !== 0) return `${label}: skipped: diverged from ${def} - needs attention`;
-  const merged = git(live, ['merge', '--ff-only', '--quiet', target]);
+  if (own(['merge-base', '--is-ancestor', before, target]).status !== 0) return `${label}: skipped: diverged from ${def} - needs attention`;
+  const merged = own(['merge', '--ff-only', '--quiet', target]);
   if (merged.status !== 0) return `${label}: skipped: fast-forward failed: ${firstLine(merged.stderr || merged.stdout)}`;
   return `${label}: fast-forwarded ${before.slice(0, 7)}..${target.slice(0, 7)}`;
 }

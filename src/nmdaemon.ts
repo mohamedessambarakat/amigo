@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { isCmdShim, resolveExecutable } from './command.ts';
 import { readJson, sleepSync, withLock, writeJsonAtomic } from './fsx.ts';
 import { lockPath, stateDir } from './paths.ts';
-import { safeGitEnv } from './proc.ts';
+import { READ_GIT_CONFIG, safeGitEnv } from './proc.ts';
 import { listTasks, type Task } from './tasks.ts';
 
 /**
@@ -221,12 +221,15 @@ export function parseNmRunState(text: string, id: string): NmRunState | null {
   return blocks.find((b) => b.id === id) ?? null;
 }
 
-/** Run `no-mistakes <args>` in `cwd`, bounded. Null when no-mistakes is not installed. */
+/**
+ * Run `no-mistakes <args>` in `cwd`, bounded. Null when no-mistakes is not installed. It reads only, so it gets the safe git config
+ * without the hooks off (READ_GIT_CONFIG): it may start the daemon, which would carry that setting into every pipeline git call.
+ */
 export function runNoMistakes(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs = 60_000): { ok: boolean; stdout: string; said: string } | null {
   const nm = nmCommand(env);
   if (!nm) return null;
   const inv = invocation(nm, args);
-  const r = spawnSync(inv.file, inv.args, { cwd, env: safeGitEnv(env), encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: inv.verbatim, timeout: timeoutMs, maxBuffer: 1024 * 1024 });
+  const r = spawnSync(inv.file, inv.args, { cwd, env: safeGitEnv(env, READ_GIT_CONFIG), encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: inv.verbatim, timeout: timeoutMs, maxBuffer: 1024 * 1024 });
   const said = meaningful(`${r.stdout ?? ''}\n${r.stderr ?? ''}`).slice(0, 300);
   return { ok: !r.error && r.status === 0, stdout: r.stdout ?? '', said: r.error ? r.error.message : said };
 }

@@ -1,6 +1,6 @@
 import { addedFromPatch, type AddedText } from './git.ts';
 import { runGh } from './github.ts';
-import { run } from './proc.ts';
+import { run, safeGitEnv } from './proc.ts';
 import type { Task } from './tasks.ts';
 
 /**
@@ -50,7 +50,8 @@ export interface PrView {
 const VIEW_FIELDS = 'state,isDraft,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,statusCheckRollup,mergeCommit';
 
 function gh(args: string[], cwd: string, env: NodeJS.ProcessEnv): { ok: boolean; out: string; err: string } {
-  const r = runGh(args, cwd, env);
+  // gh may run git in cwd (the clone): it gets amigo's safe git config like every other program that does.
+  const r = runGh(args, cwd, safeGitEnv(env));
   if (r.error) return { ok: false, out: '', err: `gh failed to start: ${r.error.message}` };
   return { ok: r.status === 0, out: r.stdout, err: (r.stderr || r.stdout).trim() };
 }
@@ -290,6 +291,16 @@ function addedText(files: unknown[]): AddedText[] {
   return (files as { filename: string; status: string; patch?: unknown }[]).filter((f) => f.status !== 'removed' && typeof f.patch === 'string').map((f) => addedFromPatch(f.filename, f.patch as string));
 }
 
+/** File types that are not text: GitHub sends no patch for them, and there is no line to read. */
+const BINARY_NAME = /\.(png|jpe?g|gif|ico|webp|bmp|pdf|zip|gz|tgz|bz2|xz|7z|jar|war|woff2?|ttf|otf|eot|mp[34]|mov|wav|ogg|wasm|exe|dll|so|dylib|bin|class|o|a)$/i;
+
+/** The added or changed files of a list whose patch GitHub left out although they changed lines (a very large file), binary types aside. */
+function unscannedFiles(files: unknown[]): string[] {
+  return (files as { filename: string; status: string; patch?: unknown; changes?: unknown }[])
+    .filter((f) => f.status !== 'removed' && typeof f.patch !== 'string' && typeof f.changes === 'number' && f.changes > 0 && !BINARY_NAME.test(f.filename))
+    .map((f) => f.filename);
+}
+
 /** One gh read printing a single JSON value. */
 function ghJson(args: string[], fail: (why: string) => Error, cwd: string, env: NodeJS.ProcessEnv): unknown {
   const r = gh(args, cwd, env);
@@ -308,19 +319,23 @@ function ghJson(args: string[], fail: (why: string) => Error, cwd: string, env: 
  * every commit adds (from GitHub's patches: a file it sends none for is not scanned). Throws when any list
  * cannot be read in full: a merge never proceeds on a guess.
  */
-export function prLandedFiles(ref: PrRef, base: string, head: string, cwd: string, env: NodeJS.ProcessEnv): { files: string[]; history: string[]; added: AddedText[] } {
+export function prLandedFiles(ref: PrRef, base: string, head: string, cwd: string, env: NodeJS.ProcessEnv): { files: string[]; history: string[]; added: AddedText[]; unscanned: string[] } {
   const fail = (why: string) => new Error(`could not read the files and commits of ${ref.url} (${base.slice(0, 12)}...${head.slice(0, 12)}): ${why}`);
   if (!SHA.test(base) || !SHA.test(head)) throw fail('its base or head commit is unknown');
-  const cmp = ghJson(['api', `repos/${ref.owner}/${ref.repo}/compare/${base}...${head}`, '--jq', '{total: .total_commits, commits: [.commits[]?.sha], files: .files}'], fail, cwd, env) as { total?: unknown; commits?: unknown; files?: unknown };
+  const cmp = ghJson(['api', `repos/${ref.owner}/${ref.repo}/compare/${base}...${head}`, '--jq', '{total: .total_commits, commits: [.commits[]?.sha], merges: [.commits[]? | select((.parents | length) > 1) | .sha], files: .files}'], fail, cwd, env) as { total?: unknown; commits?: unknown; merges?: unknown; files?: unknown };
   if (!cmp || typeof cmp.total !== 'number' || !Array.isArray(cmp.commits) || cmp.commits.some((s) => typeof s !== 'string' || !SHA.test(s))) throw fail('unexpected answer');
   const shas = cmp.commits as string[];
   if (cmp.total >= COMPARE_COMMITS_CAP || shas.length !== cmp.total) throw fail(`GitHub lists at most ${COMPARE_COMMITS_CAP} commits, so the list may be incomplete`);
   if (!shas.includes(head)) throw fail(`the head ${head} is not among the listed commits`);
   const files = addedOrChanged(cmp.files, fail);
   if ((cmp.files as unknown[]).length >= COMPARE_FILES_CAP) throw fail(`GitHub lists at most ${COMPARE_FILES_CAP} files, so the list may be incomplete`);
+  // The compare is the branch's own net change (its merge base to head). A merge commit's own diff is against main's side, so its
+  // patch is left out of the scan: it shows main's changes as the branch's.
+  const merges = new Set(Array.isArray(cmp.merges) ? (cmp.merges as unknown[]).filter((m): m is string => typeof m === 'string') : []);
   const added: AddedText[] = [...addedText(cmp.files as unknown[])];
+  const unscanned: string[] = [...unscannedFiles(cmp.files as unknown[])];
   const history = shas.flatMap((sha) => {
-    const r = gh(['api', '--paginate', `repos/${ref.owner}/${ref.repo}/commits/${sha}?per_page=100`, '--jq', '.files[] | {filename, status, patch}'], cwd, env);
+    const r = gh(['api', '--paginate', `repos/${ref.owner}/${ref.repo}/commits/${sha}?per_page=100`, '--jq', '.files[] | {filename, status, patch, changes}'], cwd, env);
     if (!r.ok) throw fail(r.err || 'gh failed');
     const lines = r.out.split(/\r?\n/).filter((l) => l.trim());
     let list: unknown[];
@@ -331,10 +346,13 @@ export function prLandedFiles(ref: PrRef, base: string, head: string, cwd: strin
     }
     if (list.length >= COMMIT_FILES_CAP) throw fail(`GitHub lists at most ${COMMIT_FILES_CAP} files of a commit, so the list may be incomplete`);
     const names = addedOrChanged(list, fail);
-    added.push(...addedText(list));
+    if (!merges.has(sha)) {
+      added.push(...addedText(list));
+      unscanned.push(...unscannedFiles(list));
+    }
     return names;
   });
-  return { files, history, added };
+  return { files, history, added, unscanned: [...new Set(unscanned)] };
 }
 
 /** Merge with the verified head pinned: a push that lands between the read and the merge fails the merge. */

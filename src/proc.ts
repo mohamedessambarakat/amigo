@@ -17,6 +17,8 @@ export interface RunOptions {
   timeoutMs?: number;
   /** Variables removed from the environment the command gets. */
   unset?: readonly string[];
+  /** A git repository that is the Boss's own (a project's live folder): git runs there as it is configured, hooks and all. */
+  ownCheckout?: boolean;
   /** Text written to the command's standard input. */
   input?: string;
 }
@@ -27,21 +29,29 @@ export interface RunOptions {
  */
 const NO_HOOKS = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
-/** Config every git call amigo makes carries: no hooks, no file system monitor (a program named in config). `-c` outranks every config file. */
+/**
+ * Config every git call amigo makes carries: no hooks, no file system monitor (a program named in config), and the transports that
+ * run a program (a remote URL `ext::sh ...` or `fd::`) off. `-c` outranks every config file, so config a crew member writes cannot turn them back on.
+ */
 export const SAFE_GIT_CONFIG: readonly (readonly [string, string])[] = [
   ['core.hooksPath', NO_HOOKS],
   ['core.fsmonitor', 'false'],
+  ['protocol.ext.allow', 'never'],
+  ['protocol.fd.allow', 'never'],
 ];
+
+/** SAFE_GIT_CONFIG without the hooks: for a program that only reads (its git runs no hook) and may start a long-lived daemon that would inherit it. */
+export const READ_GIT_CONFIG: readonly (readonly [string, string])[] = SAFE_GIT_CONFIG.filter(([k]) => k !== 'core.hooksPath');
 
 /** The leading arguments that put SAFE_GIT_CONFIG on one git command line. */
 export const SAFE_GIT_ARGS: readonly string[] = SAFE_GIT_CONFIG.flatMap(([k, v]) => ['-c', `${k}=${v}`]);
 
 /** `env` plus SAFE_GIT_CONFIG as environment config, for a program that runs git itself (treehouse, no-mistakes); keeps any GIT_CONFIG_* pairs already there. */
-export function safeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function safeGitEnv(env: NodeJS.ProcessEnv, config: readonly (readonly [string, string])[] = SAFE_GIT_CONFIG): NodeJS.ProcessEnv {
   const have = Number.parseInt(env.GIT_CONFIG_COUNT ?? '', 10);
   const n = Number.isInteger(have) && have > 0 ? have : 0;
-  const out: NodeJS.ProcessEnv = { ...env, GIT_CONFIG_COUNT: String(n + SAFE_GIT_CONFIG.length) };
-  SAFE_GIT_CONFIG.forEach(([k, v], i) => {
+  const out: NodeJS.ProcessEnv = { ...env, GIT_CONFIG_COUNT: String(n + config.length) };
+  config.forEach(([k, v], i) => {
     out[`GIT_CONFIG_KEY_${n + i}`] = k;
     out[`GIT_CONFIG_VALUE_${n + i}`] = v;
   });
@@ -59,7 +69,7 @@ function commandEnv(opts: RunOptions): NodeJS.ProcessEnv | undefined {
 }
 
 export function run(cmd: string, args: string[], opts: RunOptions = {}): RunResult {
-  const r = spawnSync(cmd, isGit(cmd) ? [...SAFE_GIT_ARGS, ...args] : args, {
+  const r = spawnSync(cmd, isGit(cmd) && !opts.ownCheckout ? [...SAFE_GIT_ARGS, ...args] : args, {
     encoding: 'utf8',
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
