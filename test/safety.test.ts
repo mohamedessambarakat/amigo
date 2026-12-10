@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { claimTaskDir, saveTask, type Task } from '../src/tasks.ts';
+import { loadProjects } from '../src/config.ts';
+import { prWatch } from '../src/merge.ts';
+import { verifyMergeable } from '../src/pr.ts';
+import { claimTaskDir, getTask, saveTask, type Task } from '../src/tasks.ts';
 import { addOrigin, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubOrigin, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
 
 /** A task record with only what a test needs (the daemon tests seed theirs the same way). */
@@ -143,6 +146,40 @@ describe('a PR is tied to the task that reported it', () => {
       writeFileSync(p.prFile, openPr('a'.repeat(40), { headRefName: 'evil/branch' }));
       assert.match(cli(p.env, ['merge', unpushed, '--boss', '--pr', 'https://github.com/example/repo/pull/7', '--expected-head', 'a'.repeat(40)]).err, /head branch is evil\/branch, not this task's branch/);
       assert.match(cli(p.env, ['merge', unpushed, '--boss', '--pr', 'https://github.com/example/repo/pull/7']).err, /no accepted PR head/);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+});
+
+describe('a PR with no check reported is not green', () => {
+  it('verifyMergeable refuses an empty rollup unless the project has no CI', () => {
+    const view = { state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: 'a'.repeat(40), headRefName: BRANCH, baseRefName: 'main', baseRefOid: 'b'.repeat(40), statusCheckRollup: [] };
+    const none = { names: [], errors: [] };
+    assert.match(verifyMergeable(view, none).refusals.join('\n'), /no checks have reported at head a{40}.*--no-ci/);
+    assert.deepEqual(verifyMergeable(view, none, { noCi: true }).refusals, []);
+  });
+
+  it('merge refuses it, the watcher calls it pending, and a project registered --no-ci merges and wakes as ready', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      assert.equal((await waitFor(id, p.env, ['done', 'blocked', 'failed'])).status, 'done');
+      const head = git(p.clone, 'rev-parse', BRANCH).trim();
+      writeFileSync(p.prFile, openPr(head, { statusCheckRollup: [] }));
+      const refused = cli(p.env, ['merge', id]);
+      assert.notEqual(refused.code, 0);
+      assert.match(refused.err, /no checks have reported at head/);
+      assert.match(prWatch(id, p.env).sig, /^pending:/, 'the watcher waits for a check to report');
+      assert.equal(getTask(id, p.env)?.merge, undefined);
+
+      assert.equal(cli(p.env, ['add', p.bare, '--name', 'repo', '--no-ci']).code, 0);
+      assert.equal(loadProjects(p.env)[0]?.noCi, true);
+      assert.match(prWatch(id, p.env).sig, /^green:/);
+      const merged = cli(p.env, ['merge', id]);
+      assert.equal(merged.code, 0, merged.err);
+      assert.equal(getTask(id, p.env)?.merge?.authority, 'yolo');
+      assert.equal(cli(p.env, ['add', p.bare, '--name', 'repo', '--ci', '--no-ci']).code, 1, 'the two flags contradict each other');
     } finally {
       cleanup(p.dir);
     }

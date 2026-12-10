@@ -90,7 +90,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     if (!opts.expectedHead && view.headRefOid !== accepted) {
       throw new Error(`refusing to merge ${url}: its head moved from ${accepted} to ${view.headRefOid} after ${id}'s done was accepted. The new head was never checked: have the crew member report done again, so it is accepted, then merge. Nothing was merged.`);
     }
-    checks = verifyMergeable(view, readProducers(ref, view.headRefOid, requiredChecks(ref, view.baseRefName, cwd, env), cwd, env), { allowRed: opts.allowRed, allowMissing: opts.allowMissing, expectedHead: accepted });
+    checks = verifyMergeable(view, readProducers(ref, view.headRefOid, requiredChecks(ref, view.baseRefName, cwd, env), cwd, env), { allowRed: opts.allowRed, allowMissing: opts.allowMissing, expectedHead: accepted, noCi: p.noCi });
     if (!checks.unknownOnly || Date.now() >= end) break;
     sleepSync(retryMs);
   }
@@ -203,8 +203,9 @@ export function prWatch(id: string, env: NodeJS.ProcessEnv = process.env): { sig
   const line = describePr(view);
   const head = view.headRefOid;
   if (/CI red/.test(line)) return { sig: `red:${head}`, line: `${t.pr}: ${line}` };
-  if (/CI running/.test(line) || view.isDraft) return { sig: `pending:${head}`, line: `${t.pr}: ${line}` };
   const project = loadProjects(env).find((p) => p.name === t.project);
+  // No check has reported yet: CI may not have started, so that is not green (unless the project has no CI).
+  if (/CI running/.test(line) || view.isDraft || (!view.statusCheckRollup.length && !project?.noCi)) return { sig: `pending:${head}`, line: `${t.pr}: ${line}` };
   const next = project?.yolo ? `ready: amigo merge ${id}` : `ready for the Boss's "merge it" (amigo merge ${id} --boss)`;
   return { sig: `green:${head}:${view.mergeable}`, line: `${t.pr}: ${line}${view.mergeable === 'MERGEABLE' ? ` - ${next}` : ''}` };
 }
