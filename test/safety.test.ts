@@ -55,6 +55,34 @@ describe('crew members cannot reach managing commands by blanking their environm
     }
   });
 
+  it('the planning commands (answer, hold, backlog, complete) refuse a blanked environment and a crew member folder too', () => {
+    const { dir, env } = makeHome();
+    try {
+      const scratchId = idFrom(cli(env, ['spawn', '--scratch'], 'Title: Held\nMODE:hold').out);
+      const scratch = join(env.AMIGO_HOME as string, 'state', 'scratch', scratchId);
+      mkdirSync(scratch, { recursive: true });
+      const asks: [string[], RegExp][] = [
+        [['answer', 'item', '--release'], /only amigo can record the Boss's answer/],
+        [['hold', 'item', '--reason', 'x'], /only amigo can hold work for the Boss/],
+        [['backlog', 'add', 'x'], /only amigo can change or read the backlog/],
+        [['complete', scratchId, 'other-item'], /you may only run "complete|only amigo can complete/],
+      ];
+      for (const [args, why] of asks) {
+        const blank = cli(blanked(env), args);
+        assert.notEqual(blank.code, 0, args.join(' '));
+        assert.match(blank.err, /running inside (crew member \S+|a crew member's session)/, args.join(' '));
+        assert.match(blank.err, why, args.join(' '));
+        const folder = cli(env, args, undefined, scratch);
+        assert.match(folder.err, /running inside (crew member \S+|a crew member's session)/, `${args.join(' ')} from a crew folder`);
+      }
+      // A crew member named by its variable keeps the one thing it may do: attest its own empty inventory.
+      assert.doesNotMatch(cli({ ...env, AMIGO_TASK: scratchId }, ['complete', scratchId, '--none']).err, /you may only run/);
+    } finally {
+      releaseHeld(env);
+      cleanup(dir);
+    }
+  });
+
   it('rotate is a managing command', () => {
     const { dir, env } = makeHome();
     try {
