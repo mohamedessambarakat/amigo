@@ -8,6 +8,7 @@ import { assertWorktreeIntact, branchSha, secretRefusal, worktreeRun } from './g
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { defaultBranch } from './projects.ts';
+import { parsePrUrl, prBindingProblem } from './pr.ts';
 import type { Task } from './tasks.ts';
 
 /** How long a fetch the gates make may take before they decide on the refs they already have. */
@@ -54,7 +55,7 @@ function worktreeHead(t: Task): string {
 }
 
 /** What a live PR read gives the done gate; null when it could not be read (which does not refuse). */
-export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string } | null;
+export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string; headRefName?: string } | null;
 
 /**
  * The Definition-of-done gate on a build's done line. Returns what to record on the task,
@@ -65,7 +66,9 @@ export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string }
  * local-only    `ready in branch <branch>`: the worktree is clean and its HEAD is the branch itself; that head is latched.
  *
  * A PR ready line passes only when the worktree is clean and its HEAD is on a remote-tracking ref after a fetch: a done whose
- * named head exists only in the crew member's disposable copy is not ready. A PR GitHub reports as a draft is refused.
+ * named head exists only in the crew member's disposable copy is not ready. The PR must be one of the project's repository (and,
+ * when GitHub can be read, have the task's branch as its head, at this HEAD); a draft is refused. The accepted head is recorded as
+ * prHead, the one commit amigo merge will merge.
  */
 export function acceptDone(t: Task, note: string, peek?: PrPeek): Partial<Task> {
   if (!t.mode || !t.repo || !t.branch || !t.worktree) return {};
@@ -81,14 +84,19 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek): Partial<Task> 
     if (tip !== head) throw new Error(`done refused: your HEAD ${head.slice(0, 12)} is not your branch ${t.branch}${tip ? ` (${tip.slice(0, 12)})` : ' (it does not exist)'}. Commit on ${t.branch} itself, then report done again.`);
     return { localDoneHead: head };
   }
+  const bound = prBindingProblem(t, parsePrUrl(claim.url));
+  if (bound) throw new Error(`done refused: ${bound}. Report the PR of your own branch ${t.branch}.`);
   const fetchProblem = refreshRemote(t.repo);
   if (!remoteRefsContaining(t.repo, head).length) {
     const how = t.mode === 'no-mistakes' ? 'Commit nothing after the /no-mistakes run, and recover its fix commits with `no-mistakes axi sync` if it made any' : `Push it to your PR branch (git push origin ${t.branch})`;
     throw new Error(`done refused: your HEAD ${head.slice(0, 12)} exists only in this copy, not on any remote branch${fetchProblem ? ` (could not refresh from origin: ${fetchProblem}; decided on the last-known refs, so retry once origin is reachable)` : ''}. ${how}, then report done again.`);
   }
   const live = peek?.(claim.url) ?? null;
+  const wrongBranch = live?.headRefName !== undefined ? prBindingProblem(t, parsePrUrl(claim.url), live.headRefName) : null;
+  if (wrongBranch) throw new Error(`done refused: ${wrongBranch}. Report the PR of your own branch ${t.branch}.`);
+  if (live?.headRefOid && live.headRefOid !== head) throw new Error(`done refused: ${claim.url}'s head is ${live.headRefOid.slice(0, 12)}, not your HEAD ${head.slice(0, 12)}. Push your HEAD to your PR branch (git push origin ${t.branch}), then report done again.`);
   if (live?.isDraft === true) throw new Error(`done refused: ${claim.url} is a draft, and a draft cannot be merged. Mark it ready (gh pr ready), then report done again; to keep it a draft on purpose, report paused instead.`);
-  return { pr: claim.url, ...(live?.headRefOid ? { prHead: live.headRefOid } : {}) };
+  return { pr: claim.url, prHead: head };
 }
 
 export interface Landed {

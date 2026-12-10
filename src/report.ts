@@ -29,7 +29,7 @@ export function ghPeek(t: Task, env: NodeJS.ProcessEnv): PrPeek | undefined {
   return (url) => {
     try {
       const v = viewPr(url, t.repo as string, env);
-      return { ...(v.isDraft === null ? {} : { isDraft: v.isDraft }), headRefOid: v.headRefOid };
+      return { ...(v.isDraft === null ? {} : { isDraft: v.isDraft }), headRefOid: v.headRefOid, headRefName: v.headRefName };
     } catch {
       return null;
     }
