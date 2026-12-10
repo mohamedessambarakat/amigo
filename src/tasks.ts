@@ -271,6 +271,11 @@ export function lastLines(text: string, n: number): string {
  * The crew member this process runs as (id null when it is not named), or null when it is none. AMIGO_TASK names it, set or empty:
  * a crew member controls its own environment, so a blank or missing variable proves nothing. A process running in an open task's
  * worktree or scratch folder, or anywhere in the worktree pool, is a crew member too.
+ *
+ * This guard is advisory, a guard against a crew member's mistakes and shortcuts, not a sandbox. A crew member that unsets
+ * AMIGO_TASK and runs amigo from a folder outside its worktree is not caught (amigo does not trace process ancestry), and it holds
+ * the Boss's gh login and git credentials anyway, so it could do on GitHub what amigo merge does. What the gates in merge and
+ * close protect is the record, not the credentials.
  */
 export function crewMember(env: NodeJS.ProcessEnv, cwd: string = process.cwd()): { id: string | null } | null {
   if (env.AMIGO_TASK !== undefined) return { id: env.AMIGO_TASK || null };
