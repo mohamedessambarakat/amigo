@@ -6,9 +6,13 @@
 //   hang      `daemon status` never answers (a timeout is not evidence the daemon is down)
 //   garbled   `daemon status` prints something it does not recognise
 // `axi status` answers from FAKE_NM_RUN, "<branch>|<pr url>": one pipeline run of that branch, with the tip of that branch in FAKE_GH_ORIGIN
-// as its head_sha (what the run last pushed). FAKE_NM_RUN_MODE=table lists it as a runs table, with the detail only under --run, as
+// as its head_sha (the pipeline's current head for the run). FAKE_NM_RUN_MODE=table lists it as a runs table, with the detail only under --run, as
 // no-mistakes does from a worktree that is on no branch. FAKE_NM_RUN_ID overrides the run id. FAKE_NM_NESTED=1 gives the run another head_sha and puts the real one in a nested block under it
 // (a branch_sync with its own id, branch and head_sha), which is not the run's. Without FAKE_NM_RUN it fails.
+// The run is a real passed one, with the steps table no-mistakes prints: every step completed. FAKE_NM_REVIEW=<status> sets the review step's status (skipped, failed, running),
+// FAKE_NM_STEP_<NAME>=<status> any other step's (FAKE_NM_STEP_PUSH=running; `none` leaves its row out), FAKE_NM_RUN_STATUS the run's status (default completed; `none` leaves the line out), FAKE_NM_OUTCOME the closing `outcome:` line
+// (default passed; `none` leaves it out), FAKE_NM_HEAD another head_sha, and FAKE_NM_STEPS=none leaves the steps table out (output in a shape amigo cannot read).
+// FAKE_NM_NEWER=1 adds a newer run (id 01FAKENEWER) of the same branch at the same head_sha that failed and has no PR; FAKE_NM_ID_MISMATCH=1 makes `--run <id>` answer with another run's block first.
 // `daemon start` turns the state to up, after FAKE_NM_START_DELAY_MS (FAKE_NM_START_FAILS: it fails instead). Every call is logged
 // to FAKE_NM_LOG with NM_HOME and the names of any amigo or Claude Code variables it was given.
 import { execFileSync } from 'node:child_process';
@@ -32,12 +36,29 @@ if (args[0] === 'axi' && args[1] === 'status') {
     // keep the placeholder
   }
   const id = process.env.FAKE_NM_RUN_ID ?? '01FAKERUN';
-  const own = process.env.FAKE_NM_NESTED ? 'f'.repeat(40) : sha;
-  const nested = process.env.FAKE_NM_NESTED ? `\n  branch_sync:\n    id: "${id}"\n    branch: ${branch}\n    head_sha: ${sha}` : '';
-  const detail = `  id: "${id}"\n  branch: ${branch}\n  status: completed\n  head: ${own.slice(0, 8)}\n  head_sha: ${own}\n  verification_plan: none\n  pr: "${pr}"\n  findings: none${nested}\noutcome: passed`;
-  if (process.env.FAKE_NM_RUN_MODE !== 'table') console.log(`current_branch: ${branch}\nrun:\n${detail}`);
-  else if (args.includes('--run')) console.log(`current_branch: other\nother_branch_run:\n${detail}`);
-  else console.log(`current_branch: other\nruns_on_current_branch: 0\ncount: 1 of 1 total\nruns[1]{id,branch,status,head,pr}:\n  "${id}",${branch},completed,${sha.slice(0, 8)},"${pr}"`);
+  const own = process.env.FAKE_NM_HEAD ?? (process.env.FAKE_NM_NESTED ? 'f'.repeat(40) : sha);
+  const stepNames = ['intent', 'rebase', 'review', 'test', 'document', 'lint', 'push', 'pr', 'ci'];
+  const stepStatus = (n) => (n === 'review' ? process.env.FAKE_NM_REVIEW : process.env[`FAKE_NM_STEP_${n.toUpperCase()}`]) ?? 'completed';
+  /** One run as the detail block prints it. */
+  const detailOf = (r) => {
+    const nested = r.nested ? `\n  branch_sync:\n    id: "${r.id}"\n    branch: ${branch}\n    head_sha: ${sha}` : '';
+    const listed = stepNames.filter((n) => stepStatus(n) !== 'none');
+    const steps = r.steps ? `\n  steps[${listed.length}]{step,status,findings,duration_ms}:\n${listed.map((n) => `    ${n},${r.failed ? 'failed' : stepStatus(n)},0,1000`).join('\n')}` : '';
+    return `  id: "${r.id}"\n  branch: ${branch}\n${r.status === 'none' ? '' : `  status: ${r.status}\n`}  head: ${r.head.slice(0, 8)}\n  head_sha: ${r.head}\n  verification_plan: none\n  pr: "${r.pr}"\n  findings: none${steps}${nested}${r.outcome === 'none' ? '' : `\noutcome: ${r.outcome}`}`;
+  };
+  const mine = { id, pr, head: own, status: process.env.FAKE_NM_RUN_STATUS ?? 'completed', outcome: process.env.FAKE_NM_OUTCOME ?? 'passed', steps: process.env.FAKE_NM_STEPS !== 'none', nested: Boolean(process.env.FAKE_NM_NESTED) };
+  const newer = process.env.FAKE_NM_NEWER ? { id: '01FAKENEWER', pr: '', head: own, status: 'failed', outcome: 'failed', steps: true, failed: true } : null;
+  const runs = newer ? [newer, mine] : [mine];
+  const want = args.includes('--run') ? args[args.indexOf('--run') + 1] : null;
+  if (process.env.FAKE_NM_RUN_MODE !== 'table') {
+    console.log(`current_branch: ${branch}\nrun:\n${detailOf(runs[0])}`);
+  } else if (want) {
+    const r = runs.find((x) => x.id === want) ?? mine;
+    const decoy = process.env.FAKE_NM_ID_MISMATCH ? `other_branch_run:\n${detailOf({ id: '01DECOY', pr: '', head: 'd'.repeat(40), status: 'failed', outcome: 'failed', steps: true, failed: true })}\n` : '';
+    console.log(`current_branch: other\n${decoy}other_branch_run:\n${detailOf(r)}`);
+  } else {
+    console.log(`current_branch: other\nruns_on_current_branch: 0\ncount: ${runs.length} of ${runs.length} total\nruns[${runs.length}]{id,branch,status,head,pr}:\n${runs.map((r) => `  "${r.id}",${branch},${r.status},${r.head.slice(0, 8)},"${r.pr}"`).join('\n')}`);
+  }
 } else if (args[0] === 'daemon' && args[1] === 'status') {
   const s = state();
   if (s === 'hang') setTimeout(() => process.exit(0), 30_000);

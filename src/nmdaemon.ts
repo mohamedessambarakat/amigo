@@ -103,7 +103,7 @@ export interface NmRun {
   id?: string;
   branch?: string;
   pr?: string;
-  /** The full sha the run last pushed (the table only has a short one). */
+  /** The run's head_sha: the pipeline's current head for the run, which is not necessarily what it pushed (the table only has a short one). */
   headSha?: string;
 }
 
@@ -159,6 +159,65 @@ export function parseNmStatus(text: string): NmRun[] {
     }
   }
   return runs.filter((r) => r.branch);
+}
+
+/** How far one run got, as `no-mistakes axi status` prints it: the run's own status, its closing `outcome:` line and each step's status. */
+export interface NmRunState {
+  id: string;
+  /** The run's status (completed, running, failed, cancelled ...). Absent when the block has no status line. */
+  status?: string;
+  /** The closing `outcome:` line after the run's block (passed, checks-passed, failed, passed-with-override ...); absent while the run is still going. */
+  outcome?: string;
+  /** Step name (intent, rebase, review, test, document, lint, push, pr, ci) to its status, from the `steps[N]{step,status,...}` table. Empty when the block has no table. */
+  steps: Record<string, string>;
+}
+
+/**
+ * The state of the run with this id in a detail-shaped `axi status` answer: the block (`run:`, `other_branch_run:`) whose own `id`
+ * is `id`, with its status, the `steps` table directly under it and the `outcome:` line that follows it. Another run's block in the
+ * same answer is not read, and neither is a nested block (a branch_sync with its own id, status and steps), which is deeper than the
+ * run's own fields. Null when no block has that id, or the text is not in this shape.
+ */
+export function parseNmRunState(text: string, id: string): NmRunState | null {
+  const blocks: NmRunState[] = [];
+  let cur: NmRunState | null = null;
+  let indent: number | null = null;
+  let columns: string[] | null = null;
+  const unquote = (v: string): string => v.trim().replace(/^"(.*)"$/, '$1');
+  for (const raw of clean(text).split(/\r?\n/)) {
+    const top = /^outcome:\s*(.*?)\s*$/.exec(raw);
+    if (top) {
+      if (cur) cur.outcome = unquote(top[1] as string);
+      columns = null;
+      continue;
+    }
+    if (/^\S[^:]*:\s*$/.test(raw)) {
+      cur = { id: '', steps: {} };
+      blocks.push(cur);
+      indent = null;
+      columns = null;
+      continue;
+    }
+    if (!cur || !/^\s+\S/.test(raw)) continue;
+    const depth = /^\s*/.exec(raw)![0].length;
+    if (indent === null) indent = depth;
+    if (depth === indent) {
+      columns = null;
+      const table = /^\s*steps\[\d+\]\{([^}]*)\}:\s*$/.exec(raw);
+      if (table) columns = (table[1] as string).split(',').map((c) => c.trim());
+      const kv = /^\s*(id|status):\s*(.*?)\s*$/.exec(raw);
+      if (kv) {
+        if (kv[1] === 'id') cur.id = unquote(kv[2] as string);
+        else cur.status = unquote(kv[2] as string);
+      }
+    } else if (columns && depth > indent) {
+      const cells = raw.trim().split(',');
+      const step = cells[columns.indexOf('step')];
+      const st = cells[columns.indexOf('status')];
+      if (step && st) cur.steps[unquote(step)] = unquote(st);
+    }
+  }
+  return blocks.find((b) => b.id === id) ?? null;
 }
 
 /** Run `no-mistakes <args>` in `cwd`, bounded. Null when no-mistakes is not installed. */
