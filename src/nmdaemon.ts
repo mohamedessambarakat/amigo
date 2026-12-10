@@ -317,9 +317,12 @@ Remove-Item Env:AMIGO_NM_NO_BREAKAWAY -ErrorAction SilentlyContinue
 
 /**
  * The environment the daemon gets: none of amigo's, Claude Code's or T3 Code's own variables, so its agents never look like
- * amigo's lead, or (T3CODE_THREAD_ID) like the crew thread that started it.
+ * amigo's lead, or (T3CODE_THREAD_ID) like the crew thread that started it. It also gets the safe git environment without the hooks
+ * switched off (READ_GIT_CONFIG): the transport allowlist, no colour, no auto gc or maintenance, no prompts. Its pipeline runs crew
+ * code and the project's own hooks by design, so hooksPath stays as the project has it, but a planted remote URL still cannot run a
+ * program in it, nor a credential dialog open.
  */
-const daemonEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env).filter(([k]) => !/^(AMIGO_|CLAUDE|T3CODE_)/i.test(k)));
+export const daemonEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => safeGitEnv(Object.fromEntries(Object.entries(env).filter(([k]) => !/^(AMIGO_|CLAUDE|T3CODE_)/i.test(k))), READ_GIT_CONFIG);
 
 /** Launch `daemon start` so neither it nor the daemon it spawns belongs to this process or its terminal. It does not wait. */
 export function launchStart(env: NodeJS.ProcessEnv): { ok: true; how: string } | { ok: false; error: string } {
