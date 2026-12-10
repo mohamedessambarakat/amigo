@@ -101,7 +101,8 @@ amigo: your right hand. Runs the crew.
             [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
   amigo projects                                    list registered projects
-  amigo remove <project> [--delete-clone]           unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone
+  amigo remove <project> [--delete-clone [--force]] unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone,
+                                                    which refuses a clone with uncommitted changes or commits no remote has unless --force
   amigo sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
   amigo note <project> <text>                       add a line to a project's notes (every later crew member gets it)
   amigo spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]

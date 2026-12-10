@@ -1,7 +1,8 @@
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { DELIVERY_MODES, DEFAULT_MODE, findProject, loadProjects, nameFromSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
-import { clonePath } from './paths.ts';
+import { withLock } from './fsx.ts';
+import { clonePath, lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { listTasks } from './tasks.ts';
 
@@ -46,20 +47,39 @@ const sameSource = (a: string, b: string): boolean => {
   return n(a) === n(b);
 };
 
+/** What deleting a clone would lose: uncommitted changes, or commits that no remote branch has (a local-only project lands work only in its clone). */
+function unlandedWork(clone: string): string[] {
+  const problems: string[] = [];
+  const status = run('git', ['-C', clone, 'status', '--porcelain']);
+  if (status.error || status.status !== 0) problems.push(`git could not read it (${(status.error?.message || status.stderr).trim()})`);
+  else if (status.stdout.trim()) problems.push(`uncommitted changes (${status.stdout.trim().split(/\r?\n/).length} paths)`);
+  const ahead = run('git', ['-C', clone, 'rev-list', '--all', '--not', '--remotes']);
+  if (!ahead.error && ahead.status === 0 && ahead.stdout.trim()) problems.push(`${ahead.stdout.trim().split(/\r?\n/).length} commits that are on no remote branch`);
+  return problems;
+}
+
 /**
  * Unregister a project. Refused while it has an open (not closed) task. The clone stays on disk, and its path is returned, unless
- * `deleteClone` is set; the live folder is never touched.
+ * `deleteClone` is set; then it is refused while the clone holds work no remote has, unless `force`. The live folder is never touched.
+ * Runs under the queue lock, so a task start cannot slip in between the check and the unregister.
  */
-export function removeProject(name: string, opts: { deleteClone?: boolean } = {}, env: NodeJS.ProcessEnv = process.env): { project: Project; clone: 'kept' | 'deleted' | 'missing' } {
-  const projects = loadProjects(env);
-  const project = findProject(projects, name);
-  const open = listTasks(env).filter((t) => t.project === name && t.status !== 'closed');
-  if (open.length) throw new Error(`Cannot remove ${name} while it has open tasks: ${open.map((t) => `${t.id} (${t.status})`).join(', ')}. Close them first.`);
-  saveProjects(projects.filter((p) => p.name !== name), env);
-  if (!existsSync(project.path)) return { project, clone: 'missing' };
-  if (!opts.deleteClone) return { project, clone: 'kept' };
-  rmSync(project.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  return { project, clone: 'deleted' };
+export function removeProject(name: string, opts: { deleteClone?: boolean; force?: boolean } = {}, env: NodeJS.ProcessEnv = process.env): { project: Project; clone: 'kept' | 'deleted' | 'missing' } {
+  return withLock(lockPath('queue', env), () => {
+    const projects = loadProjects(env);
+    const project = findProject(projects, name);
+    const open = listTasks(env).filter((t) => t.project === name && t.status !== 'closed');
+    if (open.length) throw new Error(`Cannot remove ${name} while it has open tasks: ${open.map((t) => `${t.id} (${t.status})`).join(', ')}. Close them first.`);
+    const exists = existsSync(project.path);
+    if (exists && opts.deleteClone && !opts.force) {
+      const lost = unlandedWork(project.path);
+      if (lost.length) throw new Error(`Cannot delete the clone of ${name} (${project.path}): it has ${lost.join(' and ')}. Land or keep that work, or add --force to delete it anyway. Nothing was changed.`);
+    }
+    saveProjects(projects.filter((p) => p.name !== name), env);
+    if (!exists) return { project, clone: 'missing' as const };
+    if (!opts.deleteClone) return { project, clone: 'kept' as const };
+    rmSync(project.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    return { project, clone: 'deleted' as const };
+  });
 }
 
 /**

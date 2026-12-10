@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadProjects, projectPosture } from '../src/config.ts';
+import { cliPath, lockPath } from '../src/paths.ts';
 import { syncProject } from '../src/sync.ts';
 import { getTask, listTasks } from '../src/tasks.ts';
 import { leasedPath } from '../src/worktree.ts';
@@ -146,6 +148,72 @@ describe('amigo remove', () => {
       const r = cli(env, ['remove', 'repo', '--delete-clone']);
       assert.equal(r.code, 0, r.err);
       assert.match(r.out, /was already gone/);
+      assert.deepEqual(loadProjects(env), []);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('amigo remove guards', () => {
+  it('--delete-clone refuses a dirty clone or commits no remote branch has, names what blocks it, and --force overrides', () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone } = project(dir, env);
+      writeFileSync(join(clone, 'scratch.txt'), 'not committed\n');
+      const dirty = cli(env, ['remove', 'repo', '--delete-clone']);
+      assert.equal(dirty.code, 1);
+      assert.match(dirty.err, /uncommitted changes/);
+      assert.match(dirty.err, /--force/);
+      assert.deepEqual(loadProjects(env).map((p) => p.name), ['repo'], 'a refusal changes nothing');
+      assert.ok(existsSync(clone));
+
+      rmSync(join(clone, 'scratch.txt'));
+      git(clone, 'checkout', '-q', '-b', 'local-work');
+      git(clone, 'commit', '-q', '--allow-empty', '-m', 'only here');
+      const unpushed = cli(env, ['remove', 'repo', '--delete-clone']);
+      assert.equal(unpushed.code, 1);
+      assert.match(unpushed.err, /commits that are on no remote branch/);
+      assert.ok(existsSync(clone));
+
+      const forced = cli(env, ['remove', 'repo', '--delete-clone', '--force']);
+      assert.equal(forced.code, 0, forced.err);
+      assert.ok(!existsSync(clone));
+      assert.deepEqual(loadProjects(env), []);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a kept clone is never refused for its state, and the hint does not suggest a command that fails by then', () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone } = project(dir, env);
+      writeFileSync(join(clone, 'scratch.txt'), 'not committed\n');
+      const r = cli(env, ['remove', 'repo']);
+      assert.equal(r.code, 0, r.err);
+      assert.ok(r.out.includes(clone));
+      assert.doesNotMatch(r.out, /--delete-clone/);
+      assert.ok(existsSync(join(clone, 'scratch.txt')));
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('waits for the queue lock, so it cannot interleave with a start that holds it', async () => {
+    const { dir, env } = makeHome();
+    try {
+      project(dir, env);
+      const lock = lockPath('queue', env);
+      mkdirSync(join(lock, '..'), { recursive: true });
+      writeFileSync(lock, `${process.pid} held-by-the-test`);
+      const child = spawn(process.execPath, [cliPath, 'remove', 'repo'], { env, stdio: 'ignore' });
+      const exited = new Promise<number | null>((done) => child.on('exit', done));
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(child.exitCode, null, 'still waiting on the lock');
+      assert.deepEqual(loadProjects(env).map((p) => p.name), ['repo'], 'nothing was unregistered while the lock was held');
+      rmSync(lock);
+      assert.equal(await exited, 0);
       assert.deepEqual(loadProjects(env), []);
     } finally {
       cleanup(dir);
