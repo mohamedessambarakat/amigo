@@ -12,6 +12,8 @@ export interface ProjectFields {
   yolo?: boolean;
   /** The project has no CI (see Project.noCi). */
   noCi?: boolean;
+  /** The Boss confirmed the project's own Claude hooks (see Project.trustHooks). */
+  trustHooks?: boolean;
   /** A folder path; "" clears it. */
   live?: string;
   notes?: string;
@@ -116,6 +118,7 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     mode: mode ?? old?.mode ?? DEFAULT_MODE,
     yolo: opts.yolo ?? old?.yolo ?? false,
     ...((opts.noCi ?? old?.noCi) ? { noCi: true } : {}),
+    ...((opts.trustHooks ?? old?.trustHooks) ? { trustHooks: true } : {}),
     addedAt: old?.addedAt ?? new Date().toISOString().slice(0, 10),
     ...(live === '' ? {} : (live ?? old?.live) ? { live: live ?? old?.live } : {}),
     ...((opts.notes ?? old?.notes) ? { notes: opts.notes ?? old?.notes } : {}),
