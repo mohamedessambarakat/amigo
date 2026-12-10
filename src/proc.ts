@@ -30,14 +30,19 @@ export interface RunOptions {
 const NO_HOOKS = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
 /**
- * Config every git call amigo makes carries: no hooks, no file system monitor (a program named in config), and the transports that
- * run a program (a remote URL `ext::sh ...` or `fd::`) off. `-c` outranks every config file, so config a crew member writes cannot turn them back on.
+ * Config every git call amigo makes carries: no hooks, no file system monitor (a program named in config), and an allowlist of
+ * transports: only https, http, ssh and file remotes. Any other `<x>::` remote helper (`ext::sh ...`, or `foo::` with a git alias for
+ * its helper) runs a program, so it is refused at run time, whatever config says. `-c` outranks every config file, so config a crew
+ * member writes cannot turn them back on.
  */
 export const SAFE_GIT_CONFIG: readonly (readonly [string, string])[] = [
   ['core.hooksPath', NO_HOOKS],
   ['core.fsmonitor', 'false'],
-  ['protocol.ext.allow', 'never'],
-  ['protocol.fd.allow', 'never'],
+  ['protocol.allow', 'never'],
+  ['protocol.https.allow', 'always'],
+  ['protocol.http.allow', 'always'],
+  ['protocol.ssh.allow', 'always'],
+  ['protocol.file.allow', 'always'],
 ];
 
 /** SAFE_GIT_CONFIG without the hooks: for a program that only reads (its git runs no hook) and may start a long-lived daemon that would inherit it. */
@@ -50,7 +55,7 @@ export const SAFE_GIT_ARGS: readonly string[] = SAFE_GIT_CONFIG.flatMap(([k, v])
 export function safeGitEnv(env: NodeJS.ProcessEnv, config: readonly (readonly [string, string])[] = SAFE_GIT_CONFIG): NodeJS.ProcessEnv {
   const have = Number.parseInt(env.GIT_CONFIG_COUNT ?? '', 10);
   const n = Number.isInteger(have) && have > 0 ? have : 0;
-  const out: NodeJS.ProcessEnv = { ...env, GIT_CONFIG_COUNT: String(n + config.length) };
+  const out: NodeJS.ProcessEnv = { ...env, GIT_ALLOW_PROTOCOL: ALLOW_PROTOCOL, GIT_CONFIG_COUNT: String(n + config.length) };
   config.forEach(([k, v], i) => {
     out[`GIT_CONFIG_KEY_${n + i}`] = k;
     out[`GIT_CONFIG_VALUE_${n + i}`] = v;
@@ -58,23 +63,27 @@ export function safeGitEnv(env: NodeJS.ProcessEnv, config: readonly (readonly [s
   return out;
 }
 
+/** The transports git may use, as GIT_ALLOW_PROTOCOL: git applies it over any config, so a crew member's protocol.<name>.allow=always changes nothing. */
+const ALLOW_PROTOCOL = 'https:http:ssh:file';
+
 const isGit = (cmd: string): boolean => /^git(\.exe)?$/i.test(basename(cmd));
 
 /** The environment a command gets: this process's, plus opts.env, minus opts.unset. */
-function commandEnv(opts: RunOptions): NodeJS.ProcessEnv | undefined {
-  if (!opts.env && !opts.unset?.length) return undefined;
-  const env = { ...process.env, ...opts.env };
+function commandEnv(opts: RunOptions, git = false): NodeJS.ProcessEnv | undefined {
+  if (!opts.env && !opts.unset?.length && !git) return undefined;
+  const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, ...(git ? { GIT_ALLOW_PROTOCOL: ALLOW_PROTOCOL } : {}) };
   for (const k of opts.unset ?? []) delete env[k];
   return env;
 }
 
 export function run(cmd: string, args: string[], opts: RunOptions = {}): RunResult {
-  const r = spawnSync(cmd, isGit(cmd) && !opts.ownCheckout ? [...SAFE_GIT_ARGS, ...args] : args, {
+  const safe = isGit(cmd) && !opts.ownCheckout;
+  const r = spawnSync(cmd, safe ? [...SAFE_GIT_ARGS, ...args] : args, {
     encoding: 'utf8',
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
-    ...(commandEnv(opts) ? { env: commandEnv(opts) } : {}),
+    ...(commandEnv(opts, safe) ? { env: commandEnv(opts, safe) } : {}),
     ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}),
     ...(opts.input !== undefined ? { input: opts.input } : {}),
   });

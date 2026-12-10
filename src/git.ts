@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { sleepSync } from './fsx.ts';
+import { projectsDir, worktreePoolDir } from './paths.ts';
 import { run, runOrThrow, type RunOptions, type RunResult } from './proc.ts';
 
 /** A path as paths are compared: real, with forward slashes, lower-cased on Windows. */
@@ -18,6 +19,23 @@ const comparable = (p: string): string => {
 
 /** Do two paths name the same place (real paths, case-insensitive on Windows)? */
 export const samePath = (a: string, b: string): boolean => comparable(a) === comparable(b);
+
+/**
+ * Why a project's `live` folder (the Boss's own checkout, where git runs with its hooks) cannot be amigo's own, or null: it must not
+ * be inside amigo's projects folder or worktree pool, nor share the git directory of the project's clone (the clone itself, or one of
+ * its worktrees), which crew members write.
+ */
+export function liveProblem(clone: string, live: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (insidePath(live, projectsDir(env)) || insidePath(live, env.TREEHOUSE_ROOT || worktreePoolDir(env))) return "it is inside amigo's own projects folder or worktree pool";
+  const common = (dir: string): string | null => {
+    const r = run('git', ['-C', dir, 'rev-parse', '--git-common-dir']);
+    return r.status === 0 && r.stdout.trim() ? resolve(dir, r.stdout.trim()) : null;
+  };
+  const mine = common(clone);
+  const theirs = common(live);
+  if (mine && theirs && samePath(mine, theirs)) return "it shares the git directory of amigo's own clone of the project (it is the clone, or one of its worktrees)";
+  return null;
+}
 
 /** Is `path` the folder `parent` or somewhere inside it? */
 export const insidePath = (path: string, parent: string): boolean => {
@@ -63,49 +81,60 @@ export function assertWorktreeIntact(repo: string, worktree: string, adminDir?: 
   if (back === null || !samePath(back, dotGit)) throw bad('its git dir belongs to another worktree');
 }
 
-/** What `git lfs install --local` writes: the one program a local filter.lfs.* key may name. */
-const LFS_FILTER: Readonly<Record<string, string>> = {
-  'filter.lfs.process': 'git-lfs filter-process',
-  'filter.lfs.clean': 'git-lfs clean -- %f',
-  'filter.lfs.smudge': 'git-lfs smudge -- %f',
+/** What `git lfs install --local` writes (also with --skip-smudge): the only programs a local filter.lfs.* key may name. */
+const LFS_FILTER: Readonly<Record<string, readonly string[]>> = {
+  'filter.lfs.process': ['git-lfs filter-process', 'git-lfs filter-process --skip'],
+  'filter.lfs.clean': ['git-lfs clean -- %f'],
+  'filter.lfs.smudge': ['git-lfs smudge -- %f', 'git-lfs smudge --skip -- %f'],
 };
 
-/** A remote helper transport that runs a program named in the URL (`ext::sh -c ...`), or hands git a file descriptor. */
-const PROGRAM_TRANSPORT = /^(ext|fd)::/i;
+/** A remote URL or path that names a remote helper transport (`ext::sh ...`, `foo::bar`), or that git would read as an option. */
+const unsafeUrl = (v: string): boolean => /^[A-Za-z0-9+.-]+::/.test(v) || v.startsWith('-');
+
+const bool = (v: string): boolean => /^(true|false|yes|no|on|off|0|1)$/i.test(v);
 
 /**
- * Config that makes git run a program, or act outside the clone, when amigo uses the repo, and that `-c` cannot switch off
- * (core.hooksPath, core.fsmonitor and the ext:: and fd:: transports can: every git call amigo makes carries them, see SAFE_GIT_CONFIG).
- * Each rule gets the lower-cased key (subsection names keep their case in git, so a URL base is matched case-insensitively) and
- * the value; it says whether that setting is unsafe.
+ * The local and worktree-scope config amigo runs git with: an allowlist, not a blocklist, because git has too many settings that
+ * name a program or redirect a write (aliases for remote helpers, `credential.helper`, `core.sshCommand`, `diff.external`,
+ * `filter.*`, `core.worktree`, `http.cookiefile` ...). Anything not here is refused. Built from what real clones carry: git's own
+ * (`core.*`, `branch.*`, `remote.*`), what treehouse and no-mistakes write (a `remote.no-mistakes` with a local path), an LFS
+ * install, `user.*`, an IDE's `branch.*.vscode-merge-base` and the tuning sections. Each rule gets the lower-cased key (subsection
+ * names keep their case in git, so a URL base is matched case-insensitively) and the value, and says whether that setting is allowed.
+ *   - core.hooksPath and core.fsmonitor are allowed because every git call amigo makes overrides them (see SAFE_GIT_CONFIG): husky sets the first.
+ *   - Remote URLs, and `url.<base>.insteadOf`, must not name a `<x>::` helper transport; at run time only https, http, ssh and file
+ *     are allowed at all.
+ *   - `protocol.*.allow` may only be `never`.
  */
-const UNSAFE_CONFIG: readonly ((key: string, value: string) => boolean)[] = [
-  (k) => /^core\.(sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand)$/.test(k),
-  (k) => /^(difftool|mergetool|browser|man)\..+\.cmd$/.test(k),
-  (k) => /^credential\.(.+\.)?helper$/.test(k),
-  (k) => k === 'diff.external' || /^diff\..+\.(command|textconv)$/.test(k),
-  (k, v) => /^filter\..+\.(clean|smudge|process)$/.test(k) && LFS_FILTER[k] !== v,
-  (k) => /^merge\..+\.driver$/.test(k),
-  (k) => /^gpg\.(.+\.)?program$/.test(k) || k === 'gpg.ssh.defaultkeycommand',
-  (k) => k === 'sequence.editor' || k === 'web.browser',
-  (k) => /^remote\..+\.(uploadpack|receivepack|vcs)$/.test(k),
-  (k, v) => /^submodule\..+\.update$/.test(k) && v.startsWith('!'),
-  (k) => /^(include|includeif\..+)\.path$/.test(k), // pulls in a file that can set any of the above
-  // The work tree and bare flag redirect where git writes files: a landing's read-tree -u would write the branch's files anywhere.
-  (k) => k === 'core.worktree',
-  (k, v) => k === 'core.bare' && !/^(false|no|off|0)$/i.test(v),
-  // Any allowed protocol beyond git's defaults; `never` is the safe value.
-  (k, v) => (k === 'protocol.allow' || /^protocol\..+\.allow$/.test(k)) && v.toLowerCase() !== 'never',
-  // A remote URL, or a rewrite to one, on a transport that runs a program.
-  (k, v) => /^remote\..+\.(url|pushurl)$/.test(k) && PROGRAM_TRANSPORT.test(v),
-  (k, v) => /^url\..+\.(pushinsteadof|insteadof)$/.test(k) && (PROGRAM_TRANSPORT.test(k.slice(4)) || PROGRAM_TRANSPORT.test(v)),
+const ALLOWED_CONFIG: readonly ((key: string, value: string) => boolean)[] = [
+  (k) => /^core\.(repositoryformatversion|filemode|logallrefupdates|symlinks|ignorecase|precomposeunicode|longpaths|autocrlf|eol|safecrlf|trustctime|checkstat|protecthfs|protectntfs|quotepath|whitespace|sparsecheckout|sparsecheckoutcone|untrackedcache|preloadindex|fscache|abbrev|compression|loosecompression|bigfilethreshold|deltabasecachelimit|packedgitlimit|packedwindowsize|commitgraph|multipackindex|fsync|fsyncmethod|excludesfile|hookspath)$/.test(k),
+  (k, v) => k === 'core.bare' && /^(false|no|off|0)$/i.test(v),
+  (k, v) => k === 'core.fsmonitor' && bool(v),
+  (k) => /^extensions\.(worktreeconfig|objectformat|partialclone|preciousobjects|relativeworktrees)$/.test(k),
+  (k, v) => /^remote\.[^.].*\.(url|pushurl)$/.test(k) && !unsafeUrl(v),
+  (k) => /^remote\..+\.(fetch|push|tagopt|prune|pruneTags|mirror|skipdefaultupdate|skipfetchall|promisor|partialclonefilter)$/i.test(k),
+  (k, v) => k === 'remote.pushdefault' && !unsafeUrl(v),
+  (k, v) => /^branch\..+\.(remote|pushremote)$/.test(k) && !unsafeUrl(v),
+  (k) => /^branch\..+\.(merge|rebase|description|mergeoptions|vscode-merge-base)$/.test(k) || /^branch\.autosetup(merge|rebase)$/.test(k),
+  (k) => k === 'user.name' || k === 'user.email' || k === 'user.useconfigonly',
+  (k, v) => /^filter\..+\.(clean|smudge|process)$/.test(k) && (LFS_FILTER[k] ?? []).includes(v),
+  (k, v) => k === 'filter.lfs.required' && bool(v),
+  (k) => k === 'lfs.repositoryformatversion' || k === 'lfs.locksverify',
+  (k, v) => (k === 'lfs.url' || k === 'lfs.pushurl') && !unsafeUrl(v),
+  (k, v) => /^url\..+\.(pushinsteadof|insteadof)$/.test(k) && !unsafeUrl(k.slice(4, k.lastIndexOf('.'))) && !unsafeUrl(v),
+  (k, v) => (k === 'protocol.allow' || /^protocol\..+\.allow$/.test(k)) && v.toLowerCase() === 'never',
+  (k) => k === 'protocol.version',
+  (k, v) => /^submodule\..+\.url$/.test(k) && !unsafeUrl(v),
+  (k, v) => /^submodule\..+\.update$/.test(k) && !v.startsWith('!'),
+  (k) => /^submodule\..+\.(active|branch|ignore|fetchrecursesubmodules)$/.test(k) || k === 'submodule.active' || k === 'submodule.recurse',
+  (k) => /^(gc|pack|repack|fetch|transfer|fsck|pull|push|rebase|status|advice|checkout|feature|worktree|rerere|apply|log|column|color|maintenance)\./.test(k) && !/^(maintenance\.repo|log\.showsignature|push\.gpgsign)$/.test(k),
+  (k) => /^(index\.(version|sparse|skiphash)|init\.defaultbranch|merge\.(ff|conflictstyle|renames|autostash|stat|verbosity)|diff\.(renames|algorithm|context|ignoresubmodules|colormoved|submodule))$/.test(k),
 ];
 
 /**
  * Why git must not run in the repo whose git arguments are `gitArgs`, or null when its own config (the shared <clone>/.git/config,
- * and a worktree's config.worktree) is safe. A crew member can write that config from any worktree, and the settings in UNSAFE_CONFIG
- * make git run a program, or write outside the clone, as amigo's lead, the next time amigo checks out, merges, diffs or fetches
- * there. Names the key.
+ * and a worktree's config.worktree) is all on the ALLOWED_CONFIG list. A crew member can write that config from any worktree, and a
+ * setting that is not on the list may make git run a program, or write outside the clone, as amigo's lead, the next time amigo
+ * checks out, merges, diffs or fetches there. Names the first such key.
  */
 export function configProblem(gitArgs: string[], where: string): string | null {
   const r = run('git', [...gitArgs, 'config', '--list', '--show-scope', '-z']);
@@ -117,8 +146,8 @@ export function configProblem(gitArgs: string[], where: string): string | null {
     const nl = entry.indexOf('\n');
     const key = nl < 0 ? entry : entry.slice(0, nl);
     const value = nl < 0 ? '' : entry.slice(nl + 1);
-    if (UNSAFE_CONFIG.some((unsafe) => unsafe(key.toLowerCase(), value))) {
-      return `refusing to run git in ${where}: its git config sets ${key}, which makes git run a program or write outside the clone as the lead (a crew member can write that config from its worktree). Inspect it, remove it with \`git -C "${where}" config --unset-all ${key}\` (or edit ${tokens[i] === 'worktree' ? 'config.worktree' : '.git/config'}), then try again. Nothing was run.`;
+    if (!ALLOWED_CONFIG.some((allowed) => allowed(key.toLowerCase(), value))) {
+      return `refusing to run git in ${where}: its git config sets ${key}, which is not on amigo's list of settings it runs git with (a setting like it can make git run a program, or write outside the clone, as the lead; a crew member can write that config from its worktree). Inspect it in ${tokens[i] === 'worktree' ? 'config.worktree' : '.git/config'}, and if it is not wanted remove it with \`git -C "${where}" config --unset-all ${key}\`, then try again. Nothing was run.`;
     }
   }
   return null;
@@ -217,12 +246,12 @@ export interface AddedText {
 
 /**
  * What high-confidence secrets look like inside text: key headers and the fixed formats of the common providers' tokens. A built-in,
- * deliberately short list (no scanner dependency): a match is almost never a false alarm (a match that ends in EXAMPLE, like AWS's documented key, is one), and a miss is what looksSecret and the
+ * deliberately short list (no scanner dependency): a match is almost never a false alarm (AWS's documented example key aside), and a miss is what looksSecret and the
  * project's own CI are for.
  */
-const SECRET_PATTERNS: readonly (readonly [string, RegExp])[] = [
+const SECRET_PATTERNS: readonly (readonly [string, RegExp, RegExp?])[] = [
   ['private key', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
-  ['AWS access key id', /\bAKIA[0-9A-Z]{16}\b/],
+  ['AWS access key id', /\bAKIA[0-9A-Z]{16}\b/, /EXAMPLE$/], // AWS's documentation key (AKIAIOSFODNN7EXAMPLE) is public
   ['GitHub token', /\bgh[pousr]_[A-Za-z0-9]{36,}/],
   ['Slack token', /\bxox[baprs]-[0-9A-Za-z-]{10,}/],
   ['Stripe live key', /\b[sr]k_live_[0-9A-Za-z]{16,}/],
@@ -236,7 +265,7 @@ export function secretContents(added: readonly AddedText[]): { path: string; kin
   const found = new Map<string, string>();
   for (const { path, text } of added) {
     if (found.has(path)) continue;
-    const hit = SECRET_PATTERNS.find(([, re]) => [...text.matchAll(new RegExp(re.source, 'g'))].some((m) => !/EXAMPLE$/i.test(m[0])));
+    const hit = SECRET_PATTERNS.find(([, re, exempt]) => [...text.matchAll(new RegExp(re.source, 'g'))].some((m) => !exempt?.test(m[0])));
     if (hit) found.set(path, hit[0]);
   }
   return [...found].map(([path, kind]) => ({ path, kind }));

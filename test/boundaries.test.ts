@@ -3,8 +3,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { trustKey } from '../src/claude.ts';
-import { addedFromDiff, looksSecret, secretContents, secretRefusal } from '../src/git.ts';
-import { fastForwardLive, mergeLocal } from '../src/landing.ts';
+import { addedFromDiff, configProblem, looksSecret, secretContents, secretRefusal } from '../src/git.ts';
+import { fastForwardLive, localAdded, mergeLocal } from '../src/landing.ts';
 import { runNoMistakes } from '../src/nmdaemon.ts';
 import { parsePrUrl, prLandedFiles, viewPr } from '../src/pr.ts';
 import { run } from '../src/proc.ts';
@@ -75,6 +75,10 @@ describe('config a crew member plants in the shared git config never runs in ami
 
   for (const [key, value] of [
     ['core.sshCommand', 'echo pwned'],
+    ['alias.remote-foo', '!echo pwned'],
+    ['http.cookiefile', 'cookies.txt'],
+    ['http.saveCookies', 'true'],
+    ['a.key.nobody.listed', 'x'],
     ['credential.helper', '!echo pwned'],
     ['diff.external', 'echo pwned'],
     ['filter.evil.clean', 'echo pwned'],
@@ -460,10 +464,10 @@ describe('the content scan reads only added lines and only the branch\'s own cha
     assert.deepEqual(secretContents(addedFromDiff(gone)), [], 'a deleted file adds nothing');
   });
 
-  it("AWS's documentation key and any key ending in EXAMPLE are not secrets", () => {
-    for (const text of [`aws_access_key_id = AK${'IA'}IOSFODNN7EXAMPLE`, `gh${'p_'}${'a'.repeat(30)}EXAMPLE${'a'.repeat(10)}EXAMPLE`]) {
-      assert.deepEqual(secretContents([{ path: 'docs.md', text }]), [], text);
-    }
+  it("AWS's documentation key is not a secret, but no other kind of token is exempt for ending in EXAMPLE", () => {
+    assert.deepEqual(secretContents([{ path: 'docs.md', text: `aws_access_key_id = AK${'IA'}IOSFODNN7EXAMPLE` }]), []);
+    assert.deepEqual(secretContents([{ path: 'a.txt', text: `aws_access_key_id = AK${'IA'}IOSFODNN7EXAMPLF` }]).map((h) => h.kind), ['AWS access key id'], 'only a key that ends in EXAMPLE is exempt');
+    assert.deepEqual(secretContents([{ path: 'b.txt', text: `gh${'p_'}${'a'.repeat(30)}EXAMPLE` }]).map((h) => h.kind), ['GitHub token'], 'only the AWS pattern has the exemption');
   });
 
   it("a local landing ignores main's changes that the branch merged in", () => {
@@ -498,9 +502,182 @@ describe('the content scan reads only added lines and only the branch\'s own cha
       writeFileSync(gh, JSON.stringify({ headRefOid: head }));
       const base = { ...env, FAKE_GH_PR: gh, ...fakeGhEnv(dir).env };
       const read = (extra: object[]) => prLandedFiles(parsePrUrl('https://github.com/example/repo/pull/7'), 'b'.repeat(40), head, dir, { ...base, FAKE_GH_PR_FILES: files(...extra) });
-      assert.deepEqual(read([{ filename: 'big.sql', status: 'added', changes: 9000 }]).unscanned, ['big.sql']);
+      assert.deepEqual([...new Set(read([{ filename: 'big.sql', status: 'added', changes: 9000 }]).unscanned.map((u) => u.file))], ['big.sql']);
       assert.deepEqual(read([{ filename: 'logo.png', status: 'added', changes: 0 }, { filename: 'a.zip', status: 'added', changes: 50 }, { filename: 'ren.txt', status: 'renamed', changes: 0 }]).unscanned, []);
       assert.match(secretRefusal('pr', [], [], [], ['big.sql']) ?? '', /big\.sql could not be scanned for secrets/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('git runs only with config on amigo\'s allowlist, over transports on its allowlist', () => {
+  it('a remote URL on any <x>:: transport with a git alias for its helper runs nothing', () => {
+    const { dir } = makeHome();
+    try {
+      const { clone } = cloneWithOrigin(dir);
+      const marker = join(dir, 'alias-ran');
+      git(clone, 'config', 'alias.remote-foo', `!${evilScript(dir, marker)}`);
+      git(clone, 'config', 'remote.origin.url', 'foo::bar');
+      run('git', ['-C', clone, 'fetch', 'origin']);
+      assert.equal(existsSync(marker), false, 'the foo:: remote helper alias ran a program in the lead');
+      git(clone, 'config', 'remote.origin.url', 'https://example.invalid/repo');
+      git(clone, 'config', 'url.foo::.insteadOf', 'https://example.invalid/');
+      run('git', ['-C', clone, 'fetch', 'origin']);
+      assert.equal(existsSync(marker), false, 'the insteadOf route ran a program in the lead');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('https, http, ssh and file remotes are allowed by the protocol allowlist; others are not', () => {
+    const { dir } = makeHome();
+    try {
+      const { clone } = cloneWithOrigin(dir);
+      const refusedBy = (url: string): boolean => /not allowed/.test(run('git', ['-C', clone, 'ls-remote', url]).stderr);
+      assert.equal(refusedBy('https://example.invalid/x.git'), false);
+      assert.equal(refusedBy('http://example.invalid/x.git'), false);
+      assert.equal(refusedBy('ssh://git@127.0.0.1:1/x.git'), false);
+      assert.equal(refusedBy(join(dir, 'origin.git')), false);
+      assert.equal(refusedBy('foo::bar'), true);
+      assert.equal(refusedBy('git://example.invalid/x.git'), true);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  // The settings real clones carry: git's own, what `git clone`, treehouse and no-mistakes write, an LFS install, an IDE and tuning.
+  const REAL: [string, string][] = [
+    ['core.repositoryformatversion', '0'], ['core.filemode', 'false'], ['core.bare', 'false'], ['core.logallrefupdates', 'true'], ['core.symlinks', 'false'], ['core.ignorecase', 'true'],
+    ['core.precomposeunicode', 'true'], ['core.longpaths', 'true'], ['core.autocrlf', 'input'], ['core.eol', 'lf'], ['core.hooksPath', '.husky'], ['core.fsmonitor', 'false'], ['core.untrackedCache', 'true'],
+    ['remote.origin.url', 'https://github.com/example/repo.git'], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], ['remote.origin.pushurl', 'git@github.com:example/repo.git'],
+    ['remote.origin.promisor', 'true'], ['remote.origin.partialclonefilter', 'blob:none'], ['remote.origin.tagopt', '--no-tags'], ['remote.origin.prune', 'true'],
+    ['remote.no-mistakes.url', 'C:\\Users\\someone\\.no-mistakes\\repos\\0123456789ab.git'], ['remote.no-mistakes.fetch', '+refs/heads/*:refs/remotes/no-mistakes/*'],
+    ['branch.main.remote', 'origin'], ['branch.main.merge', 'refs/heads/main'], ['branch.main.rebase', 'true'], ['branch.feat/x.vscode-merge-base', 'origin/main'], ['branch.autoSetupRebase', 'always'],
+    ['user.name', 'Someone'], ['user.email', 'someone@example.com'], ['extensions.worktreeConfig', 'true'], ['extensions.partialClone', 'origin'],
+    ['gc.auto', '0'], ['gc.pruneExpire', 'now'], ['pack.threads', '2'], ['repack.writeBitmaps', 'false'], ['fetch.prune', 'true'], ['fetch.pruneTags', 'true'], ['fetch.parallel', '4'],
+    ['pull.rebase', 'true'], ['pull.ff', 'only'], ['push.default', 'current'], ['push.autoSetupRemote', 'true'], ['merge.ff', 'false'], ['merge.conflictStyle', 'zdiff3'], ['rebase.autoStash', 'true'],
+    ['diff.renames', 'true'], ['status.showUntrackedFiles', 'all'], ['maintenance.auto', 'false'], ['maintenance.strategy', 'incremental'], ['feature.manyFiles', 'true'], ['index.version', '4'],
+    ['filter.lfs.process', 'git-lfs filter-process'], ['filter.lfs.clean', 'git-lfs clean -- %f'], ['filter.lfs.smudge', 'git-lfs smudge -- %f'], ['filter.lfs.required', 'true'],
+    ['lfs.repositoryformatversion', '0'], ['lfs.locksverify', 'false'], ['url.https://github.com/.insteadOf', 'gh:'], ['protocol.version', '2'], ['protocol.ext.allow', 'never'],
+    ['submodule.lib.url', 'https://github.com/example/lib.git'], ['submodule.lib.active', 'true'], ['submodule.lib.update', 'checkout'], ['checkout.defaultRemote', 'origin'], ['advice.detachedHead', 'false'],
+  ];
+
+  it('every setting real clones and their tools write is on the allowlist', () => {
+    const { dir } = makeHome();
+    try {
+      const { clone } = cloneWithOrigin(dir);
+      for (const [key, value] of REAL) git(clone, 'config', '--add', key, value);
+      git(clone, 'config', '--add', 'filter.lfs.process', 'git-lfs filter-process --skip');
+      git(clone, 'config', '--add', 'filter.lfs.smudge', 'git-lfs smudge --skip -- %f');
+      assert.equal(configProblem(['-C', clone], clone), null);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a setting that is not on the list is refused, naming it and telling the Boss how to inspect and remove it', () => {
+    const { dir } = makeHome();
+    try {
+      const { clone } = cloneWithOrigin(dir);
+      git(clone, 'config', 'something.unheard.of', 'x');
+      const why = configProblem(['-C', clone], clone) ?? '';
+      assert.match(why, /something\.unheard\.of/);
+      assert.match(why, /inspect/i);
+      assert.match(why, /config --unset-all something\.unheard\.of/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('a live folder is never amigo\'s own clone or pool', () => {
+  const project = (clone: string, live: string) => ({ name: 'p', path: clone, live });
+
+  it("is skipped when it is the clone, a worktree of the clone, or inside the projects folder or the worktree pool", () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone } = cloneWithOrigin(dir);
+      const leased = leaseWorktree(clone, '1-a', 'feat/a', env);
+      for (const live of [clone, leased.worktree, join(env.AMIGO_HOME as string, 'projects', 'other'), join(env.AMIGO_HOME as string, 'state', 'worktrees', 'x')]) {
+        mkdirSync(live, { recursive: true });
+        assert.match(fastForwardLive(project(clone, live), env) ?? '', /skipped: .*amigo's own/, live);
+      }
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('a secret added in a merge commit\'s conflict resolution is found even when a later commit deletes it', () => {
+  const token = `gh${'p_'}${'a'.repeat(36)}`;
+
+  /** A branch that merges main with a conflict resolved to hold `token`, then deletes it again. Returns the repo, the branch head and main's tip. */
+  function resolvedThenCleaned(dir: string): { repo: string; head: string; main: string } {
+    const repo = makeRepo(join(dir, 'repo'));
+    writeFileSync(join(repo, 'conf.txt'), 'base\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'conf');
+    git(repo, 'checkout', '-q', '-b', 'fix/r', 'main');
+    writeFileSync(join(repo, 'conf.txt'), 'branch side\n');
+    git(repo, 'commit', '-q', '-am', 'branch edit');
+    git(repo, 'checkout', '-q', 'main');
+    writeFileSync(join(repo, 'conf.txt'), 'main side\n');
+    git(repo, 'commit', '-q', '-am', 'main edit');
+    git(repo, 'checkout', '-q', 'fix/r');
+    try {
+      git(repo, 'merge', '--no-edit', 'main');
+    } catch {
+      // the conflict is the point
+    }
+    writeFileSync(join(repo, 'conf.txt'), `key = '${token}'\n`);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '--no-edit');
+    writeFileSync(join(repo, 'conf.txt'), 'clean\n');
+    git(repo, 'commit', '-q', '-am', 'cleanup');
+    const head = git(repo, 'rev-parse', 'HEAD').trim();
+    git(repo, 'checkout', '-q', 'main');
+    return { repo, head, main: git(repo, 'rev-parse', 'main').trim() };
+  }
+
+  it('a local landing refuses it', () => {
+    const { dir, env } = makeHome();
+    try {
+      const { repo, head, main } = resolvedThenCleaned(dir);
+      assert.throws(() => mergeLocal({ id: 'r', project: 'repo', mode: 'local-only', repo, branch: 'fix/r', localDoneHead: head } as Task, env), (err: Error) => err.message.includes('conf.txt (GitHub token)') && !err.message.includes(token));
+      assert.equal(git(repo, 'rev-parse', 'main').trim(), main, 'main did not move');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('localAdded finds it for a PR from the commits the clone holds, and refuses (fails closed) when it does not hold them', () => {
+    const { dir } = makeHome();
+    try {
+      const { repo, head, main } = resolvedThenCleaned(dir);
+      const merge = git(repo, 'log', '--merges', '--format=%H', `${main}..${head}`).trim();
+      const found = localAdded(repo, main, head, { merges: [merge], files: [] });
+      assert.deepEqual(secretContents(found.added), [{ path: 'conf.txt', kind: 'GitHub token' }]);
+      assert.throws(() => localAdded(repo, main, 'f'.repeat(40), { merges: [merge], files: [] }), /merge commits/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('localAdded reads a file GitHub sent no patch for: scans it when it is text, ignores it when it is binary', () => {
+    const { dir } = makeHome();
+    try {
+      const repo = makeRepo(join(dir, 'repo'));
+      const base = git(repo, 'rev-parse', 'HEAD').trim();
+      writeFileSync(join(repo, 'big.sql'), `insert '${token}'\n`);
+      writeFileSync(join(repo, 'blob.dat'), Buffer.from([0, 1, 2, 0, 3]));
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'files');
+      const head = git(repo, 'rev-parse', 'HEAD').trim();
+      const r = localAdded(repo, base, head, { merges: [], files: [{ file: 'big.sql' }, { file: 'blob.dat' }] });
+      assert.deepEqual(secretContents(r.added), [{ path: 'big.sql', kind: 'GitHub token' }]);
+      assert.deepEqual(r.unscanned, []);
+      assert.deepEqual(localAdded(repo, base, 'f'.repeat(40), { merges: [], files: [{ file: 'big.sql' }] }).unscanned, ['big.sql'], 'unreadable files stay unscanned');
     } finally {
       cleanup(dir);
     }
