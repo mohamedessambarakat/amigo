@@ -73,6 +73,10 @@ export interface Task {
   prHead?: string;
   /** local-only builds: the head of the latest accepted done, the one commit amigo merge may land. */
   localDoneHead?: string;
+  /** While closing: the amigo close that runs the teardown, so a close killed midway can be taken over once its process is gone. */
+  closer?: { pid: number; started: string | null; previous: Status };
+  /** Set once close gave the worktree back to the pool (`worktree` is then null): where it was, for the record. */
+  returnedWorktree?: string;
   /** Set once the build's work is confirmed merged. */
   merge?: MergeRecord;
   /** How many status-file lines this record has taken in (see report.ts). */

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -180,6 +181,95 @@ describe('a PR with no check reported is not green', () => {
       assert.equal(merged.code, 0, merged.err);
       assert.equal(getTask(id, p.env)?.merge?.authority, 'yolo');
       assert.equal(cli(p.env, ['add', p.bare, '--name', 'repo', '--ci', '--no-ci']).code, 1, 'the two flags contradict each other');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+});
+
+describe('close survives a killed process and a failing tail', () => {
+  /** A pid that is certainly gone. */
+  const deadPid = (): number => {
+    const r = spawnSync(process.execPath, ['-e', '']);
+    return r.pid;
+  };
+
+  it('a task left closing by a dead closer is taken over; a live closer, or a reused pid, is told apart', () => {
+    const { dir, env } = makeHome();
+    try {
+      const closing = (id: string, closer?: object) => seed(env, id, { status: 'closing', scratch: true, cwd: join(dir, 'scratch', id), ...(closer ? { closer } : {}) } as Partial<Task>);
+      closing('1-dead', { pid: deadPid(), started: null, previous: 'done' });
+      closing('2-live', { pid: process.pid, started: null, previous: 'done' });
+      closing('3-reused', { pid: process.pid, started: 'a start time this process never had', previous: 'blocked' });
+      closing('4-old');
+      for (const id of ['1-dead', '3-reused', '4-old']) {
+        const r = cli(env, ['close', id]);
+        assert.equal(r.code, 0, `${id}: ${r.err}`);
+        assert.equal(getTask(id, env)?.status, 'closed', id);
+      }
+      const r = cli(env, ['close', '2-live']);
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, /already closing .*pid \d+/);
+      assert.equal(getTask('2-live', env)?.status, 'closing');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a failing branch delete after the worktree went back to the pool is a warning, and the task no longer points at the slot', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const done = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(done.status, 'done', done.summary);
+      git(p.clone, 'push', '-q', 'origin', `${BRANCH}:main`); // landed: it is on main as well
+      // git cannot lock the branch ref, so deleting it fails once the worktree is back.
+      writeFileSync(join(p.clone, '.git', 'refs', 'heads', 'feat', 'write-the-file.lock'), '');
+      const r = cli(p.env, ['close', id]);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /Warning: could not remove the local branch feat\/write-the-file/);
+      const t = getTask(id, p.env)!;
+      assert.equal(t.status, 'closed');
+      assert.equal(t.worktree, null, 'the returned slot is not recorded as this task\'s worktree');
+      assert.equal(t.returnedWorktree, done.worktree, 'the old path is kept for the record');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('close keeps a branch whose tip is not landed although the worktree HEAD it tested is', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const done = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(done.status, 'done', done.summary);
+      const pushed = git(p.clone, 'rev-parse', BRANCH).trim();
+      // The worktree sits detached at the pushed commit while the branch moved on to a commit nobody has pushed.
+      git(done.worktree as string, 'checkout', '-q', '--detach');
+      const extra = git(p.clone, 'commit-tree', `${pushed}^{tree}`, '-p', pushed, '-m', 'unpushed work').trim();
+      git(p.clone, 'update-ref', `refs/heads/${BRANCH}`, extra);
+      const r = cli(p.env, ['close', id]);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, new RegExp(`Kept the local branch ${BRANCH}: its tip ${extra.slice(0, 12)} has not landed`));
+      assert.equal(git(p.clone, 'rev-parse', BRANCH).trim(), extra, 'the unpushed commit is still on its branch');
+      assert.equal(getTask(id, p.env)?.committed, undefined, 'only landed work is a commit a later task builds on');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('a branch deleted on GitHub no longer counts as a remote branch: close refuses, the work is not landed', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      assert.equal((await waitFor(id, p.env, ['done', 'blocked', 'failed'])).status, 'done');
+      assert.ok(git(p.clone, 'branch', '-r', '--list', `origin/${BRANCH}`).trim(), 'the clone has the remote-tracking ref');
+      git(p.bare, 'branch', '-D', BRANCH); // deleted on the forge, never merged
+      const r = cli(p.env, ['close', id]);
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, /has not landed/);
+      assert.equal(getTask(id, p.env)?.status, 'done');
+      assert.ok(getTask(id, p.env)?.worktree, 'the worktree stays');
     } finally {
       cleanup(p.dir);
     }
