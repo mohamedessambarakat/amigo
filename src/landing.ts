@@ -18,12 +18,13 @@ const firstLine = (s: string): string => s.trim().split(/\r?\n/)[0] ?? '';
 const git = (dir: string, args: string[]) => run('git', ['-C', dir, ...args]);
 
 /**
- * Refresh the clone's remote-tracking refs from origin (bounded). A no-mistakes pipeline pushes from its own clone, so nothing
- * else brings that push here. Returns why it could not, or null.
+ * Refresh the clone's remote-tracking refs from origin (bounded), dropping those of branches deleted there: a stale ref would show
+ * work as pushed that is gone. A no-mistakes pipeline pushes from its own clone, so nothing else brings that push here. Returns why
+ * it could not, or null.
  */
 export function refreshRemote(clone: string): string | null {
   if (git(clone, ['remote', 'get-url', 'origin']).status !== 0) return 'no origin remote';
-  const r = run('git', ['-C', clone, 'fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
+  const r = run('git', ['-C', clone, 'fetch', '--quiet', '--prune', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
   return r.error || r.status !== 0 ? firstLine(r.error?.message || r.stderr || r.stdout) || 'fetch failed' : null;
 }
 
@@ -102,13 +103,15 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek): Partial<Task> 
 export interface Landed {
   landed: boolean;
   why: string;
+  /** landedWork: the worktree HEAD that was tested. */
+  head?: string;
 }
 
 /**
  * The landed-work test teardown runs before it discards a worktree. Uncommitted changes are never
- * landed. Committed work has landed when its HEAD is on a remote-tracking ref (after a refresh), or is in the local default
- * branch (local-only, or a project without origin), or the task's merged PR head contains it, or its content is already in
- * origin's default branch (the squash-merge-then-delete-branch case). Anything else is not landed.
+ * landed. Committed work has landed when its HEAD has (see landedCommit): on a remote branch, in the local default branch
+ * (local-only, or a project without origin), in the task's merged PR head, or its content already in origin's default branch (the
+ * squash-merge-then-delete-branch case). Anything else is not landed.
  */
 export function landedWork(t: Task): Landed {
   if (!t.worktree || !t.repo) return { landed: true, why: 'no worktree' };
@@ -127,8 +130,17 @@ export function landedWork(t: Task): Landed {
     return { landed: false, why: (err as Error).message };
   }
   if (dirty.length) return { landed: false, why: `uncommitted changes in the worktree (${dirty.slice(0, 10).join(', ')}${dirty.length > 10 ? ', ...' : ''})` };
+  return { ...landedCommit({ mode: t.mode, merge: t.merge, prHead: t.prHead, repo: t.repo }, head), head };
+}
+
+/**
+ * Whether one commit of the clone has landed: on a remote branch, in the local default branch (local-only, or no origin), in the
+ * task's merged PR head, or with its content already in origin's default branch. origin is fetched with --prune first, so a
+ * remote-tracking ref of a branch deleted on the forge is gone and does not count; when origin cannot be reached, the last-known
+ * refs decide.
+ */
+export function landedCommit(t: Pick<Task, 'mode' | 'merge' | 'prHead'> & { repo: string }, head: string): Landed {
   const short = head.slice(0, 12);
-  if (remoteRefsContaining(t.repo, head).length) return { landed: true, why: `${short} is on a remote branch` };
   const problem = refreshRemote(t.repo);
   if (remoteRefsContaining(t.repo, head).length) return { landed: true, why: `${short} is on a remote branch` };
   const def = defaultBranch(t.repo);

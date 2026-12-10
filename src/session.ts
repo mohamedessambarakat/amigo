@@ -60,8 +60,8 @@ export function processStarted(pid: number, platform: NodeJS.Platform = process.
   }
 }
 
-/** Whether the lock's recorded process still runs and is the same process (not a reused pid). */
-export function holderAlive(lock: SessionLock): boolean {
+/** Whether a recorded process (a lock holder, a closer) still runs and is the same process (not a reused pid). */
+export function holderAlive(lock: Pick<SessionLock, 'pid' | 'started'>): boolean {
   if (!pidAlive(lock.pid)) return false;
   if (!lock.started) return true;
   const now = processStarted(lock.pid);
