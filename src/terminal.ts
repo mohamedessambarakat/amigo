@@ -504,6 +504,7 @@ interface FakeRecord {
   finished?: boolean;
 }
 
+// A test fake kept in production on purpose: tests spawn the real CLI, which can only select it through AMIGO_TERMINAL=test.
 /**
  * The test backend: a crew member's "tab" is its command run as a detached process. Its records live in <home>/test-terminals
  * (one JSON file per terminal, and the lines sent to it in <terminal>.input), so any amigo process of the test home sees them.
