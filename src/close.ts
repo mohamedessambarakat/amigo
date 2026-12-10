@@ -21,11 +21,11 @@ import { discardSurveyBranch, reportWritten, surveyCloseProblem } from './survey
 const UNVERIFIABLE_CLOSER_MS = 60 * 60_000;
 
 /**
- * Whether a worktree is still this task's, or why it is not (null: it is). Its task's branch checked out is; so is a detached HEAD
- * tied to this task (a crew member detaches to follow a pipeline rebase): the accepted PR head, the merged head, or a commit of
- * origin/<branch> past the task's base. A commit that merely has landed somewhere is not enough: another task's live PR head and
- * origin's default branch are landed too. Another branch means the pool leased the slot on. A detached HEAD at anything else may be
- * another task's, or hold unlanded commits, so no one may return the slot over it.
+ * Whether a worktree is still this task's, or why it is not (null: it is). Its task's branch checked out is. A detached HEAD is
+ * this task's only at the head amigo recorded for it: the accepted PR head or the merged head (a crew member detaches there to
+ * follow a pipeline rebase). Nothing weaker proves it: a commit that landed, or is an ancestor of the task's branch, can be another
+ * task's live head or a main commit the branch was rebased onto. Another branch means the pool leased the slot on. Anything else is
+ * left alone, whoever's it is.
  */
 function foreignWorktree(t: Task, worktree: string): string | null {
   try {
@@ -34,10 +34,8 @@ function foreignWorktree(t: Task, worktree: string): string | null {
     if (branch === t.branch) return null;
     if (branch) return `is no longer on ${t.branch} (it is on ${branch}: an earlier close gave it back and the pool leased it on); left alone`;
     const head = run(['rev-parse', '--verify', 'HEAD']);
-    const reaches = (ancestor: string, of: string) => worktreeRun(t.repo as string, worktree, ['merge-base', '--is-ancestor', ancestor, of], { gitDir: t.gitDir }).status === 0;
-    const ownCommit = reaches(head, `refs/remotes/origin/${t.branch}`) && !(t.baseSha && reaches(head, t.baseSha));
-    if (head === t.prHead || head === t.merge?.head || ownCommit) return null;
-    return `is detached at ${head.slice(0, 12)}, which is not this task's accepted PR head or a commit of origin/${t.branch}, so it may be another task's, or hold work nowhere else: left alone. Inspect it before anything returns the slot`;
+    if (head === t.prHead || head === t.merge?.head) return null;
+    return `is detached at ${head.slice(0, 12)}, which is not this task's accepted PR head (${t.prHead ? t.prHead.slice(0, 12) : 'none recorded'}), so it may be another task's slot or hold work nowhere else: left alone. The Boss should check it (git -C <worktree> log, and treehouse's lease list) before anything returns it`;
   } catch (err) {
     return `could not be inspected (${(err as Error).message}): left alone`;
   }
