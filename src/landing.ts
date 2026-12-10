@@ -68,8 +68,9 @@ export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string; 
  *
  * A PR ready line passes only when the worktree is clean and its HEAD is on a remote-tracking ref after a fetch: a done whose
  * named head exists only in the crew member's disposable copy is not ready. The PR must be one of the project's repository (and,
- * when GitHub can be read, have the task's branch as its head, at this HEAD); a draft is refused. The accepted head is recorded as
- * prHead, the one commit amigo merge will merge.
+ * when GitHub can be read, have the task's branch as its head, at this HEAD; in no-mistakes mode GitHub must be read, and its head
+ * may be past this HEAD with the pipeline's fix commits); a draft is refused. The accepted head is recorded as prHead, the one
+ * commit amigo merge will merge.
  */
 export function acceptDone(t: Task, note: string, peek?: PrPeek): Partial<Task> {
   if (!t.mode || !t.repo || !t.branch || !t.worktree) return {};
@@ -95,9 +96,20 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek): Partial<Task> 
   const live = peek?.(claim.url) ?? null;
   const wrongBranch = live?.headRefName !== undefined ? prBindingProblem(t, parsePrUrl(claim.url), live.headRefName) : null;
   if (wrongBranch) throw new Error(`done refused: ${wrongBranch}. Report the PR of your own branch ${t.branch}.`);
-  if (live?.headRefOid && live.headRefOid !== head) throw new Error(`done refused: ${claim.url}'s head is ${live.headRefOid.slice(0, 12)}, not your HEAD ${head.slice(0, 12)}. Push your HEAD to your PR branch (git push origin ${t.branch}), then report done again.`);
+  // direct-PR: the PR head is this HEAD. no-mistakes: the pipeline pushes its fix commits from its own clone, so this worktree's HEAD is
+  // behind the PR head (an ancestor of it) and the live head is what gets accepted; it cannot be taken from this worktree.
+  let accepted = head;
+  if (t.mode === 'no-mistakes') {
+    if (!live?.headRefOid) throw new Error(`done refused: could not read ${claim.url} from GitHub (is gh installed and logged in?), and in no-mistakes mode its head cannot be taken from this worktree, because the pipeline pushes its fix commits from its own clone. Report done again once the PR can be read.`);
+    if (live.headRefOid !== head && git(t.repo, ['merge-base', '--is-ancestor', head, live.headRefOid]).status !== 0) {
+      throw new Error(`done refused: ${claim.url}'s head ${live.headRefOid.slice(0, 12)} is not a descendant of your HEAD ${head.slice(0, 12)} (or this clone has not fetched it). Recover the pipeline's commits with \`no-mistakes axi sync\` and commit nothing of your own after the run, then report done again.`);
+    }
+    accepted = live.headRefOid;
+  } else if (live?.headRefOid && live.headRefOid !== head) {
+    throw new Error(`done refused: ${claim.url}'s head is ${live.headRefOid.slice(0, 12)}, not your HEAD ${head.slice(0, 12)}. Push your HEAD to your PR branch (git push origin ${t.branch}), then report done again.`);
+  }
   if (live?.isDraft === true) throw new Error(`done refused: ${claim.url} is a draft, and a draft cannot be merged. Mark it ready (gh pr ready), then report done again; to keep it a draft on purpose, report paused instead.`);
-  return { pr: claim.url, prHead: head };
+  return { pr: claim.url, prHead: accepted };
 }
 
 export interface Landed {
