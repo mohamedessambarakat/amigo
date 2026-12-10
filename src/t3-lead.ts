@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { localBriefing, startBriefing } from './briefing.ts';
 import { loadConfig } from './config.ts';
 import { sessionDigest } from './digest.ts';
@@ -102,10 +103,24 @@ export async function t3Arm(event: 'stop' | 'stop-failure', session: string | un
 // ---------- the user-level dispatcher hook ----------
 
 export const T3_HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop', 'StopFailure'] as const;
-/** The gate script every Claude Code session runs; it is how amigo's entries are told apart from the user's. */
-const gate = (): string => join(codeRoot, 'src', 't3-hook.ts').replace(/\\/g, '/');
-export const t3HookCommand = (event: string): string => `node "${gate()}" ${event}`;
-const isOurs = (h: unknown): boolean => typeof (h as { command?: unknown })?.command === 'string' && (h as { command: string }).command.replace(/\\/g, '/').includes('/src/t3-hook.ts');
+/**
+ * The hook command is the same on every machine, because ~/.claude/settings.json may be shared between machines (a synced
+ * repo): it runs this machine's launcher (`~/.amigo/t3-hook.mjs`, written by install-skill, pointing at this machine's
+ * code folder) and exits 0 where amigo is not installed. Claude Code runs hook commands in a POSIX shell (Git Bash on
+ * Windows).
+ */
+export const T3_LAUNCHER = '.amigo/t3-hook.mjs';
+export const t3HookCommand = (event: string): string => `f="$HOME/${T3_LAUNCHER}"; [ ! -f "$f" ] || node "$f" ${event}`;
+/** Where this machine's launcher lives. */
+export const t3LauncherPath = (userHome: string = os.homedir()): string => join(userHome, ...T3_LAUNCHER.split('/'));
+/** The launcher's content: it imports the gate (t3-hook.ts) from this code folder; argv and stdin pass through unchanged. */
+export const t3LauncherContent = (): string =>
+  `// Written by amigo install-skill: the shared Claude Code hook runs this machine's amigo from here. Do not edit.\nawait import(${JSON.stringify(pathToFileURL(join(codeRoot, 'src', 't3-hook.ts')).href)});\n`;
+// amigo's entries: today's launcher command, and the older per-machine form (node "<code folder>/src/t3-hook.ts" <event>).
+const isOurs = (h: unknown): boolean => {
+  const c = (h as { command?: unknown })?.command;
+  return typeof c === 'string' && (c.includes(T3_LAUNCHER) || c.replace(/\\/g, '/').includes('/src/t3-hook.ts'));
+};
 
 /** The user's Claude Code settings, where the dispatcher hook lives (AMIGO_CLAUDE_SETTINGS for tests). */
 export const userSettingsPath = (env: NodeJS.ProcessEnv = process.env, userHome: string = os.homedir()): string => env.AMIGO_CLAUDE_SETTINGS || join(userHome, '.claude', 'settings.json');
@@ -145,31 +160,52 @@ function readSettings(file: string): Settings {
 /** Whether T3 Code is installed for this user (its CLI shim), or this runs inside it. */
 export const t3Installed = (env: NodeJS.ProcessEnv, userHome: string = os.homedir()): boolean => Boolean(env.T3CODE_CLI_PATH) || existsSync(join(userHome, '.t3', 'bin'));
 
-export function t3HooksInstalled(file: string): boolean {
+/** Whether this machine's launcher exists and points at this code folder (a moved or older amigo's would run a missing gate). */
+const launcherCurrent = (userHome: string): boolean => {
+  try {
+    return readFileSync(t3LauncherPath(userHome), 'utf8') === t3LauncherContent();
+  } catch {
+    return false;
+  }
+};
+
+export function t3HooksInstalled(file: string, userHome: string = os.homedir()): boolean {
   try {
     const hooks = readSettings(file).hooks ?? {};
-    // This code folder's exact command: an entry left by a moved or older amigo would run a gate that is not there.
-    return T3_HOOK_EVENTS.every((e) => (hooks[e] ?? []).some((g) => Array.isArray(g?.hooks) && g.hooks.some((h) => (h as { command?: unknown })?.command === t3HookCommand(e))));
+    return launcherCurrent(userHome) && T3_HOOK_EVENTS.every((e) => (hooks[e] ?? []).some((g) => Array.isArray(g?.hooks) && g.hooks.some((h) => (h as { command?: unknown })?.command === t3HookCommand(e))));
   } catch {
     return false;
   }
 }
 
-/** Write amigo's T3 dispatcher hook into the user's Claude Code settings. Returns what was done. */
-export function installT3Hooks(file: string): string {
+/** Write this machine's launcher and amigo's T3 dispatcher hook into the user's Claude Code settings. Returns what was done. */
+export function installT3Hooks(file: string, userHome: string = os.homedir()): string {
   const before = readSettings(file);
   const after = withT3Hooks(before);
-  if (JSON.stringify(after) === JSON.stringify(before)) return `t3: the T3 Code hook is already in ${file}`;
+  const launcher = launcherCurrent(userHome);
+  if (!launcher) {
+    mkdirSync(dirname(t3LauncherPath(userHome)), { recursive: true });
+    writeFileSync(t3LauncherPath(userHome), t3LauncherContent());
+  }
+  if (JSON.stringify(after) === JSON.stringify(before)) return launcher ? `t3: the T3 Code hook is already in ${file}` : `t3: the T3 Code hook is in ${file}; wrote its launcher ${t3LauncherPath(userHome)}`;
   mkdirSync(dirname(file), { recursive: true });
   writeJsonAtomic(file, after);
   return `t3: added the T3 Code hook to ${file} (${T3_HOOK_EVENTS.join(', ')}: ${t3HookCommand('<event>')}; it does nothing outside threads amigo registered)`;
 }
 
-export function removeT3Hooks(file: string): string[] {
-  if (!existsSync(file)) return [];
-  const before = readSettings(file);
-  const after = withoutT3Hooks(before);
-  if (JSON.stringify(after) === JSON.stringify(before)) return [];
-  writeJsonAtomic(file, after);
-  return [`removed the T3 Code hook from ${file}`];
+export function removeT3Hooks(file: string, userHome: string = os.homedir()): string[] {
+  const out: string[] = [];
+  if (existsSync(file)) {
+    const before = readSettings(file);
+    const after = withoutT3Hooks(before);
+    if (JSON.stringify(after) !== JSON.stringify(before)) {
+      writeJsonAtomic(file, after);
+      out.push(`removed the T3 Code hook from ${file}`);
+    }
+  }
+  if (existsSync(t3LauncherPath(userHome))) {
+    rmSync(t3LauncherPath(userHome));
+    out.push(`removed its launcher ${t3LauncherPath(userHome)}`);
+  }
+  return out;
 }
