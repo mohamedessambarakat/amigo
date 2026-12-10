@@ -11,7 +11,7 @@ import { codeRoot } from '../src/paths.ts';
 import { verifyMergeable } from '../src/pr.ts';
 import { syncProject } from '../src/sync.ts';
 import { claimTaskDir, getTask, saveTask, type Task } from '../src/tasks.ts';
-import { addOrigin, cleanup, cli, cloneOf, deadPid, fakeGhEnv, ghCalls, git, githubOrigin, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
+import { addOrigin, cleanup, cli, cloneOf, deadPid, fakeGhEnv, ghCalls, git, githubSource, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
 
 /** A task record with only what a test needs (the daemon tests seed theirs the same way). */
 function seed(env: NodeJS.ProcessEnv, id: string, patch: Partial<Task> = {}): void {
@@ -104,9 +104,9 @@ function prProject(extra: NodeJS.ProcessEnv = {}, mode = 'direct-PR') {
   const repo = makeRepo(join(dir, 'repo'));
   const bare = addOrigin(dir, repo);
   const env: NodeJS.ProcessEnv = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, AMIGO_MERGE_RETRY_MS: '50', ...extra };
-  assert.equal(cli(env, ['add', bare, '--name', 'repo', '--mode', mode, '--yolo']).code, 0);
-  githubOrigin(cloneOf(env, 'repo'), bare);
-  return { dir, env, prFile, bare, clone: cloneOf(env, 'repo') };
+  const source = githubSource(bare);
+  assert.equal(cli(env, ['add', source, '--name', 'repo', '--mode', mode, '--yolo']).code, 0);
+  return { dir, env, prFile, bare, source, clone: cloneOf(env, 'repo') };
 }
 
 const BRIEF = "Title: Write the file\n## Boss's intent\nwrite the member output file\n## amigo spec\nKeep it to one file.\n";
@@ -416,13 +416,13 @@ describe('a PR with no check reported is not green', () => {
       assert.match(prWatch(id, p.env).sig, /^pending:/, 'the watcher waits for a check to report');
       assert.equal(getTask(id, p.env)?.merge, undefined);
 
-      assert.equal(cli(p.env, ['add', p.bare, '--name', 'repo', '--no-ci']).code, 0);
+      assert.equal(cli(p.env, ['add', p.source, '--name', 'repo', '--no-ci']).code, 0);
       assert.equal(loadProjects(p.env)[0]?.noCi, true);
       assert.match(prWatch(id, p.env).sig, /^green:/);
       const merged = cli(p.env, ['merge', id]);
       assert.equal(merged.code, 0, merged.err);
       assert.equal(getTask(id, p.env)?.merge?.authority, 'yolo');
-      assert.equal(cli(p.env, ['add', p.bare, '--name', 'repo', '--ci', '--no-ci']).code, 1, 'the two flags contradict each other');
+      assert.equal(cli(p.env, ['add', p.source, '--name', 'repo', '--ci', '--no-ci']).code, 1, 'the two flags contradict each other');
     } finally {
       cleanup(p.dir);
     }

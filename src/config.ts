@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { clonePath, configDir, configPath, dataDir, projectsDir, projectsPath, stateDir } from './paths.ts';
 
@@ -53,6 +53,8 @@ export interface Project {
   yolo: boolean;
   /** The project has no CI: a PR with no check reported may then merge. Off by default, an empty check list is not green. */
   noCi?: boolean;
+  /** The Boss confirmed the hooks in the project's own .claude/settings.json: crew worktrees are then auto-trusted although the default branch defines hooks (see trust.ts). */
+  trustHooks?: boolean;
   /** A live install of this project (a folder the Boss runs it from), fast-forwarded after a confirmed merge. */
   live?: string;
   addedAt?: string;
@@ -149,6 +151,7 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
     if (p.yolo !== undefined && typeof p.yolo !== 'boolean') throw bad('"yolo" must be true or false');
     if (p.live !== undefined && (typeof p.live !== 'string' || !isAbsolute(p.live))) throw bad('"live" must be an absolute folder path');
     if (p.noCi !== undefined && typeof p.noCi !== 'boolean') throw bad('"noCi" must be true or false');
+    if (p.trustHooks !== undefined && typeof p.trustHooks !== 'boolean') throw bad('"trustHooks" must be true or false');
     if (p.notes !== undefined && typeof p.notes !== 'string') throw bad('"notes" must be text');
     if (p.addedAt !== undefined && typeof p.addedAt !== 'string') throw bad('"addedAt" must be text');
     // checks, risky (the per-project gates before the delivery modes) and branchPrefix (branches are named after their task now)
@@ -163,6 +166,7 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
       mode,
       yolo: p.yolo ?? false,
       ...(p.noCi ? { noCi: true } : {}),
+      ...(p.trustHooks ? { trustHooks: true } : {}),
       ...(p.live ? { live: p.live } : {}),
       ...(p.addedAt ? { addedAt: p.addedAt } : {}),
       ...(p.notes ? { notes: p.notes } : {}),
@@ -189,6 +193,12 @@ export function findProject(projects: Project[], name: string): Project {
   if (!p) throw new Error(`Unknown project "${name}". Known: ${projects.map((x) => x.name).join(', ') || '(none yet: amigo add <git url or path>)'}`);
   return p;
 }
+
+/** Do two clone sources name the same place (a local path compared as a real path, a URL as written, less trailing slashes)? */
+export const sameSource = (a: string, b: string): boolean => {
+  const n = (s: string) => (isAbsolute(s) ? (process.platform === 'win32' ? resolve(s).toLowerCase() : resolve(s)) : s.replace(/\/+$/, ''));
+  return n(a) === n(b);
+};
 
 /** A project name from a clone source: "https://github.com/me/My App.git" -> "my-app". */
 export function nameFromSource(source: string): string {

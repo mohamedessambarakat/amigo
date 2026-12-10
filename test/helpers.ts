@@ -48,6 +48,16 @@ process.env.AMIGO_HOME = strayHome;
 process.env.AMIGO_CLAUDE_JSON = join(strayHome, 'claude.json');
 process.on('exit', () => rmSync(strayHome, { recursive: true, force: true }));
 
+/**
+ * The git config every test git call (and every child that gets it in its env) reads as global: a clone's own config holds only what
+ * amigo allows (see ALLOWED_CONFIG), so a url.<bare>.insteadOf rewrite (githubOrigin) lives here, never in a clone. It also keeps the
+ * developer's own global git config out of the tests.
+ */
+const globalGitConfig = join(strayHome, 'gitconfig');
+writeFileSync(globalGitConfig, '');
+process.env.GIT_CONFIG_GLOBAL = globalGitConfig;
+const rewrites = new Map<string, string>();
+
 /** A program named claude that runs the fake agent, so a lead template counts as Claude Code. */
 function leadShim(dir: string): string {
   const win = process.platform === 'win32';
@@ -66,7 +76,7 @@ export function makeHome(members = 0, member: string[] = [process.execPath, fake
   mkdirSync(join(home, 'config'), { recursive: true });
   // amigo leads only on Claude Code: the fake agent's lead template is a `claude` shim (never run by these tests), its crew members the fake agent.
   writeFileSync(join(home, 'config', 'config.json'), JSON.stringify({ agents: { fake: { amigo: [leadShim(dir), '{prompt}'], member } }, memberMb: members ? 100 : 0, reserveMb: 0 }));
-  const env: NodeJS.ProcessEnv = { ...cleanEnv(), AMIGO_LEAD_SESSION: '1', AMIGO_HOME: home, AMIGO_TERMINAL: 'test', AMIGO_CLAUDE_JSON: join(dir, 'claude.json'), AMIGO_FREE_MB: String(members ? members * 100 + 50 : 4096), ...fakeTreehouseEnv(dir), AMIGO_TASKS_AXI: fakeTasksAxi,
+  const env: NodeJS.ProcessEnv = { ...cleanEnv(), AMIGO_LEAD_SESSION: '1', AMIGO_HOME: home, AMIGO_TERMINAL: 'test', AMIGO_CLAUDE_JSON: join(dir, 'claude.json'), GIT_CONFIG_GLOBAL: globalGitConfig, AMIGO_FREE_MB: String(members ? members * 100 + 50 : 4096), ...fakeTreehouseEnv(dir), AMIGO_TASKS_AXI: fakeTasksAxi,
     // Never the Boss's no-mistakes or its daemon: no binary by default (test/fake-no-mistakes.mjs where a test needs one), and a temporary NM_HOME.
     AMIGO_NO_MISTAKES: join(dir, 'no-mistakes-not-installed'), NM_HOME: join(dir, 'nm-home') };
   return { dir, env };
@@ -216,13 +226,16 @@ export function ghCalls(log: string): { cwd: string; args: string[]; body?: stri
 }
 
 /**
- * Make a project's clone name a github.com repository as its origin while its fetches and pushes still reach `bare`, so the gates that
- * tie a PR to the project's repository (see prBindingProblem) can be tested with the fake gh.
+ * A github.com URL that fetches and pushes still reach `bare`: register a project from it (`amigo add <url>`) and its clone's origin names
+ * a github.com repository, so the gates that tie a PR to the project's repository (see prBindingProblem) can be tested with the fake gh,
+ * while the clone's registered source and origin agree (amigo fetches from the registered source). The rewrite lives in the test-only
+ * global git config, never in a clone.
  */
-export function githubOrigin(clone: string, bare: string, slug = 'example/repo'): void {
+export function githubSource(bare: string, slug = 'example/repo'): string {
   const url = `https://github.com/${slug}.git`;
-  git(clone, 'remote', 'set-url', 'origin', url);
-  git(clone, 'config', `url.${bare.replaceAll('\\', '/')}.insteadOf`, url);
+  rewrites.set(url, bare.replaceAll('\\', '/'));
+  writeFileSync(globalGitConfig, [...rewrites].map(([from, to]) => `[url "${to}"]\n\tinsteadOf = ${from}\n`).join(''));
+  return url;
 }
 
 /**

@@ -1,7 +1,8 @@
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { DELIVERY_MODES, DEFAULT_MODE, findProject, loadProjects, nameFromSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
+import { DELIVERY_MODES, DEFAULT_MODE, findProject, loadProjects, nameFromSource, sameSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
 import { withLock } from './fsx.ts';
+import { liveProblem } from './git.ts';
 import { clonePath, lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { listTasks } from './tasks.ts';
@@ -12,6 +13,8 @@ export interface ProjectFields {
   yolo?: boolean;
   /** The project has no CI (see Project.noCi). */
   noCi?: boolean;
+  /** The Boss confirmed the project's own Claude hooks (see Project.trustHooks). */
+  trustHooks?: boolean;
   /** A folder path; "" clears it. */
   live?: string;
   notes?: string;
@@ -44,10 +47,6 @@ function checkLive(live: string | undefined): string | undefined {
   return abs;
 }
 
-const sameSource = (a: string, b: string): boolean => {
-  const n = (s: string) => (isAbsolute(s) ? (process.platform === 'win32' ? resolve(s).toLowerCase() : resolve(s)) : s.replace(/\/+$/, ''));
-  return n(a) === n(b);
-};
 
 /** What deleting a clone would lose: uncommitted changes, or commits that no remote branch has (a local-only project lands work only in its clone). */
 function unlandedWork(clone: string): string[] {
@@ -116,6 +115,7 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     mode: mode ?? old?.mode ?? DEFAULT_MODE,
     yolo: opts.yolo ?? old?.yolo ?? false,
     ...((opts.noCi ?? old?.noCi) ? { noCi: true } : {}),
+    ...((opts.trustHooks ?? old?.trustHooks) ? { trustHooks: true } : {}),
     addedAt: old?.addedAt ?? new Date().toISOString().slice(0, 10),
     ...(live === '' ? {} : (live ?? old?.live) ? { live: live ?? old?.live } : {}),
     ...((opts.notes ?? old?.notes) ? { notes: opts.notes ?? old?.notes } : {}),
@@ -123,6 +123,8 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     ...((opts.watch ?? old?.watch) ? { watch: opts.watch ?? old?.watch } : {}),
   };
   try {
+    const bad = project.live ? liveProblem(dest, project.live, env) : null;
+    if (bad) throw new Error(`--live ${project.live} cannot be used: ${bad}`);
     const next = saveProjects(old ? projects.map((p) => (p.name === name ? project : p)) : [...projects, project], env);
     return { project: findProject(next, name), updated: Boolean(old), cloned };
   } catch (err) {

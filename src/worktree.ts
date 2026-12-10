@@ -1,9 +1,9 @@
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveExecutable, spawnSyncShim } from './command.ts';
-import { assertWorktreeIntact, findAdminDir, samePath, worktreeRun } from './git.ts';
+import { assertConfigSafe, assertWorktreeIntact, findAdminDir, originFetchArgs, registeredSource, samePath, worktreeRun } from './git.ts';
 import { worktreePoolDir } from './paths.ts';
-import { run, type RunResult } from './proc.ts';
+import { run, safeGitEnv, type RunResult } from './proc.ts';
 
 /** How long one treehouse or fetch call may take. */
 const TOOL_TIMEOUT_MS = 5 * 60_000;
@@ -29,7 +29,8 @@ export const poolRoot = (env: NodeJS.ProcessEnv): string => env.TREEHOUSE_ROOT |
 function runTreehouse(args: string[], cwd: string, env: NodeJS.ProcessEnv): RunResult {
   const file = treehousePath(env);
   if (!file) throw new Error('treehouse is not installed: amigo takes every worktree from its pool. Install it from https://github.com/kunchenguid/treehouse, then try again.');
-  const toolEnv = { ...env, TREEHOUSE_ROOT: poolRoot(env) };
+  // treehouse runs git in the pool's worktrees, whose shared config a crew member can write: its git carries amigo's safe config too.
+  const toolEnv = safeGitEnv({ ...env, TREEHOUSE_ROOT: poolRoot(env) });
   const r = spawnSyncShim(file, args, { cwd, env: toolEnv, encoding: 'utf8', windowsHide: true, timeout: TOOL_TIMEOUT_MS });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
 }
@@ -85,6 +86,7 @@ export interface Leased {
  * not isolated stays leased, named in the error, for the Boss to inspect; any other failure returns it to the pool.
  */
 export function leaseWorktree(clone: string, taskId: string, branch: string, env: NodeJS.ProcessEnv, from?: string): Leased {
+  assertConfigSafe(['-C', clone], clone, clone, env);
   if (run('git', ['-C', clone, 'rev-parse', '--verify', '--quiet', 'HEAD']).status !== 0) {
     throw new Error(`${clone} has no commit yet (unborn HEAD), so there is nothing to branch a worktree from. Make one commit in the project's origin, then spawn again.`);
   }
@@ -108,13 +110,25 @@ export function leaseWorktree(clone: string, taskId: string, branch: string, env
       target = from;
     } else {
       const fail = (what: string, r: RunResult) => new Error(`${what} for the pooled worktree ${worktree}; refusing to launch from a potentially stale base: ${said(r)}`);
-      const fetched = wt(['fetch', '--quiet', 'origin'], TOOL_TIMEOUT_MS);
+      // A registered project is fetched from its registered source with the default refspec, never from the clone's own remote config.
+      const source = registeredSource(clone, env);
+      const [from0] = originFetchArgs(clone, env);
+      const fetched = wt(['fetch', '--quiet', ...originFetchArgs(clone, env)], TOOL_TIMEOUT_MS);
       if (fetched.error || fetched.status !== 0) throw fail('Could not fetch origin', fetched);
-      const head = wt(['remote', 'set-head', 'origin', '--auto'], TOOL_TIMEOUT_MS);
-      if (head.status !== 0) throw fail("Could not resolve origin's current default branch", head);
-      const def = wt(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).stdout.trim().replace(/^origin\//, '');
+      let def: string;
+      if (source) {
+        const head = wt(['ls-remote', '--symref', source, 'HEAD'], TOOL_TIMEOUT_MS);
+        if (head.status !== 0) throw fail("Could not resolve origin's current default branch", head);
+        def = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1] ?? '';
+        // origin/HEAD is what the rest of amigo reads the default branch from.
+        if (def) wt(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${def}`]);
+      } else {
+        const head = wt(['remote', 'set-head', 'origin', '--auto'], TOOL_TIMEOUT_MS);
+        if (head.status !== 0) throw fail("Could not resolve origin's current default branch", head);
+        def = wt(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).stdout.trim().replace(/^origin\//, '');
+      }
       if (!def) throw new Error(`Could not determine origin's default branch for the pooled worktree ${worktree}; refusing to launch from a potentially stale base`);
-      const ref = wt(['fetch', '--quiet', 'origin', `+refs/heads/${def}:refs/remotes/origin/${def}`], TOOL_TIMEOUT_MS);
+      const ref = wt(['fetch', '--quiet', from0 as string, `+refs/heads/${def}:refs/remotes/origin/${def}`], TOOL_TIMEOUT_MS);
       if (ref.error || ref.status !== 0) throw fail(`Could not fetch origin/${def}`, ref);
       target = `origin/${def}`;
     }
