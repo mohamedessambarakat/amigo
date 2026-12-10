@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
+import { quoteForCmd } from './command.ts';
 import { processStartMs } from './fsx.ts';
 import { home, stateDir } from './paths.ts';
 import { killTree, run, type RunResult } from './proc.ts';
@@ -271,18 +272,13 @@ export function herdrLabel(id: string, title: string, max = 40): string {
 const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 const psQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
 
-function cmdArg(arg: string): string {
-  if (/["%\r\n]/.test(arg)) throw new Error(`Cannot put this in a .cmd file: ${JSON.stringify(arg)}`);
-  return /^[A-Za-z0-9_.:\\/=+@,-]+$/.test(arg) ? arg : `"${arg}"`;
-}
-
 /**
  * The tab runs a small script, so the shell never parses the command line itself. The tab always closes when the crew member
  * ends, error or not: nothing waits for a key. Errors stay visible in `amigo status`, `inbox` and `attach`.
  */
 export function tabScript(argv: string[], platform: NodeJS.Platform): string {
   // The file is UTF-8; without chcp, cmd.exe reads it in the OEM code page and mangles non-ASCII paths.
-  if (platform === 'win32') return `@echo off\r\nchcp 65001 >nul\r\n${argv.map(cmdArg).join(' ')}\r\n`;
+  if (platform === 'win32') return `@echo off\r\nchcp 65001 >nul\r\n${argv.map(quoteForCmd).join(' ')}\r\n`;
   return `#!/bin/sh\n${argv.map(shQuote).join(' ')}\n`;
 }
 

@@ -1,6 +1,7 @@
 import { awayMergeRefusal } from './away.ts';
 import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
+import { sleep, sleepSync } from './fsx.ts';
 import { secretRefusal } from './git.ts';
 import { fastForwardLive, mergeLocal } from './landing.ts';
 import { describePr, mergePinned, parsePrUrl, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
@@ -25,10 +26,6 @@ export interface MergeOptions {
 
 /** How long to keep re-reading a PR whose mergeability GitHub is still computing. AMIGO_MERGE_RETRY_MS overrides the pause (tests). */
 const UNKNOWN_BUDGET_MS = 15_000;
-
-const sleep = (ms: number): void => {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-};
 
 function projectOf(t: Task, env: NodeJS.ProcessEnv): Project {
   const p = loadProjects(env).find((x) => x.name === t.project);
@@ -85,7 +82,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     view = viewPr(url, cwd, env);
     checks = verifyMergeable(view, readProducers(ref, view.headRefOid, requiredChecks(ref, view.baseRefName, cwd, env), cwd, env), { allowRed: opts.allowRed, allowMissing: opts.allowMissing, expectedHead: opts.expectedHead });
     if (!checks.unknownOnly || Date.now() >= end) break;
-    sleep(retryMs);
+    sleepSync(retryMs);
   }
   if (checks.refusals.length) {
     const pending = checks.unknownOnly ? ' (GitHub is still computing mergeability: run the merge again shortly)' : '';
@@ -166,7 +163,7 @@ export async function prCheck(id: string, opts: { url?: string; watchMs?: number
     if (view.state.toUpperCase() === 'CLOSED') return [`${url}: closed without merging. The work is not landed; the worktree stays until the Boss decides.`];
     if (/CI red/.test(line) || Date.now() >= end) return [`${url}: ${line}`];
     if (line !== last && opts.watchMs) last = line;
-    await new Promise((r) => setTimeout(r, opts.pollMs ?? (Number(env.AMIGO_PR_POLL_MS) || 30_000)));
+    await sleep(opts.pollMs ?? (Number(env.AMIGO_PR_POLL_MS) || 30_000));
   }
 }
 

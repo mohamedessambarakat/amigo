@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describeAway, readAway } from './away.ts';
-import { resolveExecutable } from './command.ts';
+import { isCmdShim, resolveExecutable } from './command.ts';
 import { loadProjects } from './config.ts';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { ghPath, runGh } from './github.ts';
@@ -51,7 +51,7 @@ export function versionAtLeast(a: string, b: string): boolean {
 
 /** `<tool> --version`, bounded. A Windows .cmd shim (an npm global) only starts through cmd.exe. Null when it does not answer. */
 function toolVersion(file: string): string | null {
-  const shim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
+  const shim = isCmdShim(file);
   const r = shim
     ? spawnSync(`"${file}" --version`, { shell: true, encoding: 'utf8', windowsHide: true, timeout: 10_000 })
     : spawnSync(file, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });

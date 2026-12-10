@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statfsSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
+import { sleepSync } from './fsx.ts';
 import { configDir, home } from './paths.ts';
 import { freeMemMb } from './ram.ts';
 import type { Task } from './tasks.ts';
@@ -134,7 +135,7 @@ const envNum = (env: NodeJS.ProcessEnv, key: string): number | null => (env[key]
 function sampledLoad(ms = 250): number {
   const busy = () => os.cpus().reduce((a, c) => ({ idle: a.idle + c.times.idle, total: a.total + c.times.idle + c.times.user + c.times.nice + c.times.sys + c.times.irq }), { idle: 0, total: 0 });
   const a = busy();
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  sleepSync(ms);
   const b = busy();
   const total = b.total - a.total;
   return total > 0 ? ((total - (b.idle - a.idle)) / total) * os.cpus().length : 0;

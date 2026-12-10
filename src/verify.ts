@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { quoteForCmd } from './command.ts';
+import { isCmdShim, quoteForCmd } from './command.ts';
 import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
@@ -54,7 +54,7 @@ export function runCheck(command: string, cwd: string, timeoutMs: number, env: N
  * gh.cmd before the real one on PATH, and run whatever a cloned repository put there. `label` is what the result shows.
  */
 export function runProgram(file: string, args: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv, label: string): Promise<CheckResult> {
-  const shim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
+  const shim = isCmdShim(file);
   return runWith(
     label,
     (fd) =>

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
-import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { applyHook, attach, amigoPrompt, inbox, leadAgent, leadSessionProblem, runAmigo, runTab, spawnMember, statusText, waitForMembers } from './squad.ts';
 import { controlTask } from './control.ts';
@@ -15,7 +14,8 @@ import { syncProjects } from './sync.ts';
 import { closeMember } from './close.ts';
 import { addNote, ensureHome, loadConfig, loadProjects } from './config.ts';
 import { resolveId } from './tasks.ts';
-import { codeRoot, configPath, home, stateDir } from './paths.ts';
+import { logHookError } from './fsx.ts';
+import { codeRoot, configPath, home } from './paths.ts';
 import { installSkills, removeSkills } from './skills.ts';
 import { terminalBackend } from './terminal.ts';
 import { runNetworkChecks, sessionDigest } from './digest.ts';
@@ -104,6 +104,13 @@ function parse(argv: string[], options: ParseArgsOptionsConfig) {
   return parseArgs({ args: argv, options, allowPositionals: true, strict: true });
 }
 
+/** `--timeout-min` in milliseconds (default 60 minutes). */
+function timeoutMs(values: { 'timeout-min'?: unknown }): number {
+  const minutes = Number(values['timeout-min'] ?? 60);
+  if (!(minutes > 0)) throw new Error('--timeout-min must be a positive number');
+  return minutes * 60_000;
+}
+
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
 // Commands only amigo may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
 const MANAGING = new Set(['away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest']);
@@ -154,7 +161,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
       if (r.stderr) process.stderr.write(r.stderr);
       return r.code;
     } catch (err) {
-      appendFileSync(join(stateDir(env), 'hook-errors.log'), `${new Date().toISOString()} amigo ${rest[0]}: ${(err as Error).message}\n`);
+      logHookError(env, `amigo ${rest[0]}: ${(err as Error).message}`);
       return 0;
     }
   }
@@ -167,7 +174,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
       if (r.stderr) process.stderr.write(r.stderr);
       return r.code;
     } catch (err) {
-      appendFileSync(join(stateDir(env), 'hook-errors.log'), `${new Date().toISOString()} amigo t3 ${rest[0]}: ${(err as Error).message}\n`);
+      logHookError(env, `amigo t3 ${rest[0]}: ${(err as Error).message}`);
       return 0;
     }
   }
@@ -177,7 +184,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
     try {
       await t3Arm(positionals[0] === 'stop-failure' ? 'stop-failure' : 'stop', values.session as string | undefined, env);
     } catch (err) {
-      appendFileSync(join(stateDir(env), 'hook-errors.log'), `${new Date().toISOString()} amigo t3 arm: ${(err as Error).message}\n`);
+      logHookError(env, `amigo t3 arm: ${(err as Error).message}`);
     }
     return 0;
   }
@@ -198,7 +205,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
       const raw = process.stdin.isTTY ? '' : readFileSync(0, 'utf8');
       if (env.AMIGO_TASK) out(await applyHook(rest[0] ?? '', raw.trim() ? JSON.parse(raw) : {}, env.AMIGO_TASK, env));
     } catch (err) {
-      appendFileSync(join(stateDir(env), 'hook-errors.log'), `${new Date().toISOString()} ${rest[0]}: ${(err as Error).message}\n`);
+      logHookError(env, `${rest[0]}: ${(err as Error).message}`);
     }
     return 0;
   }
@@ -414,9 +421,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
 
     case 'wait': {
       const { values, positionals } = parse(rest, { 'timeout-min': { type: 'string' } });
-      const minutes = Number(values['timeout-min'] ?? 60);
-      if (!(minutes > 0)) throw new Error('--timeout-min must be a positive number');
-      out(await waitForMembers(positionals.map((r) => resolveId(r, env)), minutes * 60_000, env));
+      out(await waitForMembers(positionals.map((r) => resolveId(r, env)), timeoutMs(values), env));
       return 0;
     }
 
@@ -454,9 +459,8 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
     case 'pr-check': {
       const { values, positionals } = parse(rest, { watch: { type: 'boolean' }, 'timeout-min': { type: 'string' } });
       if (!positionals[0]) throw new Error('pr-check needs a task id');
-      const minutes = Number(values['timeout-min'] ?? 60);
-      if (!(minutes > 0)) throw new Error('--timeout-min must be a positive number');
-      for (const line of await prCheck(resolveId(positionals[0], env), { url: positionals[1], watchMs: values.watch ? minutes * 60_000 : 0 }, env)) out(line);
+      const timeout = timeoutMs(values);
+      for (const line of await prCheck(resolveId(positionals[0], env), { url: positionals[1], watchMs: values.watch ? timeout : 0 }, env)) out(line);
       return 0;
     }
 

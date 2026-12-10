@@ -20,7 +20,7 @@ import {
 import { buildLaunch, describeLaunch, type Launch } from './command.ts';
 import { findProject, loadConfig, loadProjects, pickAgent, type Config, type Project } from './config.ts';
 import { parseBriefInput, renderBrief, reportCommand } from './delivery.ts';
-import { withLock, writeJsonAtomic } from './fsx.ts';
+import { sleep, withLock, writeJsonAtomic } from './fsx.ts';
 import { BRANCH_TYPES, branchName, changedFiles, freeBranch } from './git.ts';
 import { fetchIssue, type Issue } from './github.ts';
 import { cliPath, codeRoot, draftsDir, home, lockPath, scratchDir, stateDir, taskDataDir, taskDir } from './paths.ts';
@@ -634,7 +634,7 @@ async function runT3Member(id: string, env: NodeJS.ProcessEnv): Promise<number> 
         return 0;
       }
     }
-    await new Promise((r) => setTimeout(r, 1000));
+    await sleep(1000);
   }
 }
 
@@ -930,7 +930,7 @@ export async function waitForMembers(ids: string[], timeoutMs: number, env: Node
     const open = listTasks(env).filter((t) => (t.status === 'queued' || isActive(t)) && (!ids.length || ids.includes(t.id)));
     if (!open.length && !(!ids.length && noticesPending(env))) return 'Nothing is running or queued, and nothing new has finished.';
     if (Date.now() >= deadline) return `No crew member finished within ${Math.round(timeoutMs / 60_000)} min. Run amigo wait again.`;
-    await new Promise((r) => setTimeout(r, pollMs));
+    await sleep(pollMs);
   }
 }
 
@@ -1163,6 +1163,6 @@ export async function attach(id: string, env: NodeJS.ProcessEnv = process.env, o
       out.write(`\n[${t.id} is ${t.status}${t.summary ? `: ${t.summary}` : ''}]\n`);
       return;
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await sleep(500);
   }
 }
