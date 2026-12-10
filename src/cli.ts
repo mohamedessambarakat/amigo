@@ -36,7 +36,7 @@ export const HELP = `amigo: your right hand. Runs the crew.
   amigo [--agent <name>] [--dry-run]                start amigo in this terminal (in a T3 Code thread: make the thread amigo): a briefing first, then you just talk to it
   amigo install-skill [<agent>] [--remove]          set up your agent CLIs: /amigo for Claude Code (and its T3 Code hook), crew templates for the rest
   amigo brief --agent <name>                        print amigo's instructions and the briefing (what /amigo runs; only inside a session amigo started, or a T3 Code thread)
-  amigo add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo]
+  amigo add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
             [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
   amigo projects                                    list registered projects
@@ -297,6 +297,8 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
         mode: { type: 'string' },
         yolo: { type: 'boolean' },
         'no-yolo': { type: 'boolean' },
+        'no-ci': { type: 'boolean' },
+        ci: { type: 'boolean' },
         live: { type: 'string' },
         notes: { type: 'string' },
         'live-command': { type: 'string', multiple: true },
@@ -304,6 +306,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
       });
       if (!positionals[0]) throw new Error('add needs a git URL or a folder to clone: amigo add <git url or path>');
       if (values.yolo && values['no-yolo']) throw new Error('--yolo and --no-yolo contradict each other');
+      if (values.ci && values['no-ci']) throw new Error('--ci and --no-ci contradict each other');
       // A repeated flag replaces the whole list; an empty value (--watch "") clears it.
       const list = (v: unknown): string[] | undefined => (v === undefined ? undefined : (v as string[]).filter((x) => x.trim() !== ''));
       const { project: p, updated, cloned } = addProject(
@@ -312,6 +315,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
           name: values.name as string | undefined,
           mode: values.mode as string | undefined,
           yolo: values.yolo ? true : values['no-yolo'] ? false : undefined,
+          noCi: values['no-ci'] ? true : values.ci ? false : undefined,
           live: values.live as string | undefined,
           notes: values.notes as string | undefined,
           liveCommands: list(values['live-command']),
@@ -320,7 +324,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
         env,
       );
       out(`${updated ? 'Updated' : 'Added'} ${p.name}: ${cloned ? 'cloned' : 'clone of'} ${p.source} ${cloned ? 'into' : 'at'} ${p.path}`);
-      out(`delivery: ${p.mode}${p.yolo ? ' +yolo (amigo may merge green work itself)' : ', yolo off (the Boss says "merge it")'}; branches <type>/<task title>`);
+      out(`delivery: ${p.mode}${p.yolo ? ' +yolo (amigo may merge green work itself)' : ', yolo off (the Boss says "merge it")'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
       if (p.live) out(`live install: ${p.live} (fast-forwarded after a confirmed merge)`);
       if (p.liveCommands) out(p.liveCommands.length ? `live commands (briefing): ${p.liveCommands.join(' | ')}` : 'live commands (briefing): none');
       if (p.watch?.length) out(`watch (briefing): ${p.watch.join(' | ')}`);

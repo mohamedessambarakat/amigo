@@ -237,14 +237,17 @@ export interface MergeChecks {
 }
 
 /**
- * The pre-merge conditions: open, not a draft, mergeable, no conflicts, every unwaived
- * check green at the current head, every unwaived required check reported, and the head the caller pinned (if any).
+ * The pre-merge conditions: open, not a draft, mergeable, no conflicts, at least one check reported (unless the project has no
+ * CI: an empty list proves nothing is green), every unwaived check green at the current head, every unwaived required check reported, and the head the caller pinned (if any).
  */
-export function verifyMergeable(view: PrView, required: RequiredChecks, opts: { allowRed?: string; allowMissing?: string; expectedHead?: string } = {}): MergeChecks {
+export function verifyMergeable(view: PrView, required: RequiredChecks, opts: { allowRed?: string; allowMissing?: string; expectedHead?: string; noCi?: boolean } = {}): MergeChecks {
   const refusals: string[] = [];
   if (view.state.toUpperCase() !== 'OPEN') refusals.push(`state is "${view.state || 'unreadable'}", not open`);
   if (view.isDraft !== false) refusals.push('the pull request is a draft');
   if (view.mergeStateStatus === 'DIRTY') refusals.push('mergeStateStatus is DIRTY (conflicts)');
+  if (!view.statusCheckRollup.length && !opts.noCi) {
+    refusals.push(`no checks have reported at head ${view.headRefOid} (CI may not have started yet; a project with no CI is registered with amigo add <source> --no-ci)`);
+  }
   const red = checksNotGreen(view.statusCheckRollup).filter((n) => n !== opts.allowRed);
   for (const n of red) refusals.push(`check '${n}' is not green`);
   for (const e of required.errors) refusals.push(`${e}, so a required check that has not reported cannot be ruled out`);
