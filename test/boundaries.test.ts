@@ -3,8 +3,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { trustKey } from '../src/claude.ts';
+import { looksSecret, secretRefusal } from '../src/git.ts';
+import { mergeLocal } from '../src/landing.ts';
 import { settingsTrustProblem } from '../src/trust.ts';
-import { getTask } from '../src/tasks.ts';
+import { getTask, type Task } from '../src/tasks.ts';
 import { leaseWorktree } from '../src/worktree.ts';
 import { syncProject } from '../src/sync.ts';
 import { addOrigin, cleanup, cli, git, idFrom, makeHome, makeRepo, releaseHeld, tmpDir, waitFor } from './helpers.ts';
@@ -223,5 +225,69 @@ describe('settingsTrustProblem', () => {
     } finally {
       cleanup(dir);
     }
+  });
+});
+
+describe('secret-looking files and contents are never landed', () => {
+  it('flags the file names of credentials of common tools, and keeps example env files exempt', () => {
+    for (const p of ['prod.env', 'config/app.env', 'secrets.env', '.env', 'serviceAccountKey.json', 'gcp/my-project-key.json', 'deploy/aws-credentials.json', 'credentials', 'home/.aws/credentials', '.npmrc', 'web/.npmrc', '.pypirc', '.git-credentials', 'infra/prod.tfvars', 'terraform.tfvars.json', 'AuthKey_ABC123.p8', 'putty.ppk', 'id_ecdsa_sk', 'id_ed25519_sk', 'kubeconfig', 'deploy/prod.kubeconfig', '.env.dist', 'x/.env.dist']) {
+      assert.ok(looksSecret(p), `${p} should look secret`);
+    }
+    for (const p of ['.env.example', '.env.sample', '.env.template', 'prod.env.example', 'src/env.ts', 'docs/credentials.md', 'credentials.ts', 'monkey.json', 'package.json', 'src/key.ts', 'npmrc.md', 'kubeconfig.md']) {
+      assert.ok(!looksSecret(p), `${p} should not look secret`);
+    }
+  });
+
+  // Built by concatenation so no literal secret sits in this repository.
+  const kinds: [string, string][] = [
+    ['private key', `-----BEGIN ${'RSA '}PRIVATE KEY-----`],
+    ['AWS access key id', `AK${'IA'}IOSFODNN7EXAMPLE`],
+    ['GitHub token', `gh${'p_'}${'a'.repeat(36)}`],
+    ['Slack token', `xo${'xb-'}1234567890-abcdefghij`],
+    ['Stripe live key', `sk${'_live_'}a1b2c3d4e5f6g7h8i9j0k1l2`],
+    ['Google API key', `AI${'za'}${'a'.repeat(35)}`],
+    ['Anthropic API key', `sk${'-ant-'}api03-${'a'.repeat(30)}`],
+    ['OpenAI API key', `sk${'-proj-'}${'a'.repeat(30)}`],
+  ];
+
+  it('a local landing refuses added lines holding each kind of secret, naming the file and kind but never the secret', () => {
+    const { dir, env } = makeHome();
+    try {
+      const repo = makeRepo(join(dir, 'repo'));
+      const main = git(repo, 'rev-parse', 'main').trim();
+      const build = (id: string, file: string, text: string, deleteAgain = false): Task => {
+        git(repo, 'checkout', '-q', '-b', `fix/${id}`, 'main');
+        writeFileSync(join(repo, file), `${text}\n`);
+        git(repo, 'add', '-A');
+        git(repo, 'commit', '-q', '-m', 'add');
+        if (deleteAgain) {
+          git(repo, 'rm', '-q', file);
+          git(repo, 'commit', '-q', '-m', 'remove it');
+        }
+        const head = git(repo, 'rev-parse', 'HEAD').trim();
+        git(repo, 'checkout', '-q', 'main');
+        return { id, project: 'repo', mode: 'local-only', repo, branch: `fix/${id}`, localDoneHead: head } as Task;
+      };
+      kinds.forEach(([kind, secret], i) => {
+        assert.throws(
+          () => mergeLocal(build(`${i}-kind`, 'notes.txt', `const token = '${secret}';`), env),
+          (err: Error) => err.message.includes(`notes.txt (${kind})`) && !err.message.includes(secret) && /not waivable, not even with --boss/.test(err.message),
+          kind,
+        );
+      });
+      // A secret added and deleted again still sits in the history that lands.
+      assert.throws(() => mergeLocal(build('9-gone', 'gone.txt', kinds[2]![1], true), env), (err: Error) => err.message.includes('gone.txt (GitHub token)'));
+      assert.equal(git(repo, 'rev-parse', 'main').trim(), main, 'main did not move');
+      // Prose that only talks about keys lands.
+      assert.match(mergeLocal(build('8-clean', 'notes.txt', 'rotate the AKIA key and the ghp_ token; see -----BEGIN docs'), env), /merged fix\/8-clean into local main/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('secretRefusal names every file and kind found in added text', () => {
+    const why = secretRefusal('feat/x', [], [], [{ path: 'a.ts', text: `x = "${kinds[1]![1]}"` }, { path: 'b.pem.txt', text: kinds[0]![1] }, { path: 'c.md', text: 'nothing here' }]);
+    assert.match(why ?? '', /a\.ts \(AWS access key id\), b\.pem\.txt \(private key\)/);
+    assert.equal(secretRefusal('feat/x', ['a.ts'], [], [{ path: 'a.ts', text: 'fine' }]), null);
   });
 });
