@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { isCmdShim, resolveExecutable } from './command.ts';
 import { readJson, sleepSync, withLock, writeJsonAtomic } from './fsx.ts';
 import { lockPath, stateDir } from './paths.ts';
+import { safeGitEnv } from './proc.ts';
 import { listTasks, type Task } from './tasks.ts';
 
 /**
@@ -225,7 +226,7 @@ export function runNoMistakes(args: string[], cwd: string, env: NodeJS.ProcessEn
   const nm = nmCommand(env);
   if (!nm) return null;
   const inv = invocation(nm, args);
-  const r = spawnSync(inv.file, inv.args, { cwd, env, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: inv.verbatim, timeout: timeoutMs, maxBuffer: 1024 * 1024 });
+  const r = spawnSync(inv.file, inv.args, { cwd, env: safeGitEnv(env), encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: inv.verbatim, timeout: timeoutMs, maxBuffer: 1024 * 1024 });
   const said = meaningful(`${r.stdout ?? ''}\n${r.stderr ?? ''}`).slice(0, 300);
   return { ok: !r.error && r.status === 0, stdout: r.stdout ?? '', said: r.error ? r.error.message : said };
 }

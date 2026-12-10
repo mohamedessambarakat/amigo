@@ -1,7 +1,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadProjects, type Project } from './config.ts';
-import { samePath } from './git.ts';
+import { cloneConfigProblem, samePath } from './git.ts';
 import { landedCommit } from './landing.ts';
 import { run } from './proc.ts';
 import { listTasks } from './tasks.ts';
@@ -36,6 +36,8 @@ export function syncProject(project: Pick<Project, 'name' | 'path' | 'mode'>, op
   const top = git('rev-parse', '--show-toplevel').stdout.trim();
   if (!top) return `${label}: skipped: not a git repo`;
   if (realOf(top) !== realOf(dir)) return `${label}: skipped: not a clone root (git would act on ${top})`;
+  const unsafe = cloneConfigProblem(dir);
+  if (unsafe) return `${label}: REFUSED: ${unsafe}`;
   if (project.mode === 'local-only') return `${label}: skipped: local-only project`;
   if (git('remote', 'get-url', 'origin').status !== 0) return `${label}: skipped: no origin remote`;
 

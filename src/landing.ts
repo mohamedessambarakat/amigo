@@ -1,10 +1,9 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { Project } from './config.ts';
 import { classifyDone } from './delivery.ts';
 import { withLock } from './fsx.ts';
-import { assertWorktreeIntact, branchSha, secretRefusal, worktreeRun } from './git.ts';
+import { assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, secretRefusal, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
@@ -24,6 +23,8 @@ const git = (dir: string, args: string[]) => run('git', ['-C', dir, ...args]);
  * it could not, or null.
  */
 export function refreshRemote(clone: string): string | null {
+  const unsafe = cloneConfigProblem(clone);
+  if (unsafe) return unsafe;
   if (git(clone, ['remote', 'get-url', 'origin']).status !== 0) return 'no origin remote';
   const r = run('git', ['-C', clone, 'fetch', '--quiet', '--prune', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
   return r.error || r.status !== 0 ? firstLine(r.error?.message || r.stderr || r.stdout) || 'fetch failed' : null;
@@ -89,6 +90,8 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.Pro
   }
   const bound = prBindingProblem(t, parsePrUrl(claim.url));
   if (bound) throw new Error(`done refused: ${bound}. Report the PR of your own branch ${t.branch}.`);
+  const unsafe = cloneConfigProblem(t.repo);
+  if (unsafe) throw new Error(`done refused: ${unsafe}`);
   const fetchProblem = refreshRemote(t.repo);
   if (t.mode !== 'no-mistakes' && !remoteRefsContaining(t.repo, head).length) {
     throw new Error(`done refused: your HEAD ${head.slice(0, 12)} exists only in this copy, not on any remote branch${fetchProblem ? ` (could not refresh from origin: ${fetchProblem}; decided on the last-known refs, so retry once origin is reachable)` : ''}. Push it to your PR branch (git push origin ${t.branch}), then report done again.`);
@@ -277,6 +280,8 @@ export function landedWork(t: Task): Landed {
  */
 export function landedCommit(t: Pick<Task, 'mode' | 'merge' | 'prHead'> & { repo: string }, head: string, refresh = true): Landed {
   const short = head.slice(0, 12);
+  const unsafe = cloneConfigProblem(t.repo);
+  if (unsafe) return { landed: false, why: unsafe };
   const problem = refresh ? refreshRemote(t.repo) : null;
   if (remoteRefsContaining(t.repo, head).length) return { landed: true, why: `${short} is on a remote branch` };
   const def = defaultBranch(t.repo);
@@ -309,6 +314,7 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
   const clone = t.repo as string;
   const branch = t.branch as string;
   return withLock(lockPath(`land-${t.project}`, env), () => {
+    assertConfigSafe(['-C', clone], clone);
     if (branchSha(clone, branch) !== head) throw new Error(`Branch ${branch} differs from the accepted done head ${head.slice(0, 12)}; refusing. Have the crew member report done again.`);
     const def = defaultBranch(clone);
     if (!def) throw new Error(`Cannot determine the default branch of ${clone}; expected origin/HEAD, main or master`);
@@ -337,14 +343,12 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
     const staged = real(['read-tree', '-m', '-u', before, head]);
     if (staged.status !== 0) throw new Error(`Could not stage the fast-forward in ${clone}: ${firstLine(staged.stderr || staged.stdout)}`);
-    const tx = spawnSync('git', ['-C', clone, '--no-replace-objects', 'update-ref', '-m', `merge ${branch}: Fast-forward`, '--stdin'], {
+    const tx = run('git', ['-C', clone, '--no-replace-objects', 'update-ref', '-m', `merge ${branch}: Fast-forward`, '--stdin'], {
       input: `start\nverify refs/heads/${branch} ${head}\nupdate refs/heads/${def} ${head} ${before}\nprepare\ncommit\n`,
-      encoding: 'utf8',
-      windowsHide: true,
     });
     if (tx.status !== 0) {
       real(['read-tree', '-m', '-u', head, before]);
-      throw new Error(`The local merge was refused and ${def} left as it was: ${firstLine(tx.stderr || tx.stdout || String(tx.error ?? ''))}`);
+      throw new Error(`The local merge was refused and ${def} left as it was: ${firstLine(tx.error?.message || tx.stderr || tx.stdout)}`);
     }
     return `merged ${branch} into local ${def} (${before.slice(0, 7)} -> ${head.slice(0, 7)}) in ${clone}`;
   });
