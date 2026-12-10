@@ -98,6 +98,75 @@ const meaningful = (s: string): string =>
 /** Positive evidence the daemon is not there. */
 const DOWN = /\bdaemon not running\b|\bis no longer running\b|actively refused|connection refused|ECONNREFUSED/i;
 
+/** One pipeline run as `no-mistakes axi status` prints it (TOON): only the fields amigo reads. */
+export interface NmRun {
+  id?: string;
+  branch?: string;
+  pr?: string;
+  /** The full sha the run last pushed (the table only has a short one). */
+  headSha?: string;
+}
+
+/**
+ * The runs in one `no-mistakes axi status` answer: a detail block (a key with nothing after it, then indented `branch`, `pr`,
+ * `head_sha`, `id` lines) or the `runs[N]{id,branch,status,head,pr}` table of a worktree that is on no branch. Text it does not
+ * recognise gives no runs.
+ */
+export function parseNmStatus(text: string): NmRun[] {
+  const runs: NmRun[] = [];
+  let cur: NmRun | null = null;
+  let columns: string[] | null = null;
+  const unquote = (v: string): string => v.trim().replace(/^"(.*)"$/, '$1');
+  for (const raw of clean(text).split(/\r?\n/)) {
+    const table = /^runs\[\d+\]\{([^}]*)\}:\s*$/.exec(raw);
+    if (table) {
+      columns = (table[1] as string).split(',').map((c) => c.trim());
+      continue;
+    }
+    if (columns && /^\s+\S/.test(raw)) {
+      const cells: string[] = [];
+      let quoted = false;
+      let cell = '';
+      for (const ch of raw.trim()) {
+        if (ch === '"') quoted = !quoted;
+        if (ch === ',' && !quoted) {
+          cells.push(cell);
+          cell = '';
+        } else cell += ch;
+      }
+      cells.push(cell);
+      const row = Object.fromEntries(columns.map((c, i) => [c, unquote(cells[i] ?? '')]));
+      runs.push({ id: row.id, branch: row.branch, pr: row.pr });
+      continue;
+    }
+    columns = null;
+    if (/^\S[^:]*:\s*$/.test(raw)) {
+      cur = {};
+      runs.push(cur);
+      continue;
+    }
+    const kv = /^\s+(id|branch|pr|head_sha):\s*(.*?)\s*$/.exec(raw);
+    if (kv && cur) {
+      const v = unquote(kv[2] as string);
+      if (kv[1] === 'id') cur.id = v;
+      else if (kv[1] === 'branch') cur.branch = v;
+      else if (kv[1] === 'pr') cur.pr = v;
+      else cur.headSha = v;
+    }
+  }
+  return runs.filter((r) => r.branch);
+}
+
+/** Run `no-mistakes <args>` in `cwd`, bounded. Null when no-mistakes is not installed. */
+export function runNoMistakes(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs = 60_000): { ok: boolean; stdout: string; said: string } | null {
+  const nm = nmCommand(env);
+  if (!nm) return null;
+  const inv = invocation(nm, args);
+  const r = spawnSync(inv.file, inv.args, { cwd, env, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: inv.verbatim, timeout: timeoutMs, maxBuffer: 1024 * 1024 });
+  const said = meaningful(`${r.stdout ?? ''}\n${r.stderr ?? ''}`).slice(0, 300);
+  return { ok: !r.error && r.status === 0, stdout: r.stdout ?? '', said: r.error ? r.error.message : said };
+}
+
 /** `no-mistakes daemon status`, bounded. Null when no-mistakes is not installed. */
 export function readDaemon(env: NodeJS.ProcessEnv): DaemonReading | null {
   const nm = nmCommand(env);

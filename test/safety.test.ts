@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadProjects } from '../src/config.ts';
 import { prWatch } from '../src/merge.ts';
+import { codeRoot } from '../src/paths.ts';
 import { verifyMergeable } from '../src/pr.ts';
 import { syncProject } from '../src/sync.ts';
 import { claimTaskDir, getTask, saveTask, type Task } from '../src/tasks.ts';
@@ -208,10 +209,10 @@ describe('a no-mistakes done is judged against the PR the pipeline pushed', () =
     }
   });
 
-  it('refuses, with a no-mistakes message, when the live PR cannot be read or is not a descendant of the worktree HEAD', async () => {
+  it('refuses, with a no-mistakes message, when the live PR cannot be read or is not the head origin has', async () => {
     for (const [pr, why] of [
       [null, /done refused: could not read .*pull\/7 .*in no-mistakes mode/],
-      [noHead({ headRefOid: 'a'.repeat(40) }), /done refused: .*is not a descendant of your HEAD/],
+      [noHead({ headRefOid: 'a'.repeat(40) }), /done refused: GitHub says the head of .* is a{12}, but origin\/feat\/write-the-file is/],
     ] as const) {
       const p = prProject({}, 'no-mistakes');
       try {
@@ -225,6 +226,348 @@ describe('a no-mistakes done is judged against the PR the pipeline pushed', () =
       } finally {
         cleanup(p.dir);
       }
+    }
+  });
+});
+
+describe('a PR with no check reported is not green', () => {
+  it('verifyMergeable refuses an empty rollup unless the project has no CI', () => {
+    const view = { state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: 'a'.repeat(40), headRefName: BRANCH, baseRefName: 'main', baseRefOid: 'b'.repeat(40), statusCheckRollup: [] };
+    const none = { names: [], errors: [] };
+    assert.match(verifyMergeable(view, none).refusals.join('\n'), /no checks have reported at head a{40}.*--no-ci/);
+    assert.deepEqual(verifyMergeable(view, none, { noCi: true }).refusals, []);
+  });
+
+  it('merge refuses it, the watcher calls it pending, and a project registered --no-ci merges and wakes as ready', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      assert.equal((await waitFor(id, p.env, ['done', 'blocked', 'failed'])).status, 'done');
+      const head = git(p.clone, 'rev-parse', BRANCH).trim();
+      writeFileSync(p.prFile, openPr(head, { statusCheckRollup: [] }));
+      const refused = cli(p.env, ['merge', id]);
+      assert.notEqual(refused.code, 0);
+      assert.match(refused.err, /no checks have reported at head/);
+      assert.match(prWatch(id, p.env).sig, /^pending:/, 'the watcher waits for a check to report');
+      assert.equal(getTask(id, p.env)?.merge, undefined);
+
+      assert.equal(cli(p.env, ['add', p.bare, '--name', 'repo', '--no-ci']).code, 0);
+      assert.equal(loadProjects(p.env)[0]?.noCi, true);
+      assert.match(prWatch(id, p.env).sig, /^green:/);
+      const merged = cli(p.env, ['merge', id]);
+      assert.equal(merged.code, 0, merged.err);
+      assert.equal(getTask(id, p.env)?.merge?.authority, 'yolo');
+      assert.equal(cli(p.env, ['add', p.bare, '--name', 'repo', '--ci', '--no-ci']).code, 1, 'the two flags contradict each other');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+});
+
+describe('close survives a killed process and a failing tail', () => {
+  /** A pid that is certainly gone. */
+  const deadPid = (): number => {
+    const r = spawnSync(process.execPath, ['-e', '']);
+    return r.pid;
+  };
+
+  it('a task left closing by a dead closer is taken over; a live closer, or a reused pid, is told apart', () => {
+    const { dir, env } = makeHome();
+    try {
+      const closing = (id: string, closer?: object) => seed(env, id, { status: 'closing', scratch: true, cwd: join(dir, 'scratch', id), ...(closer ? { closer } : {}) } as Partial<Task>);
+      closing('1-dead', { pid: deadPid(), started: null, previous: 'done' });
+      closing('2-live', { pid: process.pid, started: null, previous: 'done' });
+      closing('3-reused', { pid: process.pid, started: 'a start time this process never had', previous: 'blocked' });
+      closing('4-old');
+      for (const id of ['1-dead', '3-reused', '4-old']) {
+        const r = cli(env, ['close', id]);
+        assert.equal(r.code, 0, `${id}: ${r.err}`);
+        assert.equal(getTask(id, env)?.status, 'closed', id);
+      }
+      const r = cli(env, ['close', '2-live']);
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, /already closing .*pid \d+/);
+      assert.equal(getTask('2-live', env)?.status, 'closing');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a failing branch delete after the worktree went back to the pool is a warning, and the task no longer points at the slot', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const done = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(done.status, 'done', done.summary);
+      git(p.clone, 'push', '-q', 'origin', `${BRANCH}:main`); // landed: it is on main as well
+      // git cannot lock the branch ref, so deleting it fails once the worktree is back.
+      writeFileSync(join(p.clone, '.git', 'refs', 'heads', 'feat', 'write-the-file.lock'), '');
+      const r = cli(p.env, ['close', id]);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /Warning: could not remove the local branch feat\/write-the-file/);
+      const t = getTask(id, p.env)!;
+      assert.equal(t.status, 'closed');
+      assert.equal(t.worktree, null, 'the returned slot is not recorded as this task\'s worktree');
+      assert.equal(t.returnedWorktree, done.worktree, 'the old path is kept for the record');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('close keeps a branch whose tip is not landed although the worktree HEAD it tested is', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const done = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(done.status, 'done', done.summary);
+      const pushed = git(p.clone, 'rev-parse', BRANCH).trim();
+      // The worktree sits detached at the pushed commit while the branch moved on to a commit nobody has pushed.
+      git(done.worktree as string, 'checkout', '-q', '--detach');
+      const extra = git(p.clone, 'commit-tree', `${pushed}^{tree}`, '-p', pushed, '-m', 'unpushed work').trim();
+      git(p.clone, 'update-ref', `refs/heads/${BRANCH}`, extra);
+      const r = cli(p.env, ['close', id]);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, new RegExp(`Kept the local branch ${BRANCH}: its tip ${extra.slice(0, 12)} has not landed`));
+      assert.equal(git(p.clone, 'rev-parse', BRANCH).trim(), extra, 'the unpushed commit is still on its branch');
+      assert.equal(getTask(id, p.env)?.committed, undefined, 'only landed work is a commit a later task builds on');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('a branch deleted on GitHub no longer counts as a remote branch: close refuses, the work is not landed', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      assert.equal((await waitFor(id, p.env, ['done', 'blocked', 'failed'])).status, 'done');
+      assert.ok(git(p.clone, 'branch', '-r', '--list', `origin/${BRANCH}`).trim(), 'the clone has the remote-tracking ref');
+      git(p.bare, 'branch', '-D', BRANCH); // deleted on the forge, never merged
+      const r = cli(p.env, ['close', id]);
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, /has not landed/);
+      assert.equal(getTask(id, p.env)?.status, 'done');
+      assert.ok(getTask(id, p.env)?.worktree, 'the worktree stays');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+});
+
+describe('sync prunes only branches whose work is safe elsewhere', () => {
+  it('keeps a gone-upstream branch with unpushed commits, or one an open task owns, and still prunes merged ones', () => {
+    const { dir, env } = makeHome();
+    try {
+      const repo = makeRepo(join(dir, 'repo'));
+      const bare = addOrigin(dir, repo);
+      const clone = join(dir, 'clone');
+      git(dir, 'clone', '-q', bare, clone);
+      const commit = (cwd: string, file: string) => {
+        writeFileSync(join(cwd, file), `${file}\n`);
+        git(cwd, 'add', '.');
+        git(cwd, 'commit', '-q', '-m', `add ${file}`);
+      };
+      /** A branch from main, pushed with its upstream set; back on main afterwards. */
+      const pushed = (name: string, file: string) => {
+        git(clone, 'checkout', '-q', '-b', name, 'main');
+        commit(clone, file);
+        git(clone, 'push', '-q', '-u', 'origin', name);
+        git(clone, 'checkout', '-q', 'main');
+      };
+      pushed('feat/unpushed', 'u1.txt');
+      git(clone, 'checkout', '-q', 'feat/unpushed');
+      commit(clone, 'u2.txt'); // a commit that exists nowhere else
+      git(clone, 'checkout', '-q', 'main');
+      pushed('feat/ff-merged', 'f.txt');
+      pushed('feat/open-task', 'o.txt');
+      git(bare, 'update-ref', 'refs/heads/main', git(clone, 'rev-parse', 'feat/ff-merged').trim()); // fast-forward merge on the forge
+      pushed('feat/squashed', 's.txt');
+      // Someone squash-merges feat/squashed on the forge: main gets its content in a new commit.
+      const other = join(dir, 'other');
+      git(dir, 'clone', '-q', bare, other);
+      git(other, 'merge', '-q', '--squash', 'origin/feat/squashed');
+      git(other, 'commit', '-q', '-m', 'feat: squashed');
+      git(other, 'push', '-q', 'origin', 'main');
+      for (const b of ['feat/unpushed', 'feat/ff-merged', 'feat/open-task', 'feat/squashed']) git(bare, 'branch', '-D', b); // every PR branch is deleted on the forge
+      seed(env, '5-open', { status: 'done', repo: clone, branch: 'feat/open-task', worktree: null });
+
+      const out = syncProject({ name: 'p', path: clone, mode: 'direct-PR' }, { env });
+      const branches = git(clone, 'branch', '--format=%(refname:short)').split('\n').filter(Boolean).sort();
+      assert.deepEqual(branches, ['feat/open-task', 'feat/unpushed', 'main'], out);
+      assert.match(out, /p: pruned feat\/ff-merged/);
+      assert.match(out, /p: pruned feat\/squashed/);
+      assert.match(out, /p: kept feat\/unpushed: it has commits that are on no remote branch/);
+      assert.match(out, /p: kept feat\/open-task: crew member 5-open is still done/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('pr-check records a merge only for the task branch', () => {
+  it('refuses a merged PR whose head branch is not the task branch, for a recorded and for a new URL', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      assert.equal((await waitFor(id, p.env, ['done', 'blocked', 'failed'])).status, 'done');
+      const head = git(p.clone, 'rev-parse', BRANCH).trim();
+      writeFileSync(p.prFile, openPr(head, { state: 'MERGED', headRefName: 'evil/branch' }));
+      const r = cli(p.env, ['pr-check', id]);
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, /head branch is evil\/branch, not this task's branch/);
+      assert.equal(getTask(id, p.env)?.merge, undefined, 'no merge was recorded');
+
+      const bare = idFrom(cli(p.env, ['spawn', '--project', 'repo'], 'Title: Unpushed\nMODE:nopush').out);
+      assert.equal((await waitFor(bare, p.env, ['done', 'blocked', 'failed'])).status, 'blocked');
+      const n = cli(p.env, ['pr-check', bare, 'https://github.com/example/repo/pull/7']);
+      assert.match(n.err, /head branch is evil\/branch/);
+      assert.equal(getTask(bare, p.env)?.pr, undefined, 'the URL was not recorded');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+});
+
+describe('a close taken over never tears out a slot that is no longer the task\'s', () => {
+  it('leaves a worktree alone when its checked-out branch is not the task branch, and records it as returned', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const done = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(done.status, 'done', done.summary);
+      // The first close returned the slot and was killed before it recorded that; the pool leased the slot to another task, now on its own branch.
+      git(done.worktree as string, 'checkout', '-q', '-b', 'fix/another-task');
+      const dead = spawnSync(process.execPath, ['-e', '']).pid;
+      const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: dead, started: null, previous: 'done' } }));
+      const r = cli(p.env, ['close', id]);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /Warning: .* is no longer on feat\/write-the-file .*left alone/);
+      assert.ok(existsSync(done.worktree as string), 'the other task\'s folder is untouched');
+      assert.equal(git(done.worktree as string, 'branch', '--show-current').trim(), 'fix/another-task');
+      assert.equal(ghCalls(join(p.dir, 'treehouse.log')).filter((c) => c.args[0] === 'return').length, 0, 'treehouse return never ran');
+      const t = getTask(id, p.env)!;
+      assert.deepEqual([t.status, t.worktree, t.returnedWorktree], ['closed', null, done.worktree]);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('a closer recorded without a start time is taken over once the record is old, not before', () => {
+    const { dir, env } = makeHome();
+    try {
+      const hours = (n: number) => new Date(Date.now() - n * 3_600_000).toISOString();
+      const closing = (id: string, updatedAt: string) => seed(env, id, { status: 'closing', scratch: true, cwd: join(dir, 'scratch', id), updatedAt, closer: { pid: process.pid, started: null, previous: 'done' } } as Partial<Task>);
+      closing('1-fresh', hours(0));
+      closing('2-old', hours(3));
+      assert.match(cli(env, ['close', '1-fresh']).err, /already closing/);
+      const r = cli(env, ['close', '2-old']);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /Took over the close of 2-old/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});describe('a no-mistakes pipeline rebase moves the PR head off the worktree HEAD', () => {
+  const fakeNm = join(codeRoot, 'test', 'fake-no-mistakes.mjs');
+  const NM = BRIEF.replace('write the member output file', 'write the member output file MODE:nmship');
+  const URL = 'https://github.com/example/repo/pull/7';
+  const DONE = `PR ${URL} checks green`;
+
+  /** A no-mistakes project with an accepted done; the PR's head is whatever the pushed branch holds. */
+  async function accepted() {
+    const p = prProject({ AMIGO_NO_MISTAKES: fakeNm, FAKE_NM_STATE: 'up' }, 'no-mistakes');
+    writeFileSync(p.prFile, JSON.stringify({ ...JSON.parse(openPr('x')), headRefOid: undefined }));
+    const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], NM).out);
+    const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+    assert.equal(t.status, 'done', t.summary);
+    assert.equal(t.prHead, git(p.bare, 'rev-parse', BRANCH).trim());
+    return { p, id, t };
+  }
+
+  /** What a pipeline rebase or its CI monitor pushes: a commit on main's tip, force-pushed over the PR branch. A clean rebase keeps the content; a conflict resolved by hand changes a file the crew member wrote. */
+  function rebase(p: { dir: string; clone: string }, how: 'clean' | 'conflict'): string {
+    git(p.clone, 'fetch', '-q', 'origin');
+    const main = git(p.clone, 'rev-parse', 'origin/main').trim();
+    const head = git(p.clone, 'rev-parse', `origin/${BRANCH}`).trim();
+    let tree = git(p.clone, 'rev-parse', `${head}^{tree}`).trim();
+    if (how === 'conflict') {
+      const index = join(p.dir, 'rebase.index');
+      const g = (args: string[], input?: string) => execFileSync('git', args, { cwd: p.clone, encoding: 'utf8', input, env: { ...process.env, GIT_INDEX_FILE: index } }).trim();
+      g(['read-tree', head]);
+      const blob = g(['hash-object', '-w', '--stdin'], 'resolved by hand\n');
+      g(['update-index', '--add', '--cacheinfo', `100644,${blob},member-output.txt`]);
+      tree = g(['write-tree']);
+    }
+    const sha = git(p.clone, 'commit-tree', tree, '-p', main, '-m', 'rebased').trim();
+    git(p.clone, 'push', '-q', '-f', 'origin', `${sha}:refs/heads/${BRANCH}`);
+    return sha;
+  }
+
+  it('a clean rebase (same content) is accepted by a fresh done and merges; merge named the new head before that', async () => {
+    const { p, id, t } = await accepted();
+    try {
+      const live = rebase(p, 'clean');
+      const old = git(t.worktree as string, 'rev-parse', 'HEAD').trim();
+      assert.notEqual(old, live);
+      const refused = cli(p.env, ['merge', id]);
+      assert.match(refused.err, new RegExp(`its head moved from ${t.prHead} to ${live}.*no-mistakes.*git checkout --detach ${live}`));
+      assert.doesNotMatch(refused.err, /axi sync/);
+      const again = cli(p.env, ['report', 'done', DONE, '--task', id]);
+      assert.equal(again.code, 0, again.err);
+      assert.equal(getTask(id, p.env)?.prHead, live);
+      const merged = cli(p.env, ['merge', id]);
+      assert.equal(merged.code, 0, merged.err);
+      assert.equal(getTask(id, p.env)?.merge?.head, live);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('a rebase that resolved conflicts is accepted when no-mistakes reports the run that pushed the live head, in either status shape', async () => {
+    for (const mode of ['detail', 'table']) {
+      const { p, id } = await accepted();
+      try {
+        const live = rebase(p, 'conflict');
+        const run = { FAKE_NM_RUN: `${BRANCH}|${URL}`, FAKE_NM_RUN_MODE: mode };
+        // A run of another PR, or one whose head is not the live head, proves nothing.
+        assert.match(cli({ ...p.env, ...run, FAKE_NM_RUN: `${BRANCH}|https://github.com/example/repo/pull/8` }, ['report', 'done', DONE, '--task', id]).err, /done refused/, mode);
+        const r = cli({ ...p.env, ...run }, ['report', 'done', DONE, '--task', id]);
+        assert.equal(r.code, 0, `${mode}: ${r.err}`);
+        assert.equal(getTask(id, p.env)?.prHead, live, mode);
+      } finally {
+        cleanup(p.dir);
+      }
+    }
+  });
+
+  it('refuses when neither the content nor a pipeline run vouches for the live head; checking out the live head then passes, and merges', async () => {
+    const { p, id, t } = await accepted();
+    try {
+      const live = rebase(p, 'conflict');
+      for (const env of [p.env, { ...p.env, FAKE_NM_STATE: 'up', FAKE_NM_RUN: `other/branch|${URL}` }]) {
+        const r = cli(env, ['report', 'done', DONE, '--task', id]);
+        assert.notEqual(r.code, 0);
+        assert.match(r.err, new RegExp(`done refused: .*${live.slice(0, 12)}.*git checkout --detach ${live}`));
+        assert.doesNotMatch(r.err, /axi sync/);
+      }
+      assert.equal(getTask(id, p.env)?.prHead, t.prHead, 'nothing was accepted');
+      git(t.worktree as string, 'checkout', '-q', '--detach', live);
+      assert.equal(cli(p.env, ['report', 'done', DONE, '--task', id]).code, 0);
+      const merged = cli(p.env, ['merge', id]);
+      assert.equal(merged.code, 0, merged.err);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('a done whose live head is not what origin has for the branch is refused', async () => {
+    const { p, id } = await accepted();
+    try {
+      // GitHub reports a head the clone's origin/<branch> does not have (a push GitHub has and the fetch did not bring, or the reverse).
+      writeFileSync(p.prFile, JSON.stringify({ ...JSON.parse(openPr('x')), headRefOid: 'e'.repeat(40) }));
+      assert.match(cli(p.env, ['report', 'done', DONE, '--task', id]).err, /done refused: GitHub says the head of .* is e{12}, but origin\/feat\/write-the-file is [0-9a-f]{12} in this clone/);
+    } finally {
+      cleanup(p.dir);
     }
   });
 });
