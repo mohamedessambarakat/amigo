@@ -468,6 +468,11 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
       const id = env.AMIGO_TASK ?? (values.task as string | undefined);
       if (!id) throw new Error('report is for crew members (it runs inside one, where AMIGO_TASK names the task); amigo itself passes --task <id>');
       if (!state) throw new Error('report needs a state: amigo report <state> "<one short line>"');
+      // A crew member found by its folder (its variable blank or missing) reports for the task that owns that folder, never another.
+      const crew = env.AMIGO_TASK === undefined ? crewMember(env) : null;
+      if (crew && crew.id !== resolveId(id, env)) {
+        throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: it may report only its own task, not ${resolveId(id, env)}.`);
+      }
       out(reportStatus(env.AMIGO_TASK ? id : resolveId(id, env), state, words.join(' '), { key: values.key as string | undefined }, env));
       return 0;
     }
