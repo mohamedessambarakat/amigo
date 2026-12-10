@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { codeRoot } from '../src/paths.ts';
 import { installSkills, removeSkills } from '../src/skills.ts';
 import { adoptT3Env, readRegistry, t3Runner, type T3Registry } from '../src/t3.ts';
-import { t3HookCommand, T3_HOOK_EVENTS, withoutT3Hooks, withT3Hooks } from '../src/t3-lead.ts';
+import { t3HookCommand, t3HooksInstalled, t3LauncherContent, t3LauncherPath, T3_HOOK_EVENTS, withoutT3Hooks, withT3Hooks } from '../src/t3-lead.ts';
 import { getTask, runnerAlive } from '../src/tasks.ts';
 import { backendVersionWarnings, terminalBackend, type Endpoint } from '../src/terminal.ts';
 import { cleanup, cli, idFrom, makeHome, waitFor } from './helpers.ts';
@@ -147,11 +147,11 @@ describe('t3 hooks in user settings', () => {
     const mine = { type: 'command', command: 'node guard-edits.js' };
     const user = { model: 'opus', hooks: { Stop: [{ hooks: [mine] }], PreToolUse: [{ matcher: 'Edit', hooks: [mine] }] } };
     const once = withT3Hooks(user);
-    for (const e of T3_HOOK_EVENTS) assert.equal(once.hooks![e]!.filter((g) => JSON.stringify(g).includes('t3-hook.ts')).length, 1, e);
+    for (const e of T3_HOOK_EVENTS) assert.equal(once.hooks![e]!.filter((g) => JSON.stringify(g).includes('t3-hook.mjs')).length, 1, e);
     assert.deepEqual(once.hooks!.Stop![0], { hooks: [mine] }, "the user's Stop hook is kept, first");
     assert.deepEqual(once.hooks!.Stop![1], { hooks: [{ type: 'command', command: t3HookCommand('Stop'), timeout: 90 }] });
-    const moved = JSON.parse(JSON.stringify(once).replaceAll(codeRoot.replace(/\\/g, '/'), 'C:/old/amigo'));
-    assert.deepEqual(withT3Hooks(moved), once, 'an entry from another code folder is replaced, not doubled');
+    const older = { ...user, hooks: { ...user.hooks, Stop: [...user.hooks.Stop, { hooks: [{ type: 'command', command: 'node "D:/Projects/Personal/amigo/src/t3-hook.ts" Stop', timeout: 90 }] }] } };
+    assert.deepEqual(withT3Hooks(older), once, "an older entry naming a machine's code folder is replaced, not doubled");
     assert.deepEqual(withoutT3Hooks(once), user);
     assert.deepEqual(withoutT3Hooks({ hooks: { Stop: [{ hooks: [{ type: 'command', command: t3HookCommand('Stop') }, mine] }] } }), { hooks: { Stop: [{ hooks: [mine] }] } }, 'a shared group keeps its other hooks');
   });
@@ -171,8 +171,49 @@ describe('t3 hooks in user settings', () => {
       assert.equal(JSON.parse(readFileSync(settings, 'utf8')).theme, 'dark');
       writeFileSync(join(dir, 'broken.json'), '{ not json');
       assert.throws(() => installSkills('claude', { ...env, AMIGO_CLAUDE_SETTINGS: join(dir, 'broken.json') }, userHome), /Cannot read .*broken\.json/, 'a settings file amigo cannot read is never overwritten');
-      assert.match(removeSkills('claude', userHome, env).join('\n'), /removed the T3 Code hook from/);
+      assert.equal(readFileSync(t3LauncherPath(userHome), 'utf8'), t3LauncherContent(), 'the launcher points at this code folder');
+      assert.equal(t3HooksInstalled(settings, userHome), true);
+      writeFileSync(t3LauncherPath(userHome), 'await import("file:///C:/old/amigo/src/t3-hook.ts");\n');
+      assert.equal(t3HooksInstalled(settings, userHome), false, "a launcher left by a moved amigo is not this code folder's");
+      assert.match(installSkills('claude', env, userHome).join('\n'), /wrote its launcher/);
+      assert.equal(t3HooksInstalled(settings, userHome), true);
+      const removed = removeSkills('claude', userHome, env).join('\n');
+      assert.match(removed, /removed the T3 Code hook from/);
+      assert.match(removed, /removed its launcher/);
+      assert.equal(existsSync(t3LauncherPath(userHome)), false);
       assert.deepEqual(JSON.parse(readFileSync(settings, 'utf8')), { theme: 'dark' });
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('the command names no machine path, so one shared settings.json works on every machine', () => {
+    for (const e of T3_HOOK_EVENTS) {
+      const command = t3HookCommand(e);
+      assert.doesNotMatch(command, /[A-Za-z]:[\\/]|\/Users\/|\/home\//, e);
+      assert.ok(!command.includes(codeRoot.replace(/\\/g, '/')) && !command.includes(codeRoot), e);
+    }
+  });
+
+  it('runs through a POSIX shell: exits 0 silently where amigo is not installed, and runs the gate where it is', () => {
+    const { dir } = makeHome();
+    try {
+      const userHome = join(dir, 'user').replace(/\\/g, '/');
+      mkdirSync(userHome, { recursive: true });
+      // Claude Code runs hook commands in a POSIX shell (Git Bash on Windows); a session that is no T3 thread of amigo's.
+      const shell = (event: string) => spawnSync('sh', ['-c', t3HookCommand(event)], { input: '{}', encoding: 'utf8', env: { ...process.env, HOME: userHome, T3CODE_THREAD_ID: '', AMIGO_T3_REGISTRY: join(dir, 'none.json') } });
+      for (const e of T3_HOOK_EVENTS) {
+        const r = shell(e);
+        assert.equal(r.status, 0, `${e} with no launcher: ${r.stderr}`);
+        assert.equal(r.stdout + r.stderr, '', `${e} prints nothing with no launcher`);
+      }
+      mkdirSync(join(userHome, '.amigo'), { recursive: true });
+      writeFileSync(t3LauncherPath(userHome), t3LauncherContent());
+      const r = shell('Stop');
+      assert.equal(r.status, 0, `the gate ran and exited 0 outside amigo's threads: ${r.stderr}`);
+      assert.equal(r.stdout + r.stderr, '');
+      writeFileSync(t3LauncherPath(userHome), 'process.exit(3);\n');
+      assert.equal(shell('Stop').status, 3, "the launcher's exit status reaches Claude Code");
     } finally {
       cleanup(dir);
     }
@@ -202,7 +243,7 @@ describe('amigo in a T3 thread', () => {
       assert.equal(lead.code, 0, lead.err);
       assert.match(lead.out, /LOCK: this session controls/);
       assert.match(lead.out, /you run in a T3 Code thread/);
-      assert.match(lead.out, /SUPERVISION IS DOWN: amigo's T3 hook is not in/, 'no dispatcher hook installed in this test');
+      assert.match(lead.out, /SUPERVISION IS DOWN: amigo's T3 hook is not set up on this machine/, 'no dispatcher hook installed in this test');
       assert.doesNotMatch(lead.out, /SendMessage to `amigo-<id>`/);
       assert.equal(registry(env).threads[LEAD]?.role, 'lead');
       assert.equal(registry(env).threads[LEAD]?.model, 'sonnet', "the lead thread's model, read from T3");

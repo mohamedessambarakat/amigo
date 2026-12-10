@@ -91,7 +91,7 @@ export function installSkills(agent: string | undefined, env: NodeJS.ProcessEnv 
       out.push(`${t.agent}: wrote ${file} (type ${t.invoke} in a session started with amigo)`);
       out.push(...installUserSkills(userHome));
       // In T3 Code amigo cannot pass hooks to a session: one user-level hook dispatches for the threads amigo registered.
-      if (t3Installed(env, userHome)) out.push(installT3Hooks(userSettingsPath(env, userHome)));
+      if (t3Installed(env, userHome)) out.push(installT3Hooks(userSettingsPath(env, userHome), userHome));
     } else {
       out.push(`${name}: crew members only - amigo itself runs on Claude Code, so there is no slash command here`);
     }
@@ -126,7 +126,7 @@ export function removeSkills(agent: string | undefined, userHome: string = os.ho
       if (readdirSync(dirname(file)).length === 0) rmSync(dirname(file), { recursive: true });
       out.push(`removed ${file}`);
     }
-    out.push(...removeT3Hooks(userSettingsPath(env, userHome)));
+    out.push(...removeT3Hooks(userSettingsPath(env, userHome), userHome));
   }
   return out.length ? out : ['Nothing to remove.'];
 }
