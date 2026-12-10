@@ -166,27 +166,98 @@ export function worktreeGit(repo: string, worktree: string, args: string[], opts
 }
 
 /**
- * File names that usually hold secrets: .env files (.env, .env.local, .env-prod, .env_local, .envrc; not .env.example and the
- * like), private keys, certificates and credential files. amigo never merges or lands work that adds or changes one (see
- * secretRefusal).
+ * File names that usually hold secrets: .env files (.env, .env.local, .env-prod, .env_local, .envrc, prod.env; not .env.example,
+ * .env.sample and .env.template), private keys (.pem, .key, .p8, .ppk, id_rsa, id_ecdsa_sk ...), certificates and keystores,
+ * credential files (credentials.json, *-key.json, serviceAccountKey.json, credentials, .netrc, .npmrc, .pypirc, .git-credentials),
+ * *.tfvars and kubeconfig. amigo never merges or lands work that adds or changes one (see secretRefusal).
  */
 export function looksSecret(path: string): boolean {
   const name = path.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
-  if (/^\.env([._-].*|rc)?$/.test(name)) return !/[._-](example|sample|template|dist)$/.test(name);
-  return /\.(pem|key|p12|pfx|keystore|jks)$/.test(name) || /^id_(rsa|dsa|ecdsa|ed25519)$/.test(name) || /^(credentials|secrets?)\.(json|ya?ml|toml)$/.test(name) || name === '.netrc';
+  if (/^\.env([._-].*|rc)?$/.test(name)) return !/[._-](example|sample|template)$/.test(name);
+  if (/\.env$/.test(name)) return true;
+  return (
+    /\.(pem|key|p12|pfx|keystore|jks|p8|ppk)$/.test(name) ||
+    /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?$/.test(name) ||
+    /^(credentials|secrets?)\.(json|ya?ml|toml)$/.test(name) ||
+    /credentials.*\.json$/.test(name) ||
+    /(^serviceaccountkey|-key)\.json$/.test(name) ||
+    /\.tfvars(\.json)?$/.test(name) ||
+    /^(.+\.)?kubeconfig(\.ya?ml)?$/.test(name) ||
+    ['credentials', '.netrc', '.npmrc', '.pypirc', '.git-credentials'].includes(name)
+  );
+}
+
+/** Text a change adds to one file (the added lines of its diff, without the leading +). */
+export interface AddedText {
+  path: string;
+  text: string;
+}
+
+/**
+ * What high-confidence secrets look like inside text: key headers and the fixed formats of the common providers' tokens. A built-in,
+ * deliberately short list (no scanner dependency): a match is almost never a false alarm, and a miss is what looksSecret and the
+ * project's own CI are for.
+ */
+const SECRET_PATTERNS: readonly (readonly [string, RegExp])[] = [
+  ['private key', /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
+  ['AWS access key id', /\bAKIA[0-9A-Z]{16}\b/],
+  ['GitHub token', /\bgh[pousr]_[A-Za-z0-9]{36,}/],
+  ['Slack token', /\bxox[baprs]-[0-9A-Za-z-]{10,}/],
+  ['Stripe live key', /\b[sr]k_live_[0-9A-Za-z]{16,}/],
+  ['Google API key', /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/],
+  ['Anthropic API key', /\bsk-ant-[0-9A-Za-z_-]{20,}/],
+  ['OpenAI API key', /\bsk-proj-[0-9A-Za-z_-]{20,}/],
+];
+
+/** The files in `added` whose added text holds a secret, each with the first kind found. Never returns the secret itself. */
+export function secretContents(added: readonly AddedText[]): { path: string; kind: string }[] {
+  const found = new Map<string, string>();
+  for (const { path, text } of added) {
+    if (found.has(path)) continue;
+    const hit = SECRET_PATTERNS.find(([, re]) => re.test(text));
+    if (hit) found.set(path, hit[0]);
+  }
+  return [...found].map(([path, kind]) => ({ path, kind }));
+}
+
+/** The added lines of a unified diff as git prints it (`diff --git` headers, `+++ b/<path>` lines), per file; deletions and binary files carry none. */
+export function addedFromDiff(diff: string): AddedText[] {
+  const files = new Map<string, string[]>();
+  let lines: string[] | null = null;
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith('diff --git ')) lines = null;
+    else if (line.startsWith('+++ ')) {
+      const target = line.slice(4).replace(/^"(.*)"$/, '$1');
+      const path = target.replace(/^b\//, '');
+      if (target === '/dev/null') lines = null;
+      else {
+        lines = files.get(path) ?? [];
+        files.set(path, lines);
+      }
+    } else if (lines && line.startsWith('+')) lines.push(line.slice(1));
+  }
+  return [...files].map(([path, text]) => ({ path, text: text.join('\n') }));
+}
+
+/** The added lines of one file's hunks (a forge's `patch`, which has no file header). */
+export function addedFromPatch(path: string, patch: string): AddedText {
+  return { path, text: patch.split(/\r?\n/).filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)).join('\n') };
 }
 
 /**
  * The refusal for work whose final files (`paths`) or any of whose commits (`history`) add or change secret-looking files, or
- * null when none does. Not a waivable check: --boss does not bypass it.
+ * whose added lines (`added`, from every commit) hold what looks like a secret, or null when none does. Names the files and the kind
+ * of secret, never the secret. Not a waivable check: --boss does not bypass it.
  */
-export function secretRefusal(what: string, paths: string[], history: string[] = []): string | null {
+export function secretRefusal(what: string, paths: string[], history: string[] = [], added: readonly AddedText[] = []): string | null {
   const now = [...new Set(paths.filter(looksSecret))];
   const past = [...new Set(history.filter(looksSecret))].filter((p) => !now.includes(p));
-  if (!now.length && !past.length) return null;
+  const inside = secretContents(added);
+  if (!now.length && !past.length && !inside.length) return null;
   const found = [
     now.length ? `it adds or changes files that may hold secrets: ${now.join(', ')}` : '',
     past.length ? `its history contains files that may hold secrets, even where a later commit deletes them: ${past.join(', ')}` : '',
+    inside.length ? `lines it adds look like secrets (in its commits, even where a later commit deletes them): ${inside.map((i) => `${i.path} (${i.kind})`).join(', ')}` : '',
   ].filter(Boolean);
   return `refusing to land ${what}: ${found.join('; ')}. Have the crew member remove them from the branch, rewriting its commits when the history holds them (and rotate the secret if it was real), then merge again. This check is not waivable, not even with --boss; the Boss can still merge by hand on GitHub. Nothing was merged.`;
 }

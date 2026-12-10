@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import type { Project } from './config.ts';
 import { classifyDone } from './delivery.ts';
 import { withLock } from './fsx.ts';
-import { assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, secretRefusal, worktreeRun } from './git.ts';
+import { addedFromDiff, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, secretRefusal, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
@@ -338,7 +338,10 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
       if (r.status !== 0) throw new Error(`Could not read the files ${branch} changes in ${clone}: ${firstLine(r.stderr || r.stdout)}. Nothing was merged.`);
       return r.stdout.split(/[\0\r\n]+/).filter(Boolean);
     };
-    const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '-m', '--format=', `${before}..${head}`]));
+    // The added lines of every commit are scanned too (git's own textconv and external diff drivers stay off): a secret in a commit lands with the history.
+    const patch = real(['log', '-m', '-p', '-U0', '--no-ext-diff', '--no-textconv', '--no-renames', '--format=', `${before}..${head}`]);
+    if (patch.status !== 0) throw new Error(`Could not read the lines ${branch} adds in ${clone}: ${firstLine(patch.stderr || patch.stdout)}. Nothing was merged.`);
+    const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '-m', '--format=', `${before}..${head}`]), addedFromDiff(patch.stdout));
     if (secrets) throw new Error(secrets);
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
     const staged = real(['read-tree', '-m', '-u', before, head]);

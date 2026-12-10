@@ -122,7 +122,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   // read again after them: a moved head, base commit or base branch refuses, so they belong to what the merge pins.
   const method = opts.method ?? 'squash';
   const landed = prLandedFiles(ref, view.baseRefOid, checks.head, cwd, env);
-  const secrets = secretRefusal(url, landed.files, landed.history);
+  const secrets = secretRefusal(url, landed.files, landed.history, landed.added);
   if (secrets) throw new Error(secrets);
   const again = viewPr(url, cwd, env);
   const moved = [
