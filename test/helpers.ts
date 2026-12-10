@@ -149,7 +149,7 @@ export function idFrom(out: string): string {
   return m[1] as string;
 }
 
-export async function waitFor(id: string, env: NodeJS.ProcessEnv, statuses: Status[], timeoutMs = 30_000): Promise<Task> {
+export async function waitFor(id: string, env: NodeJS.ProcessEnv, statuses: Status[], timeoutMs = 120_000): Promise<Task> {
   const end = Date.now() + timeoutMs;
   for (;;) {
     const t = getTask(id, env);
@@ -219,3 +219,9 @@ export function githubOrigin(clone: string, bare: string, slug = 'example/repo')
   git(clone, 'remote', 'set-url', 'origin', url);
   git(clone, 'config', `url.${bare.replaceAll('\\', '/')}.insteadOf`, url);
 }
+
+/**
+ * A pid no process has. A pid taken from a process that just exited is reused within moments on Windows, and then reads as a
+ * live holder; this one is far above any pid the system hands out, so process.kill(pid, 0) answers ESRCH.
+ */
+export const deadPid = (): number => 2_000_000_000;

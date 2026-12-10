@@ -9,6 +9,9 @@
 // as its head_sha (what the run last pushed). FAKE_NM_RUN_MODE=table lists it as a runs table, with the detail only under --run, as
 // no-mistakes does from a worktree that is on no branch. FAKE_NM_RUN_ID overrides the run id. FAKE_NM_NESTED=1 gives the run another head_sha and puts the real one in a nested block under it
 // (a branch_sync with its own id, branch and head_sha), which is not the run's. Without FAKE_NM_RUN it fails.
+// The run is a real passed one, with the steps table no-mistakes prints: every step completed. FAKE_NM_REVIEW=<status> sets the review step's status (skipped, failed, running),
+// FAKE_NM_RUN_STATUS the run's status (default completed), FAKE_NM_OUTCOME the closing `outcome:` line (default passed; `none` leaves it out), FAKE_NM_HEAD another head_sha, and
+// FAKE_NM_STEPS=none leaves the steps table out (a status that cannot say whether review passed).
 // `daemon start` turns the state to up, after FAKE_NM_START_DELAY_MS (FAKE_NM_START_FAILS: it fails instead). Every call is logged
 // to FAKE_NM_LOG with NM_HOME and the names of any amigo or Claude Code variables it was given.
 import { execFileSync } from 'node:child_process';
@@ -32,9 +35,12 @@ if (args[0] === 'axi' && args[1] === 'status') {
     // keep the placeholder
   }
   const id = process.env.FAKE_NM_RUN_ID ?? '01FAKERUN';
-  const own = process.env.FAKE_NM_NESTED ? 'f'.repeat(40) : sha;
+  const own = process.env.FAKE_NM_HEAD ?? (process.env.FAKE_NM_NESTED ? 'f'.repeat(40) : sha);
   const nested = process.env.FAKE_NM_NESTED ? `\n  branch_sync:\n    id: "${id}"\n    branch: ${branch}\n    head_sha: ${sha}` : '';
-  const detail = `  id: "${id}"\n  branch: ${branch}\n  status: completed\n  head: ${own.slice(0, 8)}\n  head_sha: ${own}\n  verification_plan: none\n  pr: "${pr}"\n  findings: none${nested}\noutcome: passed`;
+  const review = process.env.FAKE_NM_REVIEW ?? 'completed';
+  const steps = process.env.FAKE_NM_STEPS === 'none' ? '' : `\n  steps[4]{step,status,findings,duration_ms}:\n    intent,completed,0,4\n    review,${review},0,84272\n    test,completed,0,319869\n    push,completed,0,11868`;
+  const outcome = process.env.FAKE_NM_OUTCOME ?? 'passed';
+  const detail = `  id: "${id}"\n  branch: ${branch}\n  status: ${process.env.FAKE_NM_RUN_STATUS ?? 'completed'}\n  head: ${own.slice(0, 8)}\n  head_sha: ${own}\n  verification_plan: none\n  pr: "${pr}"\n  findings: none${steps}${nested}${outcome === 'none' ? '' : `\noutcome: ${outcome}`}`;
   if (process.env.FAKE_NM_RUN_MODE !== 'table') console.log(`current_branch: ${branch}\nrun:\n${detail}`);
   else if (args.includes('--run')) console.log(`current_branch: other\nother_branch_run:\n${detail}`);
   else console.log(`current_branch: other\nruns_on_current_branch: 0\ncount: 1 of 1 total\nruns[1]{id,branch,status,head,pr}:\n  "${id}",${branch},completed,${sha.slice(0, 8)},"${pr}"`);
