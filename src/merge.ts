@@ -3,7 +3,7 @@ import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
 import { sleep, sleepSync } from './fsx.ts';
 import { secretRefusal } from './git.ts';
-import { fastForwardLive, mergeLocal } from './landing.ts';
+import { fastForwardLive, mergeLocal, pipelineHeadCheck } from './landing.ts';
 import { describePr, mergePinned, parsePrUrl, prBindingProblem, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
 import { syncProject } from './sync.ts';
@@ -91,10 +91,13 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     const unbound = prBindingProblem(t, ref, view.headRefName);
     if (unbound) throw new Error(`refusing to merge ${url}: ${unbound}. Nothing was merged.`);
     if (!opts.expectedHead && view.headRefOid !== accepted) {
-      const how = t.mode === 'no-mistakes'
-        ? `the no-mistakes pipeline (its CI monitor rebases when the branch falls behind or conflicts) probably pushed it. Have the crew member run \`git checkout --detach ${view.headRefOid}\` in its worktree and report done again`
-        : 'have the crew member report done again';
-      throw new Error(`refusing to merge ${url}: its head moved from ${accepted} to ${view.headRefOid} after ${id}'s done was accepted. The new head was never checked: ${how}, so it is accepted, then merge. Nothing was merged.`);
+      const moved = `refusing to merge ${url}: its head moved from ${accepted} to ${view.headRefOid} after ${id}'s done was accepted. The new head was never checked: `;
+      if (t.mode !== 'no-mistakes') throw new Error(`${moved}have the crew member report done again, so it is accepted, then merge. Nothing was merged.`);
+      // The pipeline's rebase and CI monitor move the head; anything else that did is for the Boss to look at, not to detach to.
+      const ran = pipelineHeadCheck(t, url, view.headRefOid, env);
+      throw new Error(ran.state === 'vouched' || ran.state === 'unreadable'
+        ? `${moved}the no-mistakes pipeline (its CI monitor rebases when the branch falls behind or conflicts) probably pushed it (${ran.why}). Have the crew member run \`git checkout --detach ${view.headRefOid}\` in its worktree and report done again, so it is accepted, then merge. Nothing was merged.`
+        : `${moved}no-mistakes does not vouch for it (${ran.why}), so something other than the pipeline moved the branch. Do not detach to it: the Boss looks at the PR first. Nothing was merged.`);
     }
     checks = verifyMergeable(view, readProducers(ref, view.headRefOid, requiredChecks(ref, view.baseRefName, cwd, env), cwd, env), { allowRed: opts.allowRed, allowMissing: opts.allowMissing, expectedHead: accepted, noCi: p.noCi });
     if (!checks.unknownOnly || Date.now() >= end) break;

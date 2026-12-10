@@ -126,26 +126,39 @@ function pipelineHeadProblem(t: Task, url: string, head: string, live: string, f
   if (live === head || git(repo, ['merge-base', '--is-ancestor', head, live]).status === 0) return null;
   const merged = git(repo, ['merge-tree', '--write-tree', live, head]);
   if (merged.status === 0 && firstLine(merged.stdout) === git(repo, ['rev-parse', `${live}^{tree}`]).stdout.trim()) return null;
-  const ran = pipelineRanHead(t, url, live, env);
-  if (ran === null) return null;
-  return `the PR head ${live.slice(0, 12)} does not descend from your HEAD ${head.slice(0, 12)} and does not contain its content (a pipeline rebase or its CI monitor pushed it), and no-mistakes does not vouch for it (${ran}). Run \`git checkout --detach ${live}\` in this worktree, so your HEAD is the commit the pipeline pushed, then report done again.`;
+  const ran = pipelineHeadCheck(t, url, live, env);
+  if (ran.state === 'vouched') return null;
+  const tail = ran.state === 'unreadable'
+    ? `Run \`git checkout --detach ${live}\` in this worktree, so your HEAD is the commit the pipeline pushed, then report done again.`
+    : 'Something other than the pipeline moved the branch: do not detach to it. Tell amigo, so the Boss looks at the PR.';
+  return `the PR head ${live.slice(0, 12)} does not descend from your HEAD ${head.slice(0, 12)} and does not contain its content, and no-mistakes does not vouch for it (${ran.why}). ${tail}`;
 }
 
-/** null when `no-mistakes axi status` (run in the worktree) reports a run of this branch for this PR whose head_sha is `live`; else why not. */
-function pipelineRanHead(t: Task, url: string, live: string, env: NodeJS.ProcessEnv): string | null {
-  const status = runNoMistakes(['axi', 'status'], t.worktree as string, env);
-  if (!status) return 'no-mistakes is not installed';
-  if (!status.ok) return `no-mistakes axi status failed: ${status.said}`;
-  const mine = parseNmStatus(status.stdout).filter((r) => r.branch === t.branch && r.pr === url);
+/** What `no-mistakes axi status` says about the live head: vouched (a run of this branch for this PR pushed it), unreadable (no answer), or a run that did not (other: it pushed another head, none: no run). */
+export interface PipelineCheck {
+  state: 'vouched' | 'unreadable' | 'other' | 'none';
+  why: string;
+}
+
+/** Ask no-mistakes (run in the worktree) whether a run of this branch for this PR pushed `live`. Fails closed: an id that is not a plain token is never passed on. */
+export function pipelineHeadCheck(t: Task, url: string, live: string, env: NodeJS.ProcessEnv): PipelineCheck {
+  const status = t.worktree && existsSync(t.worktree) ? runNoMistakes(['axi', 'status'], t.worktree, env) : null;
+  if (!status) return { state: 'unreadable', why: 'no-mistakes could not be run in the worktree' };
+  if (!status.ok) return { state: 'unreadable', why: `no-mistakes axi status failed: ${status.said}` };
+  const runs = parseNmStatus(status.stdout);
+  if (!runs.length) return { state: 'unreadable', why: 'no-mistakes axi status printed no runs amigo can read' };
+  const mine = runs.filter((r) => r.branch === t.branch && r.pr === url);
   for (const run of mine.slice(0, 5)) {
     let sha = run.headSha;
-    if (!sha && run.id) {
+    if (!sha && run.id && /^[0-9A-Za-z_-]+$/.test(run.id)) {
       const detail = runNoMistakes(['axi', 'status', '--run', run.id], t.worktree as string, env);
       sha = detail?.ok ? parseNmStatus(detail.stdout).find((r) => r.id === run.id)?.headSha : undefined;
     }
-    if (sha === live) return null;
+    if (sha === live) return { state: 'vouched', why: 'a run of this branch pushed it' };
   }
-  return mine.length ? `its runs of ${t.branch} for this PR pushed another head` : `it reports no run of ${t.branch} for this PR`;
+  return mine.length
+    ? { state: 'other', why: `its runs of ${t.branch} for this PR pushed another head` }
+    : { state: 'none', why: `it reports no run of ${t.branch} for this PR` };
 }
 
 export interface Landed {
