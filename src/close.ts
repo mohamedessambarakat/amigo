@@ -1,6 +1,6 @@
 import { rmSync } from 'node:fs';
 import { forgetFolder } from './claude.ts';
-import { branchSha, deleteBranch, deleteBranchIfUnused, removeWorktree } from './git.ts';
+import { branchSha, deleteBranch, deleteBranchIfUnused, removeWorktree, worktreeRun } from './git.ts';
 import { landedCommit, landedWork } from './landing.ts';
 import { scratchDir } from './paths.ts';
 import { killTree } from './proc.ts';
@@ -12,6 +12,22 @@ import { listChecks, removeCheck } from './watch.ts';
 import { returnWorktree } from './worktree.ts';
 import { closeItem, findItem, replayPendingCloses, reportLink } from './backlog.ts';
 import { discardSurveyBranch, reportWritten, surveyCloseProblem } from './survey.ts';
+
+/**
+ * How old a closing record with a closer of unknown start time must be before the closer counts as gone. A pid alone cannot tell the
+ * closer from an unrelated process that reuses it, and a close takes seconds (a fetch is capped at a minute), so a record this old
+ * that nothing has touched is an abandoned one. A closer whose start time is known is judged by that instead.
+ */
+const UNVERIFIABLE_CLOSER_MS = 60 * 60_000;
+
+/** Whether the worktree still has this task's branch checked out: a slot that went back to the pool, or was leased on, does not. */
+function holdsBranch(t: Task, worktree: string): boolean {
+  try {
+    return worktreeRun(t.repo as string, worktree, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { gitDir: t.gitDir }).stdout.trim() === t.branch;
+  } catch {
+    return false;
+  }
+}
 
 export interface CloseOptions {
   /**
@@ -39,7 +55,8 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
   const refuse = (why: string) =>
     new Error(`${id} was not torn down: its work has not landed (${why}). Investigate: merge it (amigo merge ${id}), have the crew member push or commit it, or, only on the Boss's explicit word to discard it, amigo close ${id} --force.`);
   // A survey's worktree is a laboratory: its edits are discarded and its report is the deliverable, so the landed-work test does not apply.
-  if (!opts.force && first.kind !== 'survey' && first.worktree && first.repo) {
+  // (A task a dead close left closing is judged after the claim instead: its worktree may no longer be its own, see below.)
+  if (!opts.force && first.kind !== 'survey' && first.status !== 'closing' && first.worktree && first.repo) {
     const landed = landedWork(first);
     if (!landed.landed) throw refuse(landed.why);
   }
@@ -50,6 +67,7 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
   }
   // Claim the task first: from here on, drain will not start it and its tab will not overwrite it.
   let previous = 'queued' as Task['status'];
+  let previousCloser = false;
   const out: string[] = [];
   const me = { pid: process.pid, started: processStarted(process.pid) };
   const t = mutateTask(
@@ -57,9 +75,11 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
     (cur) => {
       if (cur.status === 'closed') throw new Error(`Task ${id} is already closed`);
       if (cur.status === 'closing') {
-        if (cur.closer && holderAlive(cur.closer)) throw new Error(`Task ${id} is already closing (amigo close, pid ${cur.closer.pid})`);
+        const unverifiable = cur.closer && cur.closer.started === null && Date.now() - Date.parse(cur.updatedAt) > UNVERIFIABLE_CLOSER_MS;
+        if (cur.closer && !unverifiable && holderAlive(cur.closer)) throw new Error(`Task ${id} is already closing (amigo close, pid ${cur.closer.pid})`);
         // The close that claimed it is gone (killed mid-teardown, or from before closers were recorded): finish its work.
         previous = cur.closer?.previous ?? 'done';
+        previousCloser = true;
         out.push(`Took over the close of ${id}: the earlier amigo close${cur.closer ? ` (pid ${cur.closer.pid})` : ''} is gone.`);
       } else {
         if ((cur.status === 'running' || cur.status === 'verifying') && !opts.force) throw new Error(`Task ${id} is still ${cur.status}. Wait for it, or stop it first: amigo control ${id} exit.`);
@@ -70,8 +90,18 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
     env,
   );
   let committed = t.committed;
-  const worktree = t.worktree;
+  let worktree = t.worktree;
+  let returnedFrom = t.returnedWorktree;
   let returned = false;
+  // A close taken over may have been killed after it gave the worktree back but before it recorded that, and the pool may have leased
+  // the slot to another task since. Only a worktree still on this task's branch is torn down; any other is left alone.
+  if (previousCloser && worktree && !holdsBranch(t, worktree)) {
+    out.push(`Warning: ${worktree} is no longer on ${t.branch} (an earlier close gave it back, or the pool leased it on); left alone. If treehouse still lists it for ${id}: treehouse return --force "${worktree}".`);
+    returnedFrom = worktree;
+    worktree = null;
+    returned = true;
+    mutateTask(id, () => ({ worktree: null, returnedWorktree: returnedFrom }), env);
+  }
   try {
     // The crew member's terminal is closed and proven gone before its worktree is given back (a refusal stops the teardown).
     // A runner with no endpoint (an older record) is stopped by its process tree instead.
@@ -87,7 +117,7 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
         throw new Error(`${id} was not torn down: its terminal could not be closed (${(err as Error).message}). Close it by hand, then run amigo close ${id} again.`);
       }
     } else if (t.pid && runnerAlive(id, env)) killTree(t.pid);
-    if (t.repo && t.branch && (worktree || t.returnedWorktree)) {
+    if (t.repo && t.branch && (worktree || returnedFrom)) {
       // The commit the landed test judged (null: the worktree went back in an earlier attempt, so only the branch tip is judged).
       let tested: string | null = null;
       if (worktree && !opts.force && t.kind !== 'survey') {
@@ -127,7 +157,7 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
       out.push(`Kept the scratch folder (it is not git): ${t.cwd}`);
     }
     // Claude Code adds an entry for every folder a session ran in: drop the crew member's worktree, and a folder only we trusted.
-    for (const dir of [worktree, t.trustAdded && !worktree && !t.returnedWorktree ? t.cwd : null]) {
+    for (const dir of [worktree, t.trustAdded && !worktree && !returnedFrom ? t.cwd : null]) {
       if (!dir) continue;
       try {
         forgetFolder(dir, env);

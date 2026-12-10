@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadProjects } from '../src/config.ts';
@@ -100,7 +100,7 @@ function prProject(extra: NodeJS.ProcessEnv = {}, mode = 'direct-PR') {
   const prFile = join(dir, 'pr.json');
   const repo = makeRepo(join(dir, 'repo'));
   const bare = addOrigin(dir, repo);
-  const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, AMIGO_MERGE_RETRY_MS: '50', ...extra };
+  const env: NodeJS.ProcessEnv = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, AMIGO_MERGE_RETRY_MS: '50', ...extra };
   assert.equal(cli(env, ['add', bare, '--name', 'repo', '--mode', mode, '--yolo']).code, 0);
   githubOrigin(cloneOf(env, 'repo'), bare);
   return { dir, env, prFile, bare, clone: cloneOf(env, 'repo') };
@@ -422,6 +422,48 @@ describe('pr-check records a merge only for the task branch', () => {
       assert.equal(getTask(bare, p.env)?.pr, undefined, 'the URL was not recorded');
     } finally {
       cleanup(p.dir);
+    }
+  });
+});
+
+describe('a close taken over never tears out a slot that is no longer the task\'s', () => {
+  it('leaves a worktree alone when its checked-out branch is not the task branch, and records it as returned', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const done = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(done.status, 'done', done.summary);
+      // The first close returned the slot and was killed before it recorded that; the pool leased the slot to another task, now on its own branch.
+      git(done.worktree as string, 'checkout', '-q', '-b', 'fix/another-task');
+      const dead = spawnSync(process.execPath, ['-e', '']).pid;
+      const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: dead, started: null, previous: 'done' } }));
+      const r = cli(p.env, ['close', id]);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /Warning: .* is no longer on feat\/write-the-file .*left alone/);
+      assert.ok(existsSync(done.worktree as string), 'the other task\'s folder is untouched');
+      assert.equal(git(done.worktree as string, 'branch', '--show-current').trim(), 'fix/another-task');
+      assert.equal(ghCalls(join(p.dir, 'treehouse.log')).filter((c) => c.args[0] === 'return').length, 0, 'treehouse return never ran');
+      const t = getTask(id, p.env)!;
+      assert.deepEqual([t.status, t.worktree, t.returnedWorktree], ['closed', null, done.worktree]);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('a closer recorded without a start time is taken over once the record is old, not before', () => {
+    const { dir, env } = makeHome();
+    try {
+      const hours = (n: number) => new Date(Date.now() - n * 3_600_000).toISOString();
+      const closing = (id: string, updatedAt: string) => seed(env, id, { status: 'closing', scratch: true, cwd: join(dir, 'scratch', id), updatedAt, closer: { pid: process.pid, started: null, previous: 'done' } } as Partial<Task>);
+      closing('1-fresh', hours(0));
+      closing('2-old', hours(3));
+      assert.match(cli(env, ['close', '1-fresh']).err, /already closing/);
+      const r = cli(env, ['close', '2-old']);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /Took over the close of 2-old/);
+    } finally {
+      cleanup(dir);
     }
   });
 });
