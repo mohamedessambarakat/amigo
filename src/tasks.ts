@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
-import { lockPath, taskDataDir, taskDir, tasksDir } from './paths.ts';
+import { insidePath } from './git.ts';
+import { lockPath, scratchDir, taskDataDir, taskDir, tasksDir } from './paths.ts';
 import type { DeliveryMode } from './config.ts';
 import type { Endpoint } from './terminal.ts';
+import { poolRoot } from './worktree.ts';
 
 /**
  * queued   waiting for a free crew member
@@ -259,4 +261,19 @@ export function parseStatus(output: string): { status: 'done' | 'blocked' | 'que
 
 export function lastLines(text: string, n: number): string {
   return text.split(/\r?\n/).filter((l) => l.trim() !== '').slice(-n).join('\n');
+}
+
+/**
+ * The crew member this process runs as (id null when it is not named), or null when it is none. AMIGO_TASK names it, set or empty:
+ * a crew member controls its own environment, so a blank or missing variable proves nothing. A process running in an open task's
+ * worktree or scratch folder, or anywhere in the worktree pool, is a crew member too.
+ */
+export function crewMember(env: NodeJS.ProcessEnv, cwd: string = process.cwd()): { id: string | null } | null {
+  if (env.AMIGO_TASK !== undefined) return { id: env.AMIGO_TASK || null };
+  if (insidePath(cwd, poolRoot(env))) return { id: null };
+  for (const t of listTasks(env)) {
+    if (t.status === 'closed') continue;
+    if ((t.worktree && insidePath(cwd, t.worktree)) || (t.scratch && insidePath(cwd, scratchDir(t.id, env)))) return { id: t.id };
+  }
+  return null;
 }
