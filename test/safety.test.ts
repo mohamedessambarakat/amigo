@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { claimTaskDir, saveTask, type Task } from '../src/tasks.ts';
-import { cleanup, cli, idFrom, makeHome, releaseHeld } from './helpers.ts';
+import { addOrigin, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubOrigin, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
 
 /** A task record with only what a test needs (the daemon tests seed theirs the same way). */
 function seed(env: NodeJS.ProcessEnv, id: string, patch: Partial<Task> = {}): void {
@@ -56,6 +56,95 @@ describe('crew members cannot reach managing commands by blanking their environm
       assert.match(cli({ ...env, AMIGO_TASK: 'x' }, ['rotate']).err, /only amigo can rotate/);
     } finally {
       cleanup(dir);
+    }
+  });
+});
+
+/** A direct-PR project whose origin is github.com/example/repo (really a local bare repo), with the fake gh answering from `prFile`. */
+function prProject(extra: NodeJS.ProcessEnv = {}) {
+  const { dir, env: base } = makeHome();
+  const gh = fakeGhEnv(dir);
+  const prFile = join(dir, 'pr.json');
+  const repo = makeRepo(join(dir, 'repo'));
+  const bare = addOrigin(dir, repo);
+  const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, AMIGO_MERGE_RETRY_MS: '50', ...extra };
+  assert.equal(cli(env, ['add', bare, '--name', 'repo', '--mode', 'direct-PR', '--yolo']).code, 0);
+  githubOrigin(cloneOf(env, 'repo'), bare);
+  return { dir, env, prFile, bare, clone: cloneOf(env, 'repo') };
+}
+
+const BRIEF = "Title: Write the file\n## Boss's intent\nwrite the member output file\n## amigo spec\nKeep it to one file.\n";
+const BRANCH = 'feat/write-the-file';
+const openPr = (head: string, more: object = {}): string =>
+  JSON.stringify({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: head, headRefName: BRANCH, baseRefName: 'main', baseRefOid: 'b'.repeat(40), statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-11-22T10:00:00Z' }], ...more });
+
+describe('a PR is tied to the task that reported it', () => {
+  it('refuses a done line whose PR belongs to another repository', async () => {
+    const p = prProject({ FAKE_PR_URL: 'https://github.com/evil/repo/pull/7' });
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(t.status, 'blocked');
+      assert.match(t.summary ?? '', /done refused: .*evil\/repo.* not of repo's repository example\/repo/);
+      assert.equal(t.pr, undefined);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('refuses a done line whose PR head is another branch, or is not the HEAD the crew member pushed', async () => {
+    for (const [pr, why] of [
+      [openPr('a'.repeat(40), { headRefName: 'evil/branch' }), /done refused: .*head branch is evil\/branch, not this task's branch feat\/write-the-file/],
+      [openPr('a'.repeat(40)), /done refused: .*head is a{12}, not your HEAD/],
+    ] as const) {
+      const p = prProject();
+      try {
+        writeFileSync(p.prFile, pr);
+        const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+        const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+        assert.equal(t.status, 'blocked');
+        assert.match(t.summary ?? '', why);
+        assert.equal(t.pr, undefined);
+      } finally {
+        cleanup(p.dir);
+      }
+    }
+  });
+
+  it('merge refuses a PR whose head moved after the done was accepted, naming re-acceptance', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(t.status, 'done', t.summary);
+      const accepted = git(p.clone, 'rev-parse', BRANCH).trim();
+      assert.equal(t.prHead, accepted, 'the accepted head is recorded');
+      // The crew member pushes again after its done was accepted: the PR head is no longer the one that was checked.
+      const moved = 'e'.repeat(40);
+      writeFileSync(p.prFile, openPr(moved));
+      const r = cli(p.env, ['merge', id]);
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, new RegExp(`its head moved from ${accepted} to ${moved} after .*done was accepted.*report done again`));
+      assert.equal(ghCalls(join(p.dir, 'gh.log')).find((c) => c.args[1] === 'merge'), undefined, 'gh pr merge never ran');
+      // The accepted head merges.
+      writeFileSync(p.prFile, openPr(accepted));
+      assert.equal(cli(p.env, ['merge', id]).code, 0);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('merge refuses --pr from another repository, and a PR whose head branch is not the task branch', async () => {
+    const p = prProject();
+    try {
+      const unpushed = idFrom(cli(p.env, ['spawn', '--project', 'repo'], 'Title: Unpushed\nMODE:nopush').out);
+      assert.equal((await waitFor(unpushed, p.env, ['done', 'blocked', 'failed'])).status, 'blocked');
+      assert.match(cli(p.env, ['merge', unpushed, '--boss', '--pr', 'https://github.com/other/repo/pull/7', '--expected-head', 'a'.repeat(40)]).err, /pull request of other\/repo, not of repo's repository example\/repo/);
+      writeFileSync(p.prFile, openPr('a'.repeat(40), { headRefName: 'evil/branch' }));
+      assert.match(cli(p.env, ['merge', unpushed, '--boss', '--pr', 'https://github.com/example/repo/pull/7', '--expected-head', 'a'.repeat(40)]).err, /head branch is evil\/branch, not this task's branch/);
+      assert.match(cli(p.env, ['merge', unpushed, '--boss', '--pr', 'https://github.com/example/repo/pull/7']).err, /no accepted PR head/);
+    } finally {
+      cleanup(p.dir);
     }
   });
 });

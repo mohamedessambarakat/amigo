@@ -209,3 +209,13 @@ export function ghCalls(log: string): { cwd: string; args: string[]; body?: stri
         .map((l) => JSON.parse(l))
     : [];
 }
+
+/**
+ * Make a project's clone name a github.com repository as its origin while its fetches and pushes still reach `bare`, so the gates that
+ * tie a PR to the project's repository (see prBindingProblem) can be tested with the fake gh.
+ */
+export function githubOrigin(clone: string, bare: string, slug = 'example/repo'): void {
+  const url = `https://github.com/${slug}.git`;
+  git(clone, 'remote', 'set-url', 'origin', url);
+  git(clone, 'config', `url.${bare.replaceAll('\\', '/')}.insteadOf`, url);
+}
