@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
+import { pidAlive, readJson, withLock, writeJsonAtomic } from './fsx.ts';
 import { insidePath } from './git.ts';
 import { lockPath, scratchDir, taskDataDir, taskDir, tasksDir } from './paths.ts';
 import type { DeliveryMode } from './config.ts';
@@ -193,6 +193,32 @@ export function claimTaskDir(id: string, env: NodeJS.ProcessEnv = process.env): 
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw err;
   }
+}
+
+const spawningFile = (id: string, env: NodeJS.ProcessEnv = process.env): string => join(taskDir(id, env), 'spawning.json');
+
+/**
+ * Record, in a folder spawn has claimed but not yet given a task.json, which project the crew member is for and which process is
+ * setting it up. Setting up (leasing a worktree, fetching) is too slow to do under the queue lock, so this is how `amigo remove`
+ * still sees the crew member as open (see spawningIn). Cleared once the task record exists.
+ */
+export function markSpawning(id: string, project: string | null, env: NodeJS.ProcessEnv = process.env): void {
+  writeJsonAtomic(spawningFile(id, env), { project, pid: process.pid });
+}
+
+export function clearSpawning(id: string, env: NodeJS.ProcessEnv = process.env): void {
+  rmSync(spawningFile(id, env), { force: true });
+}
+
+/** The crew members of `project` whose spawn is still setting them up: a claimed folder with no task.json yet, its spawner alive. */
+export function spawningIn(project: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const dir = tasksDir(env);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((d) => {
+    if (!ID_RE.test(d) || existsSync(taskFile(d, env))) return false;
+    const mark = readJson<{ project: string | null; pid: number } | null>(spawningFile(d, env), null);
+    return mark !== null && mark.project === project && pidAlive(mark.pid);
+  });
 }
 
 export const HEARTBEAT_MS = 5_000;
