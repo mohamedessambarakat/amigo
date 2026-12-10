@@ -841,3 +841,51 @@ describe('a crew member found by its folder reports only its own task', () => {
     }
   });
 });
+
+describe('a taken-over close and a detached worktree', () => {
+  const closingByDeadCloser = (p: { env: NodeJS.ProcessEnv }, id: string) => {
+    const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: spawnSync(process.execPath, ['-e', '']).pid, started: null, previous: 'done' } }));
+  };
+  const returns = (p: { dir: string }) => ghCalls(join(p.dir, 'treehouse.log')).filter((c) => c.args[0] === 'return').length;
+
+  it('a worktree detached at the accepted PR head is still the task\'s and goes back to the pool', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const done = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      assert.equal(done.status, 'done', done.summary);
+      git(done.worktree as string, 'checkout', '-q', '--detach');
+      assert.equal(git(done.worktree as string, 'rev-parse', 'HEAD').trim(), done.prHead);
+      closingByDeadCloser(p, id);
+      const r = cli(p.env, ['close', id]);
+      assert.equal(r.code, 0, r.err);
+      assert.equal(returns(p), 1, 'the slot was returned');
+      assert.equal(getTask(id, p.env)?.status, 'closed');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('a worktree detached at commits that have not landed is left alone, and the warning does not suggest returning it', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      const done = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+      const wt = done.worktree as string;
+      const head = git(wt, 'rev-parse', 'HEAD').trim();
+      git(wt, 'checkout', '-q', '--detach');
+      const extra = git(wt, 'commit-tree', `${head}^{tree}`, '-p', head, '-m', 'unpushed').trim();
+      git(wt, 'checkout', '-q', '--detach', extra);
+      closingByDeadCloser(p, id);
+      const r = cli(p.env, ['close', id]);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, new RegExp(`Warning: .*detached at ${extra.slice(0, 12)}.*not landed.*Inspect it`));
+      assert.doesNotMatch(r.out, /treehouse return --force/);
+      assert.equal(returns(p), 0);
+      assert.equal(git(wt, 'rev-parse', 'HEAD').trim(), extra, 'the commit is untouched');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+});
