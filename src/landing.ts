@@ -137,11 +137,11 @@ export function landedWork(t: Task): Landed {
  * Whether one commit of the clone has landed: on a remote branch, in the local default branch (local-only, or no origin), in the
  * task's merged PR head, or with its content already in origin's default branch. origin is fetched with --prune first, so a
  * remote-tracking ref of a branch deleted on the forge is gone and does not count; when origin cannot be reached, the last-known
- * refs decide.
+ * refs decide. `refresh: false` skips that fetch for a caller that has just made it.
  */
-export function landedCommit(t: Pick<Task, 'mode' | 'merge' | 'prHead'> & { repo: string }, head: string): Landed {
+export function landedCommit(t: Pick<Task, 'mode' | 'merge' | 'prHead'> & { repo: string }, head: string, refresh = true): Landed {
   const short = head.slice(0, 12);
-  const problem = refreshRemote(t.repo);
+  const problem = refresh ? refreshRemote(t.repo) : null;
   if (remoteRefsContaining(t.repo, head).length) return { landed: true, why: `${short} is on a remote branch` };
   const def = defaultBranch(t.repo);
   if (def && (t.mode === 'local-only' || problem === 'no origin remote') && git(t.repo, ['merge-base', '--is-ancestor', head, `refs/heads/${def}`]).status === 0) {

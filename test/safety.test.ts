@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { loadProjects } from '../src/config.ts';
 import { prWatch } from '../src/merge.ts';
 import { verifyMergeable } from '../src/pr.ts';
+import { syncProject } from '../src/sync.ts';
 import { claimTaskDir, getTask, saveTask, type Task } from '../src/tasks.ts';
 import { addOrigin, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubOrigin, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
 
@@ -272,6 +273,56 @@ describe('close survives a killed process and a failing tail', () => {
       assert.ok(getTask(id, p.env)?.worktree, 'the worktree stays');
     } finally {
       cleanup(p.dir);
+    }
+  });
+});
+
+describe('sync prunes only branches whose work is safe elsewhere', () => {
+  it('keeps a gone-upstream branch with unpushed commits, or one an open task owns, and still prunes merged ones', () => {
+    const { dir, env } = makeHome();
+    try {
+      const repo = makeRepo(join(dir, 'repo'));
+      const bare = addOrigin(dir, repo);
+      const clone = join(dir, 'clone');
+      git(dir, 'clone', '-q', bare, clone);
+      const commit = (cwd: string, file: string) => {
+        writeFileSync(join(cwd, file), `${file}\n`);
+        git(cwd, 'add', '.');
+        git(cwd, 'commit', '-q', '-m', `add ${file}`);
+      };
+      /** A branch from main, pushed with its upstream set; back on main afterwards. */
+      const pushed = (name: string, file: string) => {
+        git(clone, 'checkout', '-q', '-b', name, 'main');
+        commit(clone, file);
+        git(clone, 'push', '-q', '-u', 'origin', name);
+        git(clone, 'checkout', '-q', 'main');
+      };
+      pushed('feat/unpushed', 'u1.txt');
+      git(clone, 'checkout', '-q', 'feat/unpushed');
+      commit(clone, 'u2.txt'); // a commit that exists nowhere else
+      git(clone, 'checkout', '-q', 'main');
+      pushed('feat/ff-merged', 'f.txt');
+      pushed('feat/open-task', 'o.txt');
+      git(bare, 'update-ref', 'refs/heads/main', git(clone, 'rev-parse', 'feat/ff-merged').trim()); // fast-forward merge on the forge
+      pushed('feat/squashed', 's.txt');
+      // Someone squash-merges feat/squashed on the forge: main gets its content in a new commit.
+      const other = join(dir, 'other');
+      git(dir, 'clone', '-q', bare, other);
+      git(other, 'merge', '-q', '--squash', 'origin/feat/squashed');
+      git(other, 'commit', '-q', '-m', 'feat: squashed');
+      git(other, 'push', '-q', 'origin', 'main');
+      for (const b of ['feat/unpushed', 'feat/ff-merged', 'feat/open-task', 'feat/squashed']) git(bare, 'branch', '-D', b); // every PR branch is deleted on the forge
+      seed(env, '5-open', { status: 'done', repo: clone, branch: 'feat/open-task', worktree: null });
+
+      const out = syncProject({ name: 'p', path: clone, mode: 'direct-PR' }, { env });
+      const branches = git(clone, 'branch', '--format=%(refname:short)').split('\n').filter(Boolean).sort();
+      assert.deepEqual(branches, ['feat/open-task', 'feat/unpushed', 'main'], out);
+      assert.match(out, /p: pruned feat\/ff-merged/);
+      assert.match(out, /p: pruned feat\/squashed/);
+      assert.match(out, /p: kept feat\/unpushed: it has commits that are on no remote branch/);
+      assert.match(out, /p: kept feat\/open-task: crew member 5-open is still done/);
+    } finally {
+      cleanup(dir);
     }
   });
 });
