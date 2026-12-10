@@ -819,3 +819,25 @@ describe('the no-mistakes brief tells the crew what to do after a pipeline rebas
     assert.doesNotMatch(text, /axi sync/);
   });
 });
+
+describe('a crew member found by its folder reports only its own task', () => {
+  it('report --task naming another task is refused when the process runs in a crew folder', () => {
+    const { dir, env } = makeHome();
+    try {
+      const own = idFrom(cli(env, ['spawn', '--scratch'], 'Title: Mine\nMODE:hold').out);
+      const other = idFrom(cli(env, ['spawn', '--scratch'], 'Title: Other\nMODE:hold').out);
+      const folder = join(env.AMIGO_HOME as string, 'state', 'scratch', own);
+      mkdirSync(folder, { recursive: true });
+      const r = cli(env, ['report', 'done', 'x', '--task', other], undefined, folder);
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, new RegExp(`running inside crew member ${own}: it may report only its own task, not ${other}`));
+      assert.notEqual(getTask(other, env)?.status, 'done');
+      // Its own task, and the lead outside any crew folder naming a task, still work.
+      assert.equal(cli(env, ['report', 'working', 'x', '--task', own], undefined, folder).code, 0);
+      assert.equal(cli(env, ['report', 'working', 'x', '--task', other]).code, 0);
+    } finally {
+      releaseHeld(env);
+      cleanup(dir);
+    }
+  });
+});
