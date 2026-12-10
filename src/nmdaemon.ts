@@ -115,6 +115,8 @@ export interface NmRun {
 export function parseNmStatus(text: string): NmRun[] {
   const runs: NmRun[] = [];
   let cur: NmRun | null = null;
+  /** The indent of the fields directly under the run's header: a nested block (its own id, branch, head_sha) is deeper and not the run's. */
+  let indent: number | null = null;
   let columns: string[] | null = null;
   const unquote = (v: string): string => v.trim().replace(/^"(.*)"$/, '$1');
   for (const raw of clean(text).split(/\r?\n/)) {
@@ -142,10 +144,12 @@ export function parseNmStatus(text: string): NmRun[] {
     columns = null;
     if (/^\S[^:]*:\s*$/.test(raw)) {
       cur = {};
+      indent = null;
       runs.push(cur);
       continue;
     }
-    const kv = /^\s+(id|branch|pr|head_sha):\s*(.*?)\s*$/.exec(raw);
+    if (cur && indent === null && /^\s+\S/.test(raw)) indent = /^\s*/.exec(raw)![0].length;
+    const kv = cur && indent !== null ? new RegExp(`^ {${indent}}(id|branch|pr|head_sha):\\s*(.*?)\\s*$`).exec(raw) : null;
     if (kv && cur) {
       const v = unquote(kv[2] as string);
       if (kv[1] === 'id') cur.id = v;
