@@ -66,7 +66,9 @@ export const HELP = `amigo: your right hand. Runs the crew.
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
   amigo merge <id> [--boss] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--method squash|merge|rebase]
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
-                                                    local-only by a guarded fast-forward. Without --boss (the Boss said "merge it") only a yolo project
+                                                    local-only by a guarded fast-forward. Without --boss (the Boss said "merge it") only a yolo project's work is merged:
+                                                    no-mistakes + yolo also needs a passed no-mistakes run for that exact head (else ask the Boss, or --boss);
+                                                    direct-PR + yolo merges on green CI alone, with no review
   amigo land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   amigo close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the Boss said discard it)
   amigo digest [--again]                            the session-start digest: take the session lock, drain wakes, show the fleet (once per session)

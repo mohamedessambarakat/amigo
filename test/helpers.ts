@@ -149,6 +149,11 @@ export function idFrom(out: string): string {
   return m[1] as string;
 }
 
+/**
+ * Waits for a crew member's task file to reach one of the statuses: the spawn (worktree lease, fake agent start, its done line). That
+ * takes 1-3 s even with the whole suite running in parallel (measured over 95 waits: median about 1 s, maximum 3.3 s), so 30 s is
+ * ten times the worst case; a wait that overruns it is a hung crew member, or a machine busy with something else, not a slow test.
+ */
 export async function waitFor(id: string, env: NodeJS.ProcessEnv, statuses: Status[], timeoutMs = 30_000): Promise<Task> {
   const end = Date.now() + timeoutMs;
   for (;;) {
@@ -219,3 +224,9 @@ export function githubOrigin(clone: string, bare: string, slug = 'example/repo')
   git(clone, 'remote', 'set-url', 'origin', url);
   git(clone, 'config', `url.${bare.replaceAll('\\', '/')}.insteadOf`, url);
 }
+
+/**
+ * A pid no process has. A pid taken from a process that just exited is reused within moments on Windows, and then reads as a
+ * live holder; this one is far above any pid the system hands out, so process.kill(pid, 0) answers ESRCH.
+ */
+export const deadPid = (): number => 2_000_000_000;
