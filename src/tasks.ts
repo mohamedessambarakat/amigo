@@ -197,28 +197,43 @@ export function claimTaskDir(id: string, env: NodeJS.ProcessEnv = process.env): 
 
 const spawningFile = (id: string, env: NodeJS.ProcessEnv = process.env): string => join(taskDir(id, env), 'spawning.json');
 
+/** What a spawn that has claimed a folder but not yet written its task.json has settled so far. */
+interface SpawnClaim {
+  project: string | null;
+  /** The project's clone and the branch chosen for the crew member, for a build; null otherwise. */
+  repo: string | null;
+  branch: string | null;
+  pid: number;
+}
+
 /**
- * Record, in a folder spawn has claimed but not yet given a task.json, which project the crew member is for and which process is
- * setting it up. Setting up (leasing a worktree, fetching) is too slow to do under the queue lock, so this is how `amigo remove`
- * still sees the crew member as open (see spawningIn). Cleared once the task record exists.
+ * Record, in a folder spawn has claimed but not yet given a task.json, which project the crew member is for, which branch it
+ * takes and which process is setting it up. Setting up (leasing a worktree, fetching) is too slow to do under the queue lock, so
+ * this is how `amigo remove` still sees the crew member as open and a second spawn sees its branch as taken (see spawningClaims).
+ * Cleared once the task record exists.
  */
-export function markSpawning(id: string, project: string | null, env: NodeJS.ProcessEnv = process.env): void {
-  writeJsonAtomic(spawningFile(id, env), { project, pid: process.pid });
+export function markSpawning(id: string, claim: Omit<SpawnClaim, 'pid'>, env: NodeJS.ProcessEnv = process.env): void {
+  writeJsonAtomic(spawningFile(id, env), { ...claim, pid: process.pid });
 }
 
 export function clearSpawning(id: string, env: NodeJS.ProcessEnv = process.env): void {
   rmSync(spawningFile(id, env), { force: true });
 }
 
-/** The crew members of `project` whose spawn is still setting them up: a claimed folder with no task.json yet, its spawner alive. */
-export function spawningIn(project: string, env: NodeJS.ProcessEnv = process.env): string[] {
+/** The crews being set up right now: a claimed folder with no task.json yet, its spawner alive. */
+export function spawningClaims(env: NodeJS.ProcessEnv = process.env): (SpawnClaim & { id: string })[] {
   const dir = tasksDir(env);
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((d) => {
-    if (!ID_RE.test(d) || existsSync(taskFile(d, env))) return false;
-    const mark = readJson<{ project: string | null; pid: number } | null>(spawningFile(d, env), null);
-    return mark !== null && mark.project === project && pidAlive(mark.pid);
+  return readdirSync(dir).flatMap((d) => {
+    if (!ID_RE.test(d) || existsSync(taskFile(d, env))) return [];
+    const mark = readJson<SpawnClaim | null>(spawningFile(d, env), null);
+    return mark !== null && pidAlive(mark.pid) ? [{ ...mark, id: d }] : [];
   });
+}
+
+/** The crew members of `project` whose spawn is still setting them up. */
+export function spawningIn(project: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  return spawningClaims(env).filter((c) => c.project === project).map((c) => c.id);
 }
 
 export const HEARTBEAT_MS = 5_000;
