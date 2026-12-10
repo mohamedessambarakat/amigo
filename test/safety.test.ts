@@ -571,6 +571,9 @@ describe('a close taken over never tears out a slot that is no longer the task\'
       assert.notEqual(r.code, 0);
       assert.match(r.err, new RegExp(`done refused: .*${live.slice(0, 12)}.*missing changes from your HEAD.*the Boss looks`));
       assert.doesNotMatch(r.err, /git checkout --detach/, 'detaching would make a head that lost the crew member\'s work the accepted one');
+      const vouched = cli({ ...p.env, FAKE_NM_RUN: `${BRANCH}|${URL}`, FAKE_NM_RUN_MODE: 'table' }, ['report', 'done', DONE, '--task', id]);
+      assert.notEqual(vouched.code, 0, 'no-mistakes vouching for that head does not outweigh lost changes');
+      assert.match(vouched.err, /missing changes from your HEAD/);
       assert.equal(getTask(id, p.env)?.prHead, t.prHead);
     } finally {
       cleanup(p.dir);
