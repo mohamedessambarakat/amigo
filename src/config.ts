@@ -51,6 +51,8 @@ export interface Project {
   path: string;
   mode: DeliveryMode;
   yolo: boolean;
+  /** The project has no CI: a PR with no check reported may then merge. Off by default, an empty check list is not green. */
+  noCi?: boolean;
   /** A live install of this project (a folder the Boss runs it from), fast-forwarded after a confirmed merge. */
   live?: string;
   addedAt?: string;
@@ -146,6 +148,7 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
     if (!DELIVERY_MODES.includes(mode)) throw bad(`"mode" must be one of ${DELIVERY_MODES.join(', ')}`);
     if (p.yolo !== undefined && typeof p.yolo !== 'boolean') throw bad('"yolo" must be true or false');
     if (p.live !== undefined && (typeof p.live !== 'string' || !isAbsolute(p.live))) throw bad('"live" must be an absolute folder path');
+    if (p.noCi !== undefined && typeof p.noCi !== 'boolean') throw bad('"noCi" must be true or false');
     if (p.notes !== undefined && typeof p.notes !== 'string') throw bad('"notes" must be text');
     if (p.addedAt !== undefined && typeof p.addedAt !== 'string') throw bad('"addedAt" must be text');
     // checks, risky (the per-project gates before the delivery modes) and branchPrefix (branches are named after their task now)
@@ -159,6 +162,7 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
       path: clonePath(p.name, env),
       mode,
       yolo: p.yolo ?? false,
+      ...(p.noCi ? { noCi: true } : {}),
       ...(p.live ? { live: p.live } : {}),
       ...(p.addedAt ? { addedAt: p.addedAt } : {}),
       ...(p.notes ? { notes: p.notes } : {}),

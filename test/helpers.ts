@@ -124,15 +124,15 @@ export function asBuildBrief(text: string): string {
 
 /**
  * Run the real CLI in a child process. A build's spawn (--project, --after or --task, not a survey) gets --type feat unless it
- * names a type or passes --type "" (to leave it out), and a brief piped to it is put in the build sections (asBuildBrief).
+ * names a type or passes --type "" (to leave it out), and a brief piped to it is put in the build sections (asBuildBrief). It runs in `cwd`, else this process's folder.
  */
-export function cli(env: NodeJS.ProcessEnv, args: string[], input?: string): { code: number; out: string; err: string } {
+export function cli(env: NodeJS.ProcessEnv, args: string[], input?: string, cwd?: string): { code: number; out: string; err: string } {
   const spawnsBuild = args[0] === 'spawn' && (args.includes('--project') || args.includes('--after') || args.includes('--task')) && !args.includes('--survey') && !args.includes('--review') && !args.includes('--scratch');
   const typed = args.indexOf('--type');
   if (spawnsBuild && typed < 0) args = [...args, '--type', 'feat'];
   else if (typed >= 0 && args[typed + 1] === '') args = [...args.slice(0, typed), ...args.slice(typed + 2)];
   const build = spawnsBuild && input !== undefined;
-  const r = spawnSync(process.execPath, [cliPath, ...args], { env, input: build ? asBuildBrief(input) : (input ?? ''), encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [cliPath, ...args], { env, input: build ? asBuildBrief(input) : (input ?? ''), encoding: 'utf8', ...(cwd ? { cwd } : {}) });
   lastCli = { args, code: r.status ?? -1, out: r.stdout, err: r.stderr };
   return { code: lastCli.code, out: lastCli.out, err: lastCli.err };
 }
@@ -208,4 +208,14 @@ export function ghCalls(log: string): { cwd: string; args: string[]; body?: stri
         .filter(Boolean)
         .map((l) => JSON.parse(l))
     : [];
+}
+
+/**
+ * Make a project's clone name a github.com repository as its origin while its fetches and pushes still reach `bare`, so the gates that
+ * tie a PR to the project's repository (see prBindingProblem) can be tested with the fake gh.
+ */
+export function githubOrigin(clone: string, bare: string, slug = 'example/repo'): void {
+  const url = `https://github.com/${slug}.git`;
+  git(clone, 'remote', 'set-url', 'origin', url);
+  git(clone, 'config', `url.${bare.replaceAll('\\', '/')}.insteadOf`, url);
 }

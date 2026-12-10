@@ -10,6 +10,8 @@ export interface ProjectFields {
   name?: string;
   mode?: string;
   yolo?: boolean;
+  /** The project has no CI (see Project.noCi). */
+  noCi?: boolean;
   /** A folder path; "" clears it. */
   live?: string;
   notes?: string;
@@ -113,6 +115,7 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     path: dest,
     mode: mode ?? old?.mode ?? DEFAULT_MODE,
     yolo: opts.yolo ?? old?.yolo ?? false,
+    ...((opts.noCi ?? old?.noCi) ? { noCi: true } : {}),
     addedAt: old?.addedAt ?? new Date().toISOString().slice(0, 10),
     ...(live === '' ? {} : (live ?? old?.live) ? { live: live ?? old?.live } : {}),
     ...((opts.notes ?? old?.notes) ? { notes: opts.notes ?? old?.notes } : {}),

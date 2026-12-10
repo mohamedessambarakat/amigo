@@ -21,7 +21,7 @@ export function updateAmigo(env: NodeJS.ProcessEnv = process.env, root: string =
   }
   const head = () => run('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim();
   const before = head();
-  const out = [syncProject(project), fastForwardLive(project) ?? `live ${root}: skipped: no live folder`];
+  const out = [syncProject(project, { env }), fastForwardLive(project) ?? `live ${root}: skipped: no live folder`];
   const after = head();
   const changed = before && after && before !== after ? run('git', ['-C', root, 'diff', '--name-only', before, after]).stdout.split(/\r?\n/).filter(Boolean) : [];
   return [...out, ...actionLines(changed)];

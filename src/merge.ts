@@ -3,8 +3,8 @@ import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
 import { sleep, sleepSync } from './fsx.ts';
 import { secretRefusal } from './git.ts';
-import { fastForwardLive, mergeLocal } from './landing.ts';
-import { describePr, mergePinned, parsePrUrl, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
+import { fastForwardLive, mergeLocal, pipelineHeadCheck } from './landing.ts';
+import { describePr, mergePinned, parsePrUrl, prBindingProblem, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
 import { syncProject } from './sync.ts';
 import { isActive } from './squad.ts';
@@ -74,13 +74,32 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   if (!url) throw new Error(`${id} has no recorded PR. Wait for its ready line (done: PR <url>), or pass --pr <url>.`);
   const ref = parsePrUrl(url);
   if (t.pr && opts.url && opts.url !== t.pr) throw new Error(`${id} recorded ${t.pr}, not ${opts.url}; refusing to merge a PR the task did not report`);
+  const foreign = prBindingProblem(t, ref);
+  if (foreign) throw new Error(`refusing to merge ${url}: ${foreign}. Nothing was merged.`);
+  // The head to merge is the one the done was accepted at; a Boss can name another one outright (--expected-head).
+  if (opts.expectedHead && opts.expectedHead !== t.prHead && !opts.boss) {
+    throw new Error(`--expected-head names a head other than the accepted one${t.prHead ? ` (${t.prHead})` : ''}, which needs a current, explicit instruction from the Boss (--boss). Nothing was merged.`);
+  }
+  const accepted = opts.expectedHead ?? t.prHead;
+  if (!accepted) throw new Error(`${id} has no accepted PR head to merge: have the crew member report done again, or name the head the Boss reviewed with --expected-head <sha>. Nothing was merged.`);
   const cwd = t.repo ?? p.path;
   const retryMs = Number(env.AMIGO_MERGE_RETRY_MS) || 3000;
   let view: PrView;
   let checks: ReturnType<typeof verifyMergeable>;
   for (const end = Date.now() + UNKNOWN_BUDGET_MS; ; ) {
     view = viewPr(url, cwd, env);
-    checks = verifyMergeable(view, readProducers(ref, view.headRefOid, requiredChecks(ref, view.baseRefName, cwd, env), cwd, env), { allowRed: opts.allowRed, allowMissing: opts.allowMissing, expectedHead: opts.expectedHead });
+    const unbound = prBindingProblem(t, ref, view.headRefName);
+    if (unbound) throw new Error(`refusing to merge ${url}: ${unbound}. Nothing was merged.`);
+    if (!opts.expectedHead && view.headRefOid !== accepted) {
+      const moved = `refusing to merge ${url}: its head moved from ${accepted} to ${view.headRefOid} after ${id}'s done was accepted. The new head was never checked: `;
+      if (t.mode !== 'no-mistakes') throw new Error(`${moved}have the crew member report done again, so it is accepted, then merge. Nothing was merged.`);
+      // The pipeline's rebase and CI monitor move the head; anything else that did is for the Boss to look at, not to detach to.
+      const ran = pipelineHeadCheck(t, url, view.headRefOid, env);
+      throw new Error(ran.state === 'vouched' || ran.state === 'unreadable'
+        ? `${moved}the no-mistakes pipeline (its CI monitor rebases when the branch falls behind or conflicts) probably pushed it (${ran.why}). Have the crew member run \`git checkout --detach ${view.headRefOid}\` in its worktree and report done again, so it is accepted, then merge. Nothing was merged.`
+        : `${moved}no-mistakes does not vouch for it (${ran.why}), so something other than the pipeline moved the branch. Do not detach to it: the Boss looks at the PR first. Nothing was merged.`);
+    }
+    checks = verifyMergeable(view, readProducers(ref, view.headRefOid, requiredChecks(ref, view.baseRefName, cwd, env), cwd, env), { allowRed: opts.allowRed, allowMissing: opts.allowMissing, expectedHead: accepted, noCi: p.noCi });
     if (!checks.unknownOnly || Date.now() >= end) break;
     sleepSync(retryMs);
   }
@@ -123,7 +142,7 @@ export function afterMerge(id: string, env: NodeJS.ProcessEnv = process.env): st
   if (!t.merge) throw new Error(`${id} has no confirmed merge`);
   const out: string[] = [];
   const p = loadProjects(env).find((x) => x.name === t.project);
-  if (p && t.mode !== 'local-only') out.push(`clone: ${syncProject(p)}`);
+  if (p && t.mode !== 'local-only') out.push(`clone: ${syncProject(p, { env })}`);
   const live = p ? fastForwardLive(p) : null;
   if (live) out.push(live);
   if (t.status === 'closed') return out;
@@ -148,9 +167,11 @@ export async function prCheck(id: string, opts: { url?: string; watchMs?: number
   let t = requireTask(id, env);
   const url = opts.url ?? t.pr;
   if (!url) throw new Error(`${id} has no recorded PR: pass its URL`);
-  parsePrUrl(url);
+  const ref = parsePrUrl(url);
   if (!t.pr || t.pr !== url) {
     if (t.pr && !t.merge) throw new Error(`${id} recorded ${t.pr}; refusing to replace it with ${url} while it is not merged`);
+    const foreign = prBindingProblem(t, ref, viewPr(url, t.repo ?? process.cwd(), env).headRefName);
+    if (foreign) throw new Error(`refusing to record ${url} for ${id}: ${foreign}`);
     t = mutateTask(id, () => ({ pr: url }), env);
   }
   const cwd = t.repo ?? process.cwd();
@@ -169,7 +190,10 @@ export async function prCheck(id: string, opts: { url?: string; watchMs?: number
 
 /** A PR found merged on GitHub (by the Boss or anyone): record it, if not yet, then run the after-merge steps. */
 function forgeMerged(id: string, url: string, view: PrView, env: NodeJS.ProcessEnv): string[] {
-  if (!requireTask(id, env).merge) {
+  const t = requireTask(id, env);
+  // A merge is recorded only for the task's own branch: that record is what close's landed test trusts.
+  if (!t.merge && view.headRefName !== t.branch) throw new Error(`refusing to record ${url} as the merge of ${id}: its head branch is ${view.headRefName}, not this task's branch ${t.branch}`);
+  if (!t.merge) {
     record(id, { url, head: view.headRefOid, at: new Date().toISOString(), authority: 'forge', how: 'merged on GitHub', ...(view.mergeCommit?.oid ? { commit: view.mergeCommit.oid } : {}) }, env);
     mutateTask(id, () => ({ prHead: view.headRefOid }), env);
   }
@@ -191,8 +215,9 @@ export function prWatch(id: string, env: NodeJS.ProcessEnv = process.env): { sig
   const line = describePr(view);
   const head = view.headRefOid;
   if (/CI red/.test(line)) return { sig: `red:${head}`, line: `${t.pr}: ${line}` };
-  if (/CI running/.test(line) || view.isDraft) return { sig: `pending:${head}`, line: `${t.pr}: ${line}` };
   const project = loadProjects(env).find((p) => p.name === t.project);
+  // No check has reported yet: CI may not have started, so that is not green (unless the project has no CI).
+  if (/CI running/.test(line) || view.isDraft || (!view.statusCheckRollup.length && !project?.noCi)) return { sig: `pending:${head}`, line: `${t.pr}: ${line}` };
   const next = project?.yolo ? `ready: amigo merge ${id}` : `ready for the Boss's "merge it" (amigo merge ${id} --boss)`;
   return { sig: `green:${head}:${view.mergeable}`, line: `${t.pr}: ${line}${view.mergeable === 'MERGEABLE' ? ` - ${next}` : ''}` };
 }

@@ -3,20 +3,27 @@ import { dirname, join, resolve } from 'node:path';
 import { sleepSync } from './fsx.ts';
 import { run, runOrThrow, type RunOptions, type RunResult } from './proc.ts';
 
+/** A path as paths are compared: real, with forward slashes, lower-cased on Windows. */
+const comparable = (p: string): string => {
+  let r = resolve(p);
+  try {
+    // native: on Windows it also expands 8.3 short names (C:\Users\RUNNER~1), which git records in full
+    r = realpathSync.native(r);
+  } catch {
+    // a path that does not exist is compared as written
+  }
+  r = r.replaceAll('\\', '/');
+  return process.platform === 'win32' ? r.toLowerCase() : r;
+};
+
 /** Do two paths name the same place (real paths, case-insensitive on Windows)? */
-export const samePath = (a: string, b: string): boolean => {
-  const n = (p: string) => {
-    let r = resolve(p);
-    try {
-      // native: on Windows it also expands 8.3 short names (C:\Users\RUNNER~1), which git records in full
-      r = realpathSync.native(r);
-    } catch {
-      // a path that does not exist is compared as written
-    }
-    r = r.replaceAll('\\', '/');
-    return process.platform === 'win32' ? r.toLowerCase() : r;
-  };
-  return n(a) === n(b);
+export const samePath = (a: string, b: string): boolean => comparable(a) === comparable(b);
+
+/** Is `path` the folder `parent` or somewhere inside it? */
+export const insidePath = (path: string, parent: string): boolean => {
+  const p = comparable(path);
+  const d = comparable(parent).replace(/\/$/, '');
+  return p === d || p.startsWith(`${d}/`);
 };
 
 /**

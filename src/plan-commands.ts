@@ -6,11 +6,14 @@ import { capacityReport } from './capacity.ts';
 import { dispatchText } from './dispatch.ts';
 import { answerBoss, completeSurvey, holdForBoss } from './holds.ts';
 import { controlRefusal } from './session.ts';
-import { listTasks, resolveId } from './tasks.ts';
+import { crewMember, listTasks, resolveId } from './tasks.ts';
 
 /** The planning commands: the backlog, Boss holds, a survey's completion gate, dispatch profiles and capacity. */
 export async function planCommand(cmd: string, rest: string[], env: NodeJS.ProcessEnv, out: (s: string) => void): Promise<number> {
-  const member = env.AMIGO_TASK;
+  // A crew member by its variable (set, even empty) or by the folder it runs in (see crewMember); `member` is its id when known.
+  const crew = crewMember(env);
+  const member = crew?.id ?? null;
+  const who = member ? `crew member ${member}` : "a crew member's session";
   // Changing the plan is amigo's, and only the controlling session's: another Claude session that does not hold the session lock
   // is read-only (session.ts). Reading the backlog stays open to it.
   const controlling = () => {
@@ -18,7 +21,7 @@ export async function planCommand(cmd: string, rest: string[], env: NodeJS.Proce
     if (refusal) throw new Error(refusal);
   };
   const managing = (what: string, readOnly = false) => {
-    if (member) throw new Error(`You are running inside crew member ${member}: only amigo can ${what}. Report back with amigo report instead.`);
+    if (crew) throw new Error(`You are running inside ${who}: only amigo can ${what}. Report back with amigo report instead.`);
     if (!readOnly) controlling();
   };
   const parse = (options: ParseArgsOptionsConfig) => parseArgs({ args: rest, options, allowPositionals: true, strict: true });
@@ -69,10 +72,13 @@ export async function planCommand(cmd: string, rest: string[], env: NodeJS.Proce
       const { values, positionals } = parse({ none: { type: 'boolean' } });
       const [ref, ...holds] = positionals;
       if (!ref) throw new Error('complete needs a survey: amigo complete <survey id> (--none | <held item id>...)');
-      const origin = member ? ref : resolveId(ref, env);
-      // A survey may attest only its own empty inventory; a non-empty one is amigo's to record.
-      if (member && (origin !== member || !values.none || holds.length)) throw new Error(`You are running inside crew member ${member}: you may only run "complete ${member} --none". List the open Boss calls in your report instead.`);
-      if (!member) controlling();
+      const origin = crew ? ref : resolveId(ref, env);
+      // A survey may attest only its own empty inventory; a non-empty one is amigo's to record. A crew member not named by its
+      // variable has no survey of its own to attest.
+      if (crew && (!member || origin !== member || !values.none || holds.length)) {
+        throw new Error(`You are running inside ${who}: you may only run "complete ${member ?? '<your task id>'} --none". List the open Boss calls in your report instead.`);
+      }
+      if (!crew) controlling();
       for (const line of completeSurvey(origin, holds, Boolean(values.none), env)) out(line);
       return 0;
     }

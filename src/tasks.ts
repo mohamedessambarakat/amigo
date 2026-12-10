@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
-import { lockPath, taskDataDir, taskDir, tasksDir } from './paths.ts';
+import { insidePath } from './git.ts';
+import { lockPath, scratchDir, taskDataDir, taskDir, tasksDir } from './paths.ts';
 import type { DeliveryMode } from './config.ts';
 import type { Endpoint } from './terminal.ts';
+import { poolRoot } from './worktree.ts';
 
 /**
  * queued   waiting for a free crew member
@@ -71,6 +73,10 @@ export interface Task {
   prHead?: string;
   /** local-only builds: the head of the latest accepted done, the one commit amigo merge may land. */
   localDoneHead?: string;
+  /** While closing: the amigo close that runs the teardown, so a close killed midway can be taken over once its process is gone. */
+  closer?: { pid: number; started: string | null; previous: Status };
+  /** Set once close gave the worktree back to the pool (`worktree` is then null): where it was, for the record. */
+  returnedWorktree?: string;
   /** Set once the build's work is confirmed merged. */
   merge?: MergeRecord;
   /** How many status-file lines this record has taken in (see report.ts). */
@@ -259,4 +265,24 @@ export function parseStatus(output: string): { status: 'done' | 'blocked' | 'que
 
 export function lastLines(text: string, n: number): string {
   return text.split(/\r?\n/).filter((l) => l.trim() !== '').slice(-n).join('\n');
+}
+
+/**
+ * The crew member this process runs as (id null when it is not named), or null when it is none. AMIGO_TASK names it, set or empty:
+ * a crew member controls its own environment, so a blank or missing variable proves nothing. A process running in an open task's
+ * worktree or scratch folder, or anywhere in the worktree pool, is a crew member too.
+ *
+ * This guard is advisory, a guard against a crew member's mistakes and shortcuts, not a sandbox. A crew member that unsets
+ * AMIGO_TASK and runs amigo from a folder outside its worktree is not caught (amigo does not trace process ancestry), and it holds
+ * the Boss's gh login and git credentials anyway, so it could do on GitHub what amigo merge does. What the gates in merge and
+ * close protect is the record, not the credentials.
+ */
+export function crewMember(env: NodeJS.ProcessEnv, cwd: string = process.cwd()): { id: string | null } | null {
+  if (env.AMIGO_TASK !== undefined) return { id: env.AMIGO_TASK || null };
+  if (insidePath(cwd, poolRoot(env))) return { id: null };
+  for (const t of listTasks(env)) {
+    if (t.status === 'closed') continue;
+    if ((t.worktree && insidePath(cwd, t.worktree)) || (t.scratch && insidePath(cwd, scratchDir(t.id, env)))) return { id: t.id };
+  }
+  return null;
 }
