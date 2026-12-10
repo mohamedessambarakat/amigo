@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { describe, it } from 'node:test';
+import fs, { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { dirname, join } from 'node:path';
+import { describe, it, mock } from 'node:test';
 import { sessionDigest } from '../src/digest.ts';
 import { acquireSessionLock, controlRefusal, identity, lockState } from '../src/session.ts';
 import { amigoHooks, autoArm, turnEndGuard } from '../src/supervise.ts';
@@ -88,6 +89,141 @@ describe('wake queue', () => {
       cleanup(dir);
     }
   });
+
+  /** Make reads of the queue file fail with `code` for the first `times` reads (all of them when Infinity); every other read is untouched. Returns how many queue reads were attempted. */
+  function failQueueReads(env: NodeJS.ProcessEnv, code: string, times: number): { reads: () => number; restore: () => void } {
+    const real = fs.readFileSync;
+    let reads = 0;
+    mock.method(fs, 'readFileSync', (...args: Parameters<typeof real>) => {
+      if (String(args[0]) === queuePath(env)) {
+        reads += 1;
+        if (reads <= times) throw Object.assign(new Error(`${code}: resource busy or locked, read '${String(args[0])}'`), { code });
+      }
+      return (real as (...a: unknown[]) => unknown)(...args);
+    });
+    syncBuiltinESMExports();
+    return { reads: () => reads, restore: () => { mock.restoreAll(); syncBuiltinESMExports(); } };
+  }
+
+  const asideFiles = (env: NodeJS.ProcessEnv): string[] => readdirSync(dirname(queuePath(env))).filter((f) => f.includes('.unreadable-'));
+
+  it('a transient read error (Defender, the indexer) is retried and never resets the queue', () => {
+    const { dir, env } = makeHome();
+    let failing: { reads: () => number; restore: () => void } | undefined;
+    try {
+      for (let i = 0; i < 3; i += 1) appendWake('signal', `task:${i}`, `signal: ${i} done`, env);
+      const before = readQueue(env);
+      failing = failQueueReads(env, 'EBUSY', 2);
+      const q = readQueue(env);
+      assert.ok(failing.reads() >= 3, 'the read was retried');
+      assert.deepEqual(q, before, 'seq, generation and rows are exactly as stored');
+      failing.restore();
+      assert.deepEqual(asideFiles(env), [], 'nothing was moved aside');
+    } finally {
+      failing?.restore();
+      cleanup(dir);
+    }
+  });
+
+  it('a read error that never clears is thrown as it is, and the queue file stays where it is', () => {
+    const { dir, env } = makeHome();
+    try {
+      appendWake('signal', 'task:1', 'signal: 1 done', env);
+      const failing = failQueueReads(env, 'EBUSY', Infinity);
+      try {
+        assert.throws(() => readQueue(env), /EBUSY/);
+        assert.throws(() => appendWake('signal', 'task:2', 'signal: 2 done', env), /EBUSY/);
+      } finally {
+        failing.restore();
+      }
+      assert.deepEqual(asideFiles(env), []);
+      assert.deepEqual(readQueue(env).rows.map((r) => r.reason), ['signal: 1 done']);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('digit runs in a corrupt file that are not safe integers never become counters', () => {
+    const { dir, env } = makeHome();
+    try {
+      appendWake('signal', 'task:1', 'signal: 1 done', env);
+      writeFileSync(queuePath(env), `{"seq":${'9'.repeat(400)},"generation":99999999999999999999,"announced":${Date.now() * 100},"rows":[{"seq":57,"kind":"sig`);
+      const reset = readQueue(env);
+      assert.ok(Number.isSafeInteger(reset.seq) && Number.isSafeInteger(reset.generation), 'counters are safe integers');
+      assert.ok(reset.seq > 57 && reset.seq < Date.now() * 10);
+      const row = appendWake('signal', 'task:2', 'signal: 2 done', env);
+      assert.equal(row.seq, reset.seq + 1, 'a counter that can still count');
+      const q = readQueue(env);
+      assert.deepEqual(q.rows.map((r) => r.seq), [reset.seq, reset.seq + 1], 'no row was dropped as unusable');
+      assert.match(ackWakes(57, 40, env), /Acknowledged nothing/);
+      assert.equal(readQueue(env).rows.length, 2);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a failed write of the reset leaves a queue file behind, and the next read finishes the reset', () => {
+    const { dir, env } = makeHome();
+    const real = fs.writeFileSync;
+    try {
+      appendWake('signal', 'task:1', 'signal: 1 done', env);
+      writeFileSync(queuePath(env), '{ not json');
+      let failed = 0;
+      mock.method(fs, 'writeFileSync', (...args: Parameters<typeof real>) => {
+        if (String(args[0]).startsWith(queuePath(env)) && String(args[0]).endsWith('.tmp')) {
+          failed += 1;
+          throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        }
+        return (real as (...a: unknown[]) => unknown)(...args);
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.throws(() => readQueue(env), /ENOSPC/);
+      } finally {
+        mock.restoreAll();
+        syncBuiltinESMExports();
+      }
+      assert.equal(failed, 1);
+      assert.ok(existsSync(queuePath(env)), 'a queue file is still in place');
+      assert.ok(asideFiles(env).length >= 1, 'the old contents were kept aside');
+      const q = readQueue(env);
+      assert.equal(q.rows.length, 1);
+      assert.match(q.rows[0]!.reason, /could not be read.*unreadable-/);
+      assert.ok(q.seq > 1 && q.seq === q.rows[0]!.seq);
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+      cleanup(dir);
+    }
+  });
+
+  for (const [name, content] of [
+    ['a truncated file whose counters can be read', '{"seq":57,"generation":40,"announced":40,"rows":[{"seq":57,"kind":"signal","key":"k","reas'],
+    ['a file with nothing readable in it', '\u0000\u0000\u0000 garbage'],
+  ] as const) {
+    it(`after a real corruption reset (${name}), a stale ack never deletes the new rows`, () => {
+      const { dir, env } = makeHome();
+      try {
+        appendWake('signal', 'task:1', 'signal: 1 done', env);
+        writeFileSync(queuePath(env), content);
+        const reset = readQueue(env);
+        assert.equal(reset.rows.length, 1);
+        assert.match(reset.rows[0]!.reason, /could not be read.*unreadable-/);
+        // The lead had drained through 57 under generation 40, then the watcher kept appending.
+        for (let i = 2; i <= 5; i += 1) appendWake('signal', `task:${i}`, `signal: ${i} done`, env);
+        const before = readQueue(env).rows.map((r) => r.reason);
+        assert.equal(before.length, 5);
+        const stale = ackWakes(57, 40, env);
+        assert.deepEqual(readQueue(env).rows.map((r) => r.reason), before, `the old ack consumed nothing: ${stale}`);
+        assert.match(stale, /Acknowledged nothing/);
+        // A current drain still acknowledges everything.
+        const d = drainWakes(env);
+        assert.match(ackWakes(d.through, d.generation, env), /queue is empty/);
+      } finally {
+        cleanup(dir);
+      }
+    });
+  }
 });
 
 describe('session lock', () => {
