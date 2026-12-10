@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { basename } from 'node:path';
 import { sleepSync } from './fsx.ts';
 
 export interface RunResult {
@@ -16,7 +17,38 @@ export interface RunOptions {
   timeoutMs?: number;
   /** Variables removed from the environment the command gets. */
   unset?: readonly string[];
+  /** Text written to the command's standard input. */
+  input?: string;
 }
+
+/**
+ * Where git looks for hooks when amigo runs it: nowhere. A crew member can write the clone's shared config from any of its
+ * worktrees (git config core.hooksPath ...), so a hook folder it names must never run in amigo's own process.
+ */
+const NO_HOOKS = process.platform === 'win32' ? 'NUL' : '/dev/null';
+
+/** Config every git call amigo makes carries: no hooks, no file system monitor (a program named in config). `-c` outranks every config file. */
+export const SAFE_GIT_CONFIG: readonly (readonly [string, string])[] = [
+  ['core.hooksPath', NO_HOOKS],
+  ['core.fsmonitor', 'false'],
+];
+
+/** The leading arguments that put SAFE_GIT_CONFIG on one git command line. */
+export const SAFE_GIT_ARGS: readonly string[] = SAFE_GIT_CONFIG.flatMap(([k, v]) => ['-c', `${k}=${v}`]);
+
+/** `env` plus SAFE_GIT_CONFIG as environment config, for a program that runs git itself (treehouse, no-mistakes); keeps any GIT_CONFIG_* pairs already there. */
+export function safeGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const have = Number.parseInt(env.GIT_CONFIG_COUNT ?? '', 10);
+  const n = Number.isInteger(have) && have > 0 ? have : 0;
+  const out: NodeJS.ProcessEnv = { ...env, GIT_CONFIG_COUNT: String(n + SAFE_GIT_CONFIG.length) };
+  SAFE_GIT_CONFIG.forEach(([k, v], i) => {
+    out[`GIT_CONFIG_KEY_${n + i}`] = k;
+    out[`GIT_CONFIG_VALUE_${n + i}`] = v;
+  });
+  return out;
+}
+
+const isGit = (cmd: string): boolean => /^git(\.exe)?$/i.test(basename(cmd));
 
 /** The environment a command gets: this process's, plus opts.env, minus opts.unset. */
 function commandEnv(opts: RunOptions): NodeJS.ProcessEnv | undefined {
@@ -27,13 +59,14 @@ function commandEnv(opts: RunOptions): NodeJS.ProcessEnv | undefined {
 }
 
 export function run(cmd: string, args: string[], opts: RunOptions = {}): RunResult {
-  const r = spawnSync(cmd, args, {
+  const r = spawnSync(cmd, isGit(cmd) ? [...SAFE_GIT_ARGS, ...args] : args, {
     encoding: 'utf8',
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
     ...(commandEnv(opts) ? { env: commandEnv(opts) } : {}),
     ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}),
+    ...(opts.input !== undefined ? { input: opts.input } : {}),
   });
   const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
   const error = timedOut ? new Error(`${cmd} ${args[0] ?? ''} timed out after ${(opts.timeoutMs ?? 0) / 1000}s`.replace('  ', ' ')) : r.error;

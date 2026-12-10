@@ -1,9 +1,9 @@
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveExecutable, spawnSyncShim } from './command.ts';
-import { assertWorktreeIntact, findAdminDir, samePath, worktreeRun } from './git.ts';
+import { assertConfigSafe, assertWorktreeIntact, findAdminDir, samePath, worktreeRun } from './git.ts';
 import { worktreePoolDir } from './paths.ts';
-import { run, type RunResult } from './proc.ts';
+import { run, safeGitEnv, type RunResult } from './proc.ts';
 
 /** How long one treehouse or fetch call may take. */
 const TOOL_TIMEOUT_MS = 5 * 60_000;
@@ -29,7 +29,8 @@ export const poolRoot = (env: NodeJS.ProcessEnv): string => env.TREEHOUSE_ROOT |
 function runTreehouse(args: string[], cwd: string, env: NodeJS.ProcessEnv): RunResult {
   const file = treehousePath(env);
   if (!file) throw new Error('treehouse is not installed: amigo takes every worktree from its pool. Install it from https://github.com/kunchenguid/treehouse, then try again.');
-  const toolEnv = { ...env, TREEHOUSE_ROOT: poolRoot(env) };
+  // treehouse runs git in the pool's worktrees, whose shared config a crew member can write: its git carries amigo's safe config too.
+  const toolEnv = safeGitEnv({ ...env, TREEHOUSE_ROOT: poolRoot(env) });
   const r = spawnSyncShim(file, args, { cwd, env: toolEnv, encoding: 'utf8', windowsHide: true, timeout: TOOL_TIMEOUT_MS });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
 }
@@ -85,6 +86,7 @@ export interface Leased {
  * not isolated stays leased, named in the error, for the Boss to inspect; any other failure returns it to the pool.
  */
 export function leaseWorktree(clone: string, taskId: string, branch: string, env: NodeJS.ProcessEnv, from?: string): Leased {
+  assertConfigSafe(['-C', clone], clone);
   if (run('git', ['-C', clone, 'rev-parse', '--verify', '--quiet', 'HEAD']).status !== 0) {
     throw new Error(`${clone} has no commit yet (unborn HEAD), so there is nothing to branch a worktree from. Make one commit in the project's origin, then spawn again.`);
   }

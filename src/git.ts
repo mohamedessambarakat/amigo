@@ -63,8 +63,53 @@ export function assertWorktreeIntact(repo: string, worktree: string, adminDir?: 
   if (back === null || !samePath(back, dotGit)) throw bad('its git dir belongs to another worktree');
 }
 
-/** Options for every git call amigo makes inside a crew member's worktree: the file system monitor (a program named in config) stays off. */
-const WORKTREE_GIT = ['-c', 'core.fsmonitor=false'];
+/**
+ * Config keys that name a program git runs when amigo uses the repo, and that `-c` cannot switch off (core.hooksPath and
+ * core.fsmonitor can: every git call amigo makes carries them, see SAFE_GIT_CONFIG). Matched against the lower-cased key.
+ */
+const PROGRAM_KEYS = [
+  /^core\.(sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand)$/,
+  /^(difftool|mergetool|browser|man)\..+\.cmd$/,
+  /^credential\.(.+\.)?helper$/,
+  /^diff\.external$/,
+  /^diff\..+\.(command|textconv)$/,
+  /^filter\..+\.(clean|smudge|process)$/,
+  /^merge\..+\.driver$/,
+  /^gpg\.(.+\.)?program$/,
+  /^gpg\.ssh\.defaultkeycommand$/,
+  /^sequence\.editor$/,
+  /^web\.browser$/,
+  /^remote\..+\.(uploadpack|receivepack|vcs)$/,
+  /^(include|includeif\..+)\.path$/, // pulls in a file that can set any of the above
+];
+
+/**
+ * Why git must not run in the repo whose git arguments are `gitArgs`, or null when its own config (the shared <clone>/.git/config,
+ * and a worktree's config.worktree) is safe. A crew member can write that config from any worktree, and the keys in PROGRAM_KEYS
+ * make git run a program, as amigo's lead, the next time amigo checks out, merges, diffs or fetches there. Names the key.
+ */
+export function configProblem(gitArgs: string[], where: string): string | null {
+  const r = run('git', [...gitArgs, 'config', '--list', '--show-scope', '-z']);
+  if (r.error || r.status !== 0) return `could not read the git config of ${where} (${(r.error?.message || r.stderr || r.stdout).trim()}); refusing to run git there`;
+  const tokens = r.stdout.split('\0');
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    if (tokens[i] !== 'local' && tokens[i] !== 'worktree') continue;
+    const key = (tokens[i + 1] as string).split('\n')[0] as string;
+    if (PROGRAM_KEYS.some((re) => re.test(key.toLowerCase()))) {
+      return `refusing to run git in ${where}: its git config sets ${key}, which makes git run a program as the lead (a crew member can write that config from its worktree). Inspect it, remove it with \`git -C "${where}" config --unset-all ${key}\` (or edit ${tokens[i] === 'worktree' ? 'config.worktree' : '.git/config'}), then try again. Nothing was run.`;
+    }
+  }
+  return null;
+}
+
+/** Throws configProblem's refusal. `gitArgs` are the leading git arguments that select the repo (-C <dir>, or --git-dir and --work-tree). */
+export function assertConfigSafe(gitArgs: string[], where: string): void {
+  const problem = configProblem(gitArgs, where);
+  if (problem) throw new Error(problem);
+}
+
+/** configProblem for the clone itself. */
+export const cloneConfigProblem = (clone: string): string | null => configProblem(['-C', clone], clone);
 
 /**
  * The git dir `git worktree add` made for a worktree, found from the repo's own records (each <common>/worktrees/<name>/gitdir
@@ -95,8 +140,8 @@ export function findAdminDir(repo: string, worktree: string): string {
  * A "worktree" that is the repo itself is trusted and found the usual way.
  */
 export function worktreeGitArgs(repo: string, worktree: string, args: string[], adminDir?: string): string[] {
-  if (samePath(repo, worktree)) return ['-C', worktree, ...WORKTREE_GIT, ...args];
-  return ['-C', worktree, `--git-dir=${adminDir ?? findAdminDir(repo, worktree)}`, `--work-tree=${worktree}`, ...WORKTREE_GIT, ...args];
+  if (samePath(repo, worktree)) return ['-C', worktree, ...args];
+  return ['-C', worktree, `--git-dir=${adminDir ?? findAdminDir(repo, worktree)}`, `--work-tree=${worktree}`, ...args];
 }
 
 export interface WorktreeOptions extends RunOptions {
@@ -104,10 +149,11 @@ export interface WorktreeOptions extends RunOptions {
   gitDir?: string;
 }
 
-/** Run git in a crew member's worktree, after assertWorktreeIntact (a tamper alarm). The one door for every git call there. */
+/** Run git in a crew member's worktree, after assertWorktreeIntact (a tamper alarm) and assertConfigSafe. The one door for every git call there. */
 export function worktreeRun(repo: string, worktree: string, args: string[], opts: WorktreeOptions = {}): RunResult {
   const { gitDir, ...runOpts } = opts;
   assertWorktreeIntact(repo, worktree, gitDir);
+  assertConfigSafe(worktreeGitArgs(repo, worktree, [], gitDir), worktree);
   return run('git', worktreeGitArgs(repo, worktree, args, gitDir), runOpts);
 }
 
@@ -115,6 +161,7 @@ export function worktreeRun(repo: string, worktree: string, args: string[], opts
 export function worktreeGit(repo: string, worktree: string, args: string[], opts: WorktreeOptions = {}): string {
   const { gitDir, ...runOpts } = opts;
   assertWorktreeIntact(repo, worktree, gitDir);
+  assertConfigSafe(worktreeGitArgs(repo, worktree, [], gitDir), worktree);
   return runOrThrow('git', worktreeGitArgs(repo, worktree, args, gitDir), runOpts);
 }
 
