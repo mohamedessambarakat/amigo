@@ -114,7 +114,7 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.Pro
  * own clone: fix commits land on top of this HEAD, but its rebase step and its CI monitor (after a conflict, or when the branch falls
  * behind) push a head that does not descend from it. So after a fetch the live head must be what origin has for the branch, and it
  * must be this HEAD, descend from it, or contain its content (merging HEAD into it changes nothing, as with a clean rebase); else
- * no-mistakes itself must report a run of this branch for this PR that pushed that head (a rebase that resolved conflicts). Never
+ * no-mistakes itself must report a run of this branch for this PR whose head_sha is that head (a rebase that resolved conflicts). Never
  * a head amigo could not tie to this task.
  */
 function pipelineHeadProblem(t: Task, url: string, head: string, live: string, fetchProblem: string | null, env: NodeJS.ProcessEnv): string | null {
@@ -138,81 +138,98 @@ function pipelineHeadProblem(t: Task, url: string, head: string, live: string, f
   return `the PR head ${live.slice(0, 12)} does not descend from your HEAD ${head.slice(0, 12)} and does not contain its content, and no-mistakes does not vouch for it (${ran.why}). ${tail}`;
 }
 
-/** What `no-mistakes axi status` says about the live head: vouched (a run of this branch for this PR pushed it), unreadable (no answer), or a run that did not (other: it pushed another head, none: no run). */
+/** What `no-mistakes axi status` says about the live head: vouched (a run of this branch for this PR has it as its head_sha), unreadable (no answer), or a run that does not (other: its head_sha is another head, none: no run). */
 export interface PipelineCheck {
   state: 'vouched' | 'unreadable' | 'other' | 'none';
   why: string;
 }
 
-/** The runs of this task's branch for this PR in `no-mistakes axi status` (run in the worktree), or why they cannot be read. */
-type PipelineRuns = { problem: string } | { status: { stdout: string }; mine: NmRun[] };
+/** The runs of this task's branch in `no-mistakes axi status` (run in the worktree), newest first, or why they cannot be read. */
+type PipelineRuns = { problem: string } | { status: { stdout: string }; branchRuns: NmRun[] };
 
-function pipelineRuns(t: Task, url: string, env: NodeJS.ProcessEnv): PipelineRuns {
+function pipelineRuns(t: Task, env: NodeJS.ProcessEnv): PipelineRuns {
   const status = t.worktree && existsSync(t.worktree) ? runNoMistakes(['axi', 'status'], t.worktree, env) : null;
   if (!status) return { problem: 'no-mistakes could not be run in the worktree' };
   if (!status.ok) return { problem: `no-mistakes axi status failed: ${status.said}` };
   const runs = parseNmStatus(status.stdout);
   if (!runs.length) return { problem: 'no-mistakes axi status printed no runs amigo can read' };
-  return { status, mine: runs.filter((r) => r.branch === t.branch && r.pr === url).slice(0, 5) };
+  return { status, branchRuns: runs.filter((r) => r.branch === t.branch).slice(0, 10) };
 }
 
 /**
- * The head a run pushed and the status text that describes that run. The table shape has only a short sha and no steps: the run is
- * read by id, and an id that is not a plain token, or starts like an option, is never passed on.
+ * One run's head_sha (the pipeline's current head for the run, not necessarily what it pushed), its PR and the status text that
+ * describes it. The table shape has only a short sha and no steps: the run is read by id, and an id that is not a plain token, or
+ * starts like an option, is never passed on.
  */
-function runDetail(run: NmRun, status: { stdout: string }, t: Task, env: NodeJS.ProcessEnv): { sha?: string; text: string } {
-  if (run.headSha) return { sha: run.headSha, text: status.stdout };
+function runDetail(run: NmRun, status: { stdout: string }, t: Task, env: NodeJS.ProcessEnv): { sha?: string; pr?: string; text: string } {
+  if (run.headSha) return { sha: run.headSha, pr: run.pr, text: status.stdout };
   if (!run.id || !/^[0-9A-Za-z][0-9A-Za-z_-]*$/.test(run.id)) return { text: '' };
   const detail = runNoMistakes(['axi', 'status', '--run', run.id], t.worktree as string, env);
   if (!detail?.ok) return { text: '' };
-  return { sha: parseNmStatus(detail.stdout).find((r) => r.id === run.id)?.headSha, text: detail.stdout };
+  const own = parseNmStatus(detail.stdout).find((r) => r.id === run.id);
+  return { sha: own?.headSha, pr: own?.pr ?? run.pr, text: detail.stdout };
 }
 
-/** Ask no-mistakes (run in the worktree) whether a run of this branch for this PR pushed `live`. Fails closed. */
+/** Ask no-mistakes (run in the worktree) whether a run of this branch for this PR has `live` as its head_sha. Fails closed. */
 export function pipelineHeadCheck(t: Task, url: string, live: string, env: NodeJS.ProcessEnv): PipelineCheck {
-  const read = pipelineRuns(t, url, env);
+  const read = pipelineRuns(t, env);
   if ('problem' in read) return { state: 'unreadable', why: read.problem };
-  for (const run of read.mine) {
+  const mine = read.branchRuns.filter((r) => r.pr === url).slice(0, 5);
+  for (const run of mine) {
     if (runDetail(run, read.status, t, env).sha === live) return { state: 'vouched', why: 'a run of this branch pushed it' };
   }
-  return read.mine.length
+  return mine.length
     ? { state: 'other', why: `its runs of ${t.branch} for this PR pushed another head` }
     : { state: 'none', why: `it reports no run of ${t.branch} for this PR` };
 }
 
-/** What no-mistakes shows for the head about to be merged: a refusal (why), or a run for it (reviewed: its status says review passed). */
-export type ReviewProof = { ok: false; why: string } | { ok: true; reviewed: boolean; why: string };
+/** What no-mistakes shows for the head about to be merged: a refusal, or the run that passed (why names it). */
+export type ReviewProof = { ok: boolean; why: string };
 
 const PASSED_RUN = new Set(['completed', 'running', 'checks_passed', 'handed_off']);
 const PASSED_OUTCOME = new Set(['passed', 'checks_passed', 'handed_off']);
+/** The steps that must be completed: review, and the push and the PR that follow testing, so a run still going has not passed before it has tested and pushed. */
+const REQUIRED_STEPS = ['review', 'push', 'pr'];
 const norm = (v: string): string => v.toLowerCase().replace(/-/g, '_');
 
 /**
- * Did the no-mistakes pipeline run and pass for exactly `head`? The newest run of this branch for this PR that pushed that head must
- * be one that is not failed or cancelled, whose `outcome:` (when it has one) is a clean pass (passed, checks-passed, handed-off;
- * passed-with-override and passed-with-skips are not), with no failed step and its review step completed (not skipped, not parked at a
- * gate). A status with no steps table cannot say whether review passed: then a run for this exact head is all that is proven, and
- * the answer says so (reviewed: false). Unreadable or non-matching status refuses.
+ * Did the no-mistakes pipeline run and pass for exactly `head`? Of the runs of this branch (any PR) the newest one whose head_sha is
+ * `head` is the run that counts: it must be for this PR (a newer failed run of the same head with another PR, or none, blocks), and
+ * its own block of the status (found by its id) must show a status that is not failed or cancelled, a clean `outcome:` (passed,
+ * checks-passed, handed-off; passed-with-override and passed-with-skips are not; a run still going may have none yet), a steps table,
+ * no failed step, and the review, push and pr steps completed. A run that is not listed, or a status missing its status line, its steps
+ * table or its block, refuses: the format may have changed, and a refusal is the safe answer. Status lists only the newest runs across
+ * all branches when the worktree is on no branch, so a task's run can be missing from it.
+ *
+ * What this does not prove: `review: completed` also follows a crew's own `--yes` or `respond --action approve`, explicit
+ * `--skip=test` or `--skip=document` still show passed, and review may have approved an earlier head of the same run.
  */
 export function pipelineReviewProof(t: Task, url: string, head: string, env: NodeJS.ProcessEnv): ReviewProof {
-  const read = pipelineRuns(t, url, env);
+  const read = pipelineRuns(t, env);
   if ('problem' in read) return { ok: false, why: read.problem };
-  if (!read.mine.length) return { ok: false, why: `no-mistakes reports no run of ${t.branch} for this PR` };
-  for (const run of read.mine) {
-    const { sha, text } = runDetail(run, read.status, t, env);
+  const short = head.slice(0, 12);
+  for (const run of read.branchRuns) {
+    const { sha, pr, text } = runDetail(run, read.status, t, env);
     if (sha !== head) continue;
-    const state = parseNmRunState(text);
     const named = `run ${run.id ?? '(no id)'}`;
-    if (state.status && !PASSED_RUN.has(norm(state.status))) return { ok: false, why: `its ${named} for this head is ${state.status}, not passed` };
-    if (state.outcome && !PASSED_OUTCOME.has(norm(state.outcome))) return { ok: false, why: `its ${named} for this head did not pass cleanly: its outcome is ${state.outcome}` };
+    if (pr !== url) return { ok: false, why: `its newest run of ${t.branch} at this head (${run.id ?? 'no id'}) is for ${pr || 'no PR'}, not ${url}` };
+    const state = run.id ? parseNmRunState(text, run.id) : null;
+    if (!state) return { ok: false, why: `its status has no block for ${named}, so its state cannot be read` };
+    if (!state.status) return { ok: false, why: `its ${named} printed no status line, so its state cannot be read` };
+    if (!PASSED_RUN.has(norm(state.status))) return { ok: false, why: `its ${named} is ${state.status}, not passed` };
+    const going = norm(state.status) === 'running';
+    if (!state.outcome && !going) return { ok: false, why: `its ${named} is ${state.status} but printed no outcome line, so its state cannot be read` };
+    if (state.outcome && !PASSED_OUTCOME.has(norm(state.outcome))) return { ok: false, why: `its ${named} did not pass cleanly: its outcome is ${state.outcome}` };
     const steps = Object.entries(state.steps);
-    if (!steps.length) return { ok: true, reviewed: false, why: `a run for this head exists (${named}), but its status does not say whether review passed` };
+    if (!steps.length) return { ok: false, why: `its ${named} printed no steps table, so amigo cannot tell whether review passed (the status format may have changed)` };
     const failed = steps.find(([, v]) => norm(v) === 'failed');
-    if (failed) return { ok: false, why: `its ${named} for this head has a failed ${failed[0]} step` };
-    if (state.steps.review !== 'completed') return { ok: false, why: `its ${named} for this head has not completed review: its review step is ${state.steps.review ?? 'missing'}` };
-    return { ok: true, reviewed: true, why: `review passed for head ${head.slice(0, 12)} (${named})` };
+    if (failed) return { ok: false, why: `its ${named} has a failed ${failed[0]} step` };
+    for (const step of REQUIRED_STEPS) {
+      if (state.steps[step] !== 'completed') return { ok: false, why: `its ${named} has not finished: its ${step} step is ${state.steps[step] ?? 'missing'}` };
+    }
+    return { ok: true, why: `review passed for head ${short} (${named})` };
   }
-  return { ok: false, why: `no-mistakes reports a run of ${t.branch} for this PR, but it pushed another head than ${head.slice(0, 12)}` };
+  return { ok: false, why: `no-mistakes lists no run of ${t.branch} that is at head ${short}, so the run could not be found (a worktree on no branch lists only the newest runs of all branches)` };
 }
 
 export interface Landed {

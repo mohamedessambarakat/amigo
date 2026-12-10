@@ -115,7 +115,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     if (!proof.ok) {
       throw new Error(`refusing a yolo self-merge of ${id}: no-mistakes does not show a passed review for head ${checks.head.slice(0, 12)} (${proof.why}). Ask the Boss; if the Boss says "merge it", run \`amigo merge ${id} --boss\`. Nothing was merged.`);
     }
-    reviewLine = proof.reviewed ? `no-mistakes: ${proof.why}` : `no-mistakes: ${proof.why}, so only the run's existence for this exact head was checked`;
+    reviewLine = `no-mistakes: ${proof.why}`;
   }
   // Not a waivable check: secret-looking files refuse even on the Boss's word, in the final files and in every commit, whatever
   // the method (a merge queue can pick its own). The lists are pinned to the base and head commits verified above, and the PR is
