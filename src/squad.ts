@@ -55,6 +55,7 @@ import {
   requireTask,
   runnerAlive,
   saveTask,
+  spawningClaims,
   type Task,
 } from './tasks.ts';
 import { leaseWorktree } from './worktree.ts';
@@ -215,18 +216,31 @@ function registeredProject(name: string, env: NodeJS.ProcessEnv): Project {
   return project;
 }
 
+/** The branch a project task takes: named after it, and one no open crew member, no crew member being set up and no existing branch holds. */
+function freeBranchFor(project: Project, input: SpawnInput, title: string, env: NodeJS.ProcessEnv): string {
+  const repo = project.path;
+  const taken = new Set([
+    ...listTasks(env).flatMap((t) => (t.status !== 'closed' && t.repo === repo && t.branch ? [t.branch] : [])),
+    ...spawningClaims(env).flatMap((c) => (c.repo === repo && c.branch ? [c.branch] : [])),
+  ]);
+  return freeBranch(repo, branchName(input.kind === 'survey' ? 'survey' : (input.type as string), title), taken, env);
+}
+
 /**
- * Claim a new crew member's folder, and with it its number, and return its id. This is the one part of a spawn that holds the queue
- * lock (as drain and `amigo remove` do), and it only reads the tasks folder and makes one folder, so it stays short: two spawns
- * with different titles used to read the same "next number" and both took it, and a remove could unregister the project in the
- * moment before a spawn that had already found it wrote its task. Inside the lock the project is looked up again (a remove that
- * ran first leaves the spawn a clean "Unknown project"), and the claimed folder is marked as being set up, so a remove that runs
- * next still counts the crew member as open (see spawningIn). The slow work after it, leasing a worktree, fetching, starting the
- * agent, stays outside the lock. Nothing that holds the queue lock calls spawnMember (drain does not), so this cannot deadlock.
+ * Claim a new crew member's folder, and with it its number and branch, and return them. This is the one part of a spawn that holds
+ * the queue lock (as drain and `amigo remove` do), and it only reads the tasks folder, lists branches and makes one folder, so it
+ * stays short. Without it, two spawns with different titles both took the same "next number", two with the same title both took the
+ * same branch (the first's task did not exist yet to hold it), and a remove could unregister the project in the moment before a
+ * spawn that had already found it wrote its task. Inside the lock the project is looked up again (a remove that ran first leaves
+ * the spawn a clean "Unknown project"), and the claimed folder is marked with its project and branch, so a remove that runs next
+ * still counts the crew member as open and a spawn that runs next sees the branch as taken (see spawningClaims). The slow work
+ * after it, leasing a worktree, fetching, starting the agent, stays outside the lock. Nothing that holds the queue lock calls
+ * spawnMember (drain does not), so this cannot deadlock.
  */
-function claimMember(itemId: string | undefined, title: string, projectName: string | null, env: NodeJS.ProcessEnv): string {
+function claimMember(itemId: string | undefined, title: string, planned: Project | null, input: SpawnInput, env: NodeJS.ProcessEnv): { id: string; branch: string | null } {
   return withLock(lockPath('queue', env), () => {
-    if (projectName) registeredProject(projectName, env);
+    const project = planned ? registeredProject(planned.name, env) : null;
+    const branch = project ? freeBranchFor(project, input, title, env) : null;
     let id = itemId ?? newId(title, nextMemberNumber(env));
     if (itemId) {
       if (!claimTaskDir(id, env)) throw new Error(`A task named ${id} already exists (see amigo status ${id})`);
@@ -237,8 +251,8 @@ function claimMember(itemId: string | undefined, title: string, projectName: str
         id = newId(title, nextMemberNumber(env));
       }
     }
-    markSpawning(id, projectName, env);
-    return id;
+    markSpawning(id, { project: project?.name ?? null, repo: project?.path ?? null, branch }, env);
+    return { id, branch };
   });
 }
 
@@ -289,18 +303,22 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     if (sections.contractMode !== mode) throw new Error(`The brief's delivery contract says mode=${sections.contractMode}, but ${input.project} is registered as ${mode}. Write the brief for ${mode}, or change the project's mode (amigo add ... --mode).`);
   }
   const title = input.title?.trim() || sections?.title?.trim() || titleOf(sections ? sections.intent : input.brief);
-  // A build or survey works on the project's clone, on a branch named after the task (fix/sidebar-alignment): both are settled
-  // before any folder is made. A name an open task or an existing branch holds gets -2, -3...
+  // A build or survey works on the project's clone, on a branch named after the task (fix/sidebar-alignment). A name an open task, a
+  // crew member being set up or an existing branch holds gets -2, -3...
   let project: Project | null = null;
   let branch: string | null = null;
   if (!input.review && !input.scratch) {
     project = registeredProject(input.project as string, env);
-    const repo = project.path;
-    const taken = new Set(listTasks(env).flatMap((t) => (t.status !== 'closed' && t.repo === repo && t.branch ? [t.branch] : [])));
-    branch = freeBranch(repo, branchName(input.kind === 'survey' ? 'survey' : (input.type as string), title), taken, env);
+    // A dry run only shows the branch; a real spawn settles it again under the queue lock (see claimMember).
+    if (opts.dryRun) branch = freeBranchFor(project, input, title, env);
   }
   // The number and folder are claimed under the queue lock (see claimMember); a dry run claims nothing.
-  const id = opts.dryRun ? (item ? item.id : newId(title, nextMemberNumber(env))) : claimMember(item?.id, title, project?.name ?? null, env);
+  let id: string;
+  if (opts.dryRun) {
+    id = item ? item.id : newId(title, nextMemberNumber(env));
+  } else {
+    ({ id, branch } = claimMember(item?.id, title, project, input, env));
+  }
   let task: Task;
   let text: string;
   try {

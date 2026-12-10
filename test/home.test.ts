@@ -289,6 +289,24 @@ describe('spawn and the queue lock', () => {
     }
   });
 
+  it('concurrent spawns with the same title get different branches, even while the first is still leasing', async () => {
+    const { dir, env } = makeHome();
+    try {
+      project(dir, env);
+      const slow = { ...env, FAKE_TREEHOUSE_GET_DELAY_MS: '3000' };
+      const brief = "Title: Same words\n## Boss's intent\nSame.\n## amigo spec\nSmall.\n";
+      const first = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], brief);
+      const log = join(dir, 'treehouse.log');
+      for (let i = 0; i < 200 && !(existsSync(log) && /"get","--lease"/.test(readFileSync(log, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 50));
+      assert.match(readFileSync(log, 'utf8'), /"get","--lease"/, 'the first spawn is leasing its worktree, its branch not made yet');
+      const second = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], brief);
+      for (const r of await Promise.all([first, second])) assert.equal(r.code, 0, r.err);
+      assert.deepEqual(listTasks(env).map((t) => t.branch).sort(), ['fix/same-words', 'fix/same-words-2']);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
   it('a remove cannot slip in while a spawn leases its worktree: the claimed crew member counts as open', async () => {
     const { dir, env } = makeHome();
     try {
