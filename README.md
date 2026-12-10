@@ -46,7 +46,7 @@ amigo add https://github.com/me/my-app.git
 amigo add git@github.com:me/website.git --name site --mode direct-PR --yolo --notes "Never touch .env."
 ```
 
-`add` clones the project into `~/.amigo/projects/<name>` and registers your standing posture for it: `--mode no-mistakes` (the default), `direct-PR` or `local-only`; `--yolo` (amigo may merge green work itself; off by default); `--no-ci` (the project has no CI: a PR with no check reported may merge; off by default, because an empty check list is not green, and `--ci` turns it off again); and `--live <folder>`, a folder you run the project from, fast-forwarded after every confirmed merge. Running `add` again with the same name and source updates the entry. Notes are hard rules for every crew member on that project (`amigo note my-app "Use the v2 endpoint."`).
+`add` clones the project into `~/.amigo/projects/<name>` and registers your standing posture for it: `--mode no-mistakes` (the default), `direct-PR` or `local-only`; `--yolo` (amigo may merge green work itself; off by default); `--no-ci` (the project has no CI: a PR with no check reported may merge; off by default, because an empty check list is not green, and `--ci` turns it off again); `--trust-hooks` (the project's own `.claude/settings.json` defines hooks and you confirm them: crew worktrees are then trusted in `~/.claude.json`; without it, or when a crew member changed a `.claude/settings*.json` file, the worktree is not trusted and Claude Code asks you itself, see [Safety](#safety)); and `--live <folder>`, a folder you run the project from, fast-forwarded after every confirmed merge. Running `add` again with the same name and source updates the entry. Notes are hard rules for every crew member on that project (`amigo note my-app "Use the v2 endpoint."`).
 
 amigo never writes to a clone except through `amigo sync` (a fast-forward from origin when that is safe; anything else is reported and left alone), the guarded local-only landing and the refresh after a merge. Each crew member gets a worktree leased from treehouse's pool, checked to be separate from the clone, reset to origin's current default branch, with a new branch. To keep amigo itself up to date with `/updateamigo`, register this folder as the live folder of a project named `amigo`.
 
@@ -104,7 +104,7 @@ amigo: your right hand. Runs the crew.
   amigo install-skill [<agent>] [--remove]          set up your agent CLIs: /amigo for Claude Code (and its T3 Code hook), crew templates for the rest
   amigo brief --agent <name>                        print amigo's instructions and the briefing (what /amigo runs; only inside a session amigo started, or a T3 Code thread)
   amigo add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
-            [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
+            [--trust-hooks | --no-trust-hooks] [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
   amigo projects                                    list registered projects
   amigo remove <project> [--delete-clone [--force]] unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone,
@@ -228,6 +228,8 @@ Give your agent the link to this repository and ask it to set up amigo. Agent, d
 - Crew members cannot run amigo's managing commands (`spawn`, `send`, `control`, `merge`, `land`, `pr-check`, `close`, `add`, `note`, `install-skill`, `inbox`, `wait`, `brief`, `away`, `update` and the rest) or start a session.
 - Crew members run code they wrote (tests, scripts, the no-mistakes pipeline) with your permissions, so a permission mode is not a sandbox. Run them only on projects whose code you would run yourself, or run amigo inside a container or VM.
 - `close` refuses to throw away work that has not landed unless you add `--force`.
+- A crew member can write the clone's shared git config from its worktree. Every git command amigo runs therefore carries `core.hooksPath` (no hooks) and `core.fsmonitor=false`, and amigo refuses to act on a clone or worktree whose config sets a program git would run (`core.sshCommand`, `credential.helper`, `diff.external`, `filter.*`, `merge.*.driver`, `gpg.program`, `include.path` ...), naming the key.
+- amigo trusts a Claude crew member's worktree in `~/.claude.json` only while its `.claude/settings.json` and `.claude/settings.local.json` read the same as on the origin default branch, and only when that branch's own settings define no hooks, or you confirmed them with `amigo add <source> --trust-hooks`. Otherwise the session opens with Claude Code's own trust dialog and the inbox tells you why.
 
 ## Development
 
