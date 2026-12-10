@@ -13,7 +13,7 @@ import { addProject, removeProject, tangleBranch } from './projects.ts';
 import { syncProjects } from './sync.ts';
 import { closeMember } from './close.ts';
 import { addNote, ensureHome, loadConfig, loadProjects } from './config.ts';
-import { resolveId } from './tasks.ts';
+import { crewMember, resolveId } from './tasks.ts';
 import { logHookError } from './fsx.ts';
 import { codeRoot, configPath, home } from './paths.ts';
 import { installSkills, removeSkills } from './skills.ts';
@@ -115,7 +115,7 @@ function timeoutMs(values: { 'timeout-min'?: unknown }): number {
 
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
 // Commands only amigo may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
-const MANAGING = new Set(['away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest']);
+const MANAGING = new Set(['away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
 /** Managing commands a read-only session (another session holds the session lock) may still run; the digest says read-only itself. */
 const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief']);
 const readOnlyOk = (cmd: string, sub: string | undefined): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
@@ -211,8 +211,9 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
     }
     return 0;
   }
-  if (env.AMIGO_TASK && (bare || MANAGING.has(cmd))) {
-    throw new Error(`You are running inside crew member ${env.AMIGO_TASK}: only amigo can ${bare ? 'start a session' : cmd}. Report back with amigo report instead.`);
+  const crew = bare || MANAGING.has(cmd) ? crewMember(env) : null;
+  if (crew) {
+    throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: only amigo can ${bare ? 'start a session' : cmd}. Report back with amigo report instead.`);
   }
   if (MANAGING.has(cmd) && !readOnlyOk(cmd, rest[0])) {
     // One controlling session per home: another Claude session that does not hold the session lock is read-only.
