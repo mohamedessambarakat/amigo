@@ -143,6 +143,60 @@ describe('wake queue', () => {
     }
   });
 
+  it('digit runs in a corrupt file that are not safe integers never become counters', () => {
+    const { dir, env } = makeHome();
+    try {
+      appendWake('signal', 'task:1', 'signal: 1 done', env);
+      writeFileSync(queuePath(env), `{"seq":${'9'.repeat(400)},"generation":99999999999999999999,"announced":${Date.now() * 100},"rows":[{"seq":57,"kind":"sig`);
+      const reset = readQueue(env);
+      assert.ok(Number.isSafeInteger(reset.seq) && Number.isSafeInteger(reset.generation), 'counters are safe integers');
+      assert.ok(reset.seq > 57 && reset.seq < Date.now() * 10);
+      const row = appendWake('signal', 'task:2', 'signal: 2 done', env);
+      assert.equal(row.seq, reset.seq + 1, 'a counter that can still count');
+      const q = readQueue(env);
+      assert.deepEqual(q.rows.map((r) => r.seq), [reset.seq, reset.seq + 1], 'no row was dropped as unusable');
+      assert.match(ackWakes(57, 40, env), /Acknowledged nothing/);
+      assert.equal(readQueue(env).rows.length, 2);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a failed write of the reset leaves a queue file behind, and the next read finishes the reset', () => {
+    const { dir, env } = makeHome();
+    const real = fs.writeFileSync;
+    try {
+      appendWake('signal', 'task:1', 'signal: 1 done', env);
+      writeFileSync(queuePath(env), '{ not json');
+      let failed = 0;
+      mock.method(fs, 'writeFileSync', (...args: Parameters<typeof real>) => {
+        if (String(args[0]).startsWith(queuePath(env)) && String(args[0]).endsWith('.tmp')) {
+          failed += 1;
+          throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        }
+        return (real as (...a: unknown[]) => unknown)(...args);
+      });
+      syncBuiltinESMExports();
+      try {
+        assert.throws(() => readQueue(env), /ENOSPC/);
+      } finally {
+        mock.restoreAll();
+        syncBuiltinESMExports();
+      }
+      assert.equal(failed, 1);
+      assert.ok(existsSync(queuePath(env)), 'a queue file is still in place');
+      assert.ok(asideFiles(env).length >= 1, 'the old contents were kept aside');
+      const q = readQueue(env);
+      assert.equal(q.rows.length, 1);
+      assert.match(q.rows[0]!.reason, /could not be read.*unreadable-/);
+      assert.ok(q.seq > 1 && q.seq === q.rows[0]!.seq);
+    } finally {
+      mock.restoreAll();
+      syncBuiltinESMExports();
+      cleanup(dir);
+    }
+  });
+
   for (const [name, content] of [
     ['a truncated file whose counters can be read', '{"seq":57,"generation":40,"announced":40,"rows":[{"seq":57,"kind":"signal","key":"k","reas'],
     ['a file with nothing readable in it', '\u0000\u0000\u0000 garbage'],
