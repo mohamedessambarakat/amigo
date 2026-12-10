@@ -7,7 +7,7 @@ import { withLock } from './fsx.ts';
 import { assertWorktreeIntact, branchSha, secretRefusal, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
-import { parseNmStatus, runNoMistakes } from './nmdaemon.ts';
+import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
 import { defaultBranch } from './projects.ts';
 import { parsePrUrl, prBindingProblem } from './pr.ts';
 import type { Task } from './tasks.ts';
@@ -144,25 +144,75 @@ export interface PipelineCheck {
   why: string;
 }
 
-/** Ask no-mistakes (run in the worktree) whether a run of this branch for this PR pushed `live`. Fails closed: an id that is not a plain token, or starts like an option, is never passed on. */
-export function pipelineHeadCheck(t: Task, url: string, live: string, env: NodeJS.ProcessEnv): PipelineCheck {
+/** The runs of this task's branch for this PR in `no-mistakes axi status` (run in the worktree), or why they cannot be read. */
+type PipelineRuns = { problem: string } | { status: { stdout: string }; mine: NmRun[] };
+
+function pipelineRuns(t: Task, url: string, env: NodeJS.ProcessEnv): PipelineRuns {
   const status = t.worktree && existsSync(t.worktree) ? runNoMistakes(['axi', 'status'], t.worktree, env) : null;
-  if (!status) return { state: 'unreadable', why: 'no-mistakes could not be run in the worktree' };
-  if (!status.ok) return { state: 'unreadable', why: `no-mistakes axi status failed: ${status.said}` };
+  if (!status) return { problem: 'no-mistakes could not be run in the worktree' };
+  if (!status.ok) return { problem: `no-mistakes axi status failed: ${status.said}` };
   const runs = parseNmStatus(status.stdout);
-  if (!runs.length) return { state: 'unreadable', why: 'no-mistakes axi status printed no runs amigo can read' };
-  const mine = runs.filter((r) => r.branch === t.branch && r.pr === url);
-  for (const run of mine.slice(0, 5)) {
-    let sha = run.headSha;
-    if (!sha && run.id && /^[0-9A-Za-z][0-9A-Za-z_-]*$/.test(run.id)) {
-      const detail = runNoMistakes(['axi', 'status', '--run', run.id], t.worktree as string, env);
-      sha = detail?.ok ? parseNmStatus(detail.stdout).find((r) => r.id === run.id)?.headSha : undefined;
-    }
-    if (sha === live) return { state: 'vouched', why: 'a run of this branch pushed it' };
+  if (!runs.length) return { problem: 'no-mistakes axi status printed no runs amigo can read' };
+  return { status, mine: runs.filter((r) => r.branch === t.branch && r.pr === url).slice(0, 5) };
+}
+
+/**
+ * The head a run pushed and the status text that describes that run. The table shape has only a short sha and no steps: the run is
+ * read by id, and an id that is not a plain token, or starts like an option, is never passed on.
+ */
+function runDetail(run: NmRun, status: { stdout: string }, t: Task, env: NodeJS.ProcessEnv): { sha?: string; text: string } {
+  if (run.headSha) return { sha: run.headSha, text: status.stdout };
+  if (!run.id || !/^[0-9A-Za-z][0-9A-Za-z_-]*$/.test(run.id)) return { text: '' };
+  const detail = runNoMistakes(['axi', 'status', '--run', run.id], t.worktree as string, env);
+  if (!detail?.ok) return { text: '' };
+  return { sha: parseNmStatus(detail.stdout).find((r) => r.id === run.id)?.headSha, text: detail.stdout };
+}
+
+/** Ask no-mistakes (run in the worktree) whether a run of this branch for this PR pushed `live`. Fails closed. */
+export function pipelineHeadCheck(t: Task, url: string, live: string, env: NodeJS.ProcessEnv): PipelineCheck {
+  const read = pipelineRuns(t, url, env);
+  if ('problem' in read) return { state: 'unreadable', why: read.problem };
+  for (const run of read.mine) {
+    if (runDetail(run, read.status, t, env).sha === live) return { state: 'vouched', why: 'a run of this branch pushed it' };
   }
-  return mine.length
+  return read.mine.length
     ? { state: 'other', why: `its runs of ${t.branch} for this PR pushed another head` }
     : { state: 'none', why: `it reports no run of ${t.branch} for this PR` };
+}
+
+/** What no-mistakes shows for the head about to be merged: a refusal (why), or a run for it (reviewed: its status says review passed). */
+export type ReviewProof = { ok: false; why: string } | { ok: true; reviewed: boolean; why: string };
+
+const PASSED_RUN = new Set(['completed', 'running', 'checks_passed', 'handed_off']);
+const PASSED_OUTCOME = new Set(['passed', 'checks_passed', 'handed_off']);
+const norm = (v: string): string => v.toLowerCase().replace(/-/g, '_');
+
+/**
+ * Did the no-mistakes pipeline run and pass for exactly `head`? The newest run of this branch for this PR that pushed that head must
+ * be one that is not failed or cancelled, whose `outcome:` (when it has one) is a clean pass (passed, checks-passed, handed-off;
+ * passed-with-override and passed-with-skips are not), with no failed step and its review step completed (not skipped, not parked at a
+ * gate). A status with no steps table cannot say whether review passed: then a run for this exact head is all that is proven, and
+ * the answer says so (reviewed: false). Unreadable or non-matching status refuses.
+ */
+export function pipelineReviewProof(t: Task, url: string, head: string, env: NodeJS.ProcessEnv): ReviewProof {
+  const read = pipelineRuns(t, url, env);
+  if ('problem' in read) return { ok: false, why: read.problem };
+  if (!read.mine.length) return { ok: false, why: `no-mistakes reports no run of ${t.branch} for this PR` };
+  for (const run of read.mine) {
+    const { sha, text } = runDetail(run, read.status, t, env);
+    if (sha !== head) continue;
+    const state = parseNmRunState(text);
+    const named = `run ${run.id ?? '(no id)'}`;
+    if (state.status && !PASSED_RUN.has(norm(state.status))) return { ok: false, why: `its ${named} for this head is ${state.status}, not passed` };
+    if (state.outcome && !PASSED_OUTCOME.has(norm(state.outcome))) return { ok: false, why: `its ${named} for this head did not pass cleanly: its outcome is ${state.outcome}` };
+    const steps = Object.entries(state.steps);
+    if (!steps.length) return { ok: true, reviewed: false, why: `a run for this head exists (${named}), but its status does not say whether review passed` };
+    const failed = steps.find(([, v]) => norm(v) === 'failed');
+    if (failed) return { ok: false, why: `its ${named} for this head has a failed ${failed[0]} step` };
+    if (state.steps.review !== 'completed') return { ok: false, why: `its ${named} for this head has not completed review: its review step is ${state.steps.review ?? 'missing'}` };
+    return { ok: true, reviewed: true, why: `review passed for head ${head.slice(0, 12)} (${named})` };
+  }
+  return { ok: false, why: `no-mistakes reports a run of ${t.branch} for this PR, but it pushed another head than ${head.slice(0, 12)}` };
 }
 
 export interface Landed {

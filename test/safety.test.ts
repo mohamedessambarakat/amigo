@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadProjects } from '../src/config.ts';
 import { prWatch } from '../src/merge.ts';
 import { renderBrief } from '../src/delivery.ts';
-import { parseNmStatus } from '../src/nmdaemon.ts';
+import { parseNmRunState, parseNmStatus } from '../src/nmdaemon.ts';
 import { codeRoot } from '../src/paths.ts';
 import { verifyMergeable } from '../src/pr.ts';
 import { syncProject } from '../src/sync.ts';
 import { claimTaskDir, getTask, saveTask, type Task } from '../src/tasks.ts';
-import { addOrigin, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubOrigin, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
+import { addOrigin, cleanup, cli, cloneOf, deadPid, fakeGhEnv, ghCalls, git, githubOrigin, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
 
 /** A task record with only what a test needs (the daemon tests seed theirs the same way). */
 function seed(env: NodeJS.ProcessEnv, id: string, patch: Partial<Task> = {}): void {
@@ -203,7 +203,8 @@ describe('a no-mistakes done is judged against the PR the pipeline pushed', () =
       const live = git(p.bare, 'rev-parse', BRANCH).trim();
       assert.notEqual(live, local, 'the pipeline pushed a commit this worktree does not have');
       assert.equal(t.prHead, live, 'the live PR head is what was accepted, never the old local HEAD');
-      const merged = cli(p.env, ['merge', id]);
+      // A yolo self-merge needs the pipeline's passed run for the head it merges.
+      const merged = cli({ ...p.env, AMIGO_NO_MISTAKES: join(codeRoot, 'test', 'fake-no-mistakes.mjs'), FAKE_NM_STATE: 'up', FAKE_NM_RUN: `${BRANCH}|https://github.com/example/repo/pull/7` }, ['merge', id]);
       assert.equal(merged.code, 0, merged.err);
       assert.equal(getTask(id, p.env)?.merge?.head, live);
     } finally {
@@ -267,12 +268,6 @@ describe('a PR with no check reported is not green', () => {
 });
 
 describe('close survives a killed process and a failing tail', () => {
-  /** A pid that is certainly gone. */
-  const deadPid = (): number => {
-    const r = spawnSync(process.execPath, ['-e', '']);
-    return r.pid;
-  };
-
   it('a task left closing by a dead closer is taken over; a live closer, or a reused pid, is told apart', () => {
     const { dir, env } = makeHome();
     try {
@@ -438,7 +433,7 @@ describe('a close taken over never tears out a slot that is no longer the task\'
       assert.equal(done.status, 'done', done.summary);
       // The first close returned the slot and was killed before it recorded that; the pool leased the slot to another task, now on its own branch.
       git(done.worktree as string, 'checkout', '-q', '-b', 'fix/another-task');
-      const dead = spawnSync(process.execPath, ['-e', '']).pid;
+      const dead = deadPid();
       const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
       writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: dead, started: null, previous: 'done' } }));
       const r = cli(p.env, ['close', id]);
@@ -518,7 +513,7 @@ describe('a close taken over never tears out a slot that is no longer the task\'
       const again = cli(p.env, ['report', 'done', DONE, '--task', id]);
       assert.equal(again.code, 0, again.err);
       assert.equal(getTask(id, p.env)?.prHead, live);
-      const merged = cli(p.env, ['merge', id]);
+      const merged = cli({ ...p.env, FAKE_NM_RUN: `${BRANCH}|${URL}` }, ['merge', id]); // a yolo self-merge needs the pipeline's passed run for this head
       assert.equal(merged.code, 0, merged.err);
       assert.equal(getTask(id, p.env)?.merge?.head, live);
     } finally {
@@ -556,7 +551,7 @@ describe('a close taken over never tears out a slot that is no longer the task\'
       assert.equal(getTask(id, p.env)?.prHead, t.prHead, 'nothing was accepted');
       git(t.worktree as string, 'checkout', '-q', '--detach', live);
       assert.equal(cli(p.env, ['report', 'done', DONE, '--task', id]).code, 0);
-      const merged = cli(p.env, ['merge', id]);
+      const merged = cli({ ...p.env, FAKE_NM_RUN: `${BRANCH}|${URL}` }, ['merge', id]); // a yolo self-merge needs the pipeline's passed run for this head
       assert.equal(merged.code, 0, merged.err);
     } finally {
       cleanup(p.dir);
@@ -666,12 +661,6 @@ describe('a PR with no check reported is not green', () => {
 });
 
 describe('close survives a killed process and a failing tail', () => {
-  /** A pid that is certainly gone. */
-  const deadPid = (): number => {
-    const r = spawnSync(process.execPath, ['-e', '']);
-    return r.pid;
-  };
-
   it('a task left closing by a dead closer is taken over; a live closer, or a reused pid, is told apart', () => {
     const { dir, env } = makeHome();
     try {
@@ -837,7 +826,7 @@ describe('a close taken over never tears out a slot that is no longer the task\'
       assert.equal(done.status, 'done', done.summary);
       // The first close returned the slot and was killed before it recorded that; the pool leased the slot to another task, now on its own branch.
       git(done.worktree as string, 'checkout', '-q', '-b', 'fix/another-task');
-      const dead = spawnSync(process.execPath, ['-e', '']).pid;
+      const dead = deadPid();
       const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
       writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: dead, started: null, previous: 'done' } }));
       const r = cli(p.env, ['close', id]);
@@ -939,7 +928,7 @@ describe('a taken-over close and a detached worktree', () => {
       // The slot went on to another task, which detached at that newer main commit.
       git(wt, 'checkout', '-q', '--detach', newer);
       const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
-      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: spawnSync(process.execPath, ['-e', '']).pid, started: null, previous: 'done' } }));
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: deadPid(), started: null, previous: 'done' } }));
       const r = cli(p.env, ['close', id]);
       assert.equal(r.code, 0, r.err);
       assert.match(r.out, /Warning: .*detached at [0-9a-f]{12}.*not this task's.*The Boss should check/);
@@ -964,7 +953,7 @@ describe('a taken-over close and a detached worktree', () => {
       for (const at of [other, git(p.clone, 'rev-parse', 'origin/main').trim()]) {
         git(wt, 'checkout', '-q', '--detach', at);
         const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
-        writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: spawnSync(process.execPath, ['-e', '']).pid, started: null, previous: 'done' } }));
+        writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: deadPid(), started: null, previous: 'done' } }));
         const r = cli(p.env, ['close', id]);
         assert.equal(r.code, 0, r.err);
         assert.match(r.out, /Warning: .*detached at [0-9a-f]{12}.*not this task's.*left alone/);
@@ -981,7 +970,7 @@ describe('a taken-over close and a detached worktree', () => {
 
   const closingByDeadCloser = (p: { env: NodeJS.ProcessEnv }, id: string) => {
     const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
-    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: spawnSync(process.execPath, ['-e', '']).pid, started: null, previous: 'done' } }));
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: deadPid(), started: null, previous: 'done' } }));
   };
   const returns = (p: { dir: string }) => ghCalls(join(p.dir, 'treehouse.log')).filter((c) => c.args[0] === 'return').length;
 
@@ -1023,5 +1012,170 @@ describe('a taken-over close and a detached worktree', () => {
     } finally {
       cleanup(p.dir);
     }
+  });
+});
+
+describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run for the head', () => {
+  const fakeNm = join(codeRoot, 'test', 'fake-no-mistakes.mjs');
+  const NM = BRIEF.replace('write the member output file', 'write the member output file MODE:nmship');
+  const URL = 'https://github.com/example/repo/pull/7';
+  const RUN = `${BRANCH}|${URL}`;
+
+  /** A yolo no-mistakes project with an accepted done. Merges run with `run` (the fake's environment) on top of it. */
+  async function ready(mode = 'no-mistakes') {
+    const p = prProject({ AMIGO_NO_MISTAKES: fakeNm, FAKE_NM_STATE: 'up' }, mode);
+    writeFileSync(p.prFile, JSON.stringify({ ...JSON.parse(openPr('x')), headRefOid: undefined }));
+    const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], mode === 'no-mistakes' ? NM : BRIEF).out);
+    const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
+    assert.equal(t.status, 'done', t.summary);
+    return { p, id, head: git(p.bare, 'rev-parse', BRANCH).trim() };
+  }
+  const merge = (p: { env: NodeJS.ProcessEnv }, id: string, more: NodeJS.ProcessEnv, ...args: string[]) => cli({ ...p.env, ...more }, ['merge', id, ...args]);
+  const REFUSED = /refusing a yolo self-merge of .*: .*Ask the Boss; if the Boss says "merge it", run `amigo merge .* --boss`\. Nothing was merged\./s;
+  const nothingMerged = (p: { env: NodeJS.ProcessEnv; dir: string }, id: string) => {
+    assert.equal(getTask(id, p.env)?.merge, undefined, 'nothing was recorded');
+    assert.equal(ghCalls(join(p.dir, 'gh.log')).find((c) => c.args[1] === 'merge'), undefined, 'gh pr merge never ran');
+  };
+
+  it('refuses when no-mistakes shows no run of the branch for this PR', async () => {
+    const { p, id } = await ready();
+    try {
+      for (const run of [`other/branch|${URL}`, `${BRANCH}|https://github.com/example/repo/pull/8`]) {
+        const r = merge(p, id, { FAKE_NM_RUN: run });
+        assert.notEqual(r.code, 0, run);
+        assert.match(r.err, REFUSED, run);
+        assert.match(r.err, /reports no run of feat\/write-the-file for this PR/, run);
+        nothingMerged(p, id);
+      }
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('refuses a run that pushed another head than the one being merged', async () => {
+    const { p, id } = await ready();
+    try {
+      const r = merge(p, id, { FAKE_NM_RUN: RUN, FAKE_NM_HEAD: 'd'.repeat(40) });
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, REFUSED);
+      assert.match(r.err, /pushed another head/);
+      nothingMerged(p, id);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('refuses when no-mistakes status cannot be read', async () => {
+    const { p, id } = await ready();
+    try {
+      const unreadable = merge(p, id, {}); // the fake fails without FAKE_NM_RUN, as a repo that is not initialized does
+      assert.notEqual(unreadable.code, 0);
+      assert.match(unreadable.err, REFUSED);
+      assert.match(unreadable.err, /no-mistakes axi status failed: error: repo not initialized/);
+      const missing = merge(p, id, { AMIGO_NO_MISTAKES: join(p.dir, 'not-installed.mjs'), FAKE_NM_RUN: RUN });
+      assert.match(missing.err, REFUSED);
+      assert.match(missing.err, /no-mistakes could not be run in the worktree/);
+      nothingMerged(p, id);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('refuses a run that did not pass review: failed, cancelled, skipped or still running review, or an override or skip outcome', async () => {
+    const { p, id } = await ready();
+    try {
+      const cases: [NodeJS.ProcessEnv, RegExp][] = [
+        [{ FAKE_NM_RUN_STATUS: 'failed', FAKE_NM_OUTCOME: 'failed' }, /is failed, not passed/],
+        [{ FAKE_NM_RUN_STATUS: 'cancelled', FAKE_NM_OUTCOME: 'cancelled' }, /is cancelled, not passed/],
+        [{ FAKE_NM_REVIEW: 'skipped' }, /review step is skipped/],
+        [{ FAKE_NM_REVIEW: 'awaiting_approval', FAKE_NM_RUN_STATUS: 'running', FAKE_NM_OUTCOME: 'none' }, /review step is awaiting_approval/],
+        [{ FAKE_NM_OUTCOME: 'passed-with-override' }, /outcome is passed-with-override/],
+        [{ FAKE_NM_OUTCOME: 'passed-with-skips' }, /outcome is passed-with-skips/],
+      ];
+      for (const [more, why] of cases) {
+        const r = merge(p, id, { FAKE_NM_RUN: RUN, ...more });
+        assert.notEqual(r.code, 0, JSON.stringify(more));
+        assert.match(r.err, REFUSED, JSON.stringify(more));
+        assert.match(r.err, why, JSON.stringify(more));
+        nothingMerged(p, id);
+      }
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('merges when a passed run of this branch and PR pushed the head, in either status shape, and a run still in its CI monitor counts', async () => {
+    for (const more of [{}, { FAKE_NM_RUN_MODE: 'table' }, { FAKE_NM_RUN_STATUS: 'running', FAKE_NM_OUTCOME: 'none' }, { FAKE_NM_OUTCOME: 'checks-passed' }]) {
+      const { p, id, head } = await ready();
+      try {
+        const r = merge(p, id, { FAKE_NM_RUN: RUN, ...more });
+        assert.equal(r.code, 0, `${JSON.stringify(more)}: ${r.err}`);
+        assert.match(r.out, /no-mistakes: review passed for head /);
+        assert.match(r.out, /authority: yolo/);
+        assert.equal(getTask(id, p.env)?.merge?.head, head);
+      } finally {
+        cleanup(p.dir);
+      }
+    }
+  });
+
+  it('when status carries no step list, a run for the exact head is the proof, and the merge says so', async () => {
+    const { p, id } = await ready();
+    try {
+      const r = merge(p, id, { FAKE_NM_RUN: RUN, FAKE_NM_STEPS: 'none', FAKE_NM_OUTCOME: 'none' });
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /no-mistakes: a run for this head exists \(run 01FAKERUN\), but its status does not say whether review passed/);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('--boss bypasses the gate, even with no run and unreadable status', async () => {
+    const { p, id, head } = await ready();
+    try {
+      const r = merge(p, id, {}, '--boss');
+      assert.equal(r.code, 0, r.err);
+      assert.equal(getTask(id, p.env)?.merge?.authority, 'boss');
+      assert.equal(getTask(id, p.env)?.merge?.head, head);
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+
+  it('direct-PR yolo has no reviewer and still merges on green CI alone', async () => {
+    const { p, id } = await ready('direct-PR');
+    try {
+      const r = merge(p, id, {});
+      assert.equal(r.code, 0, r.err);
+      assert.doesNotMatch(r.out, /no-mistakes:/);
+      assert.equal(getTask(id, p.env)?.merge?.authority, 'yolo');
+    } finally {
+      cleanup(p.dir);
+    }
+  });
+});
+
+describe('parseNmRunState reads the run\'s own status, steps and outcome', () => {
+  it('ignores a nested block\'s fields and reads the steps table', () => {
+    const text = [
+      'current_branch: feat/x',
+      'run:',
+      '  id: "01REAL"',
+      '  branch: feat/x',
+      '  status: running',
+      '  head_sha: ' + 'a'.repeat(40),
+      '  steps[3]{step,status,findings,duration_ms}:',
+      '    intent,completed,0,4',
+      '    review,completed,0,84272',
+      '    ci,running,0,10',
+      '  branch_sync:',
+      '    id: "01NESTED"',
+      '    status: failed',
+      '    steps[1]{step,status,findings,duration_ms}:',
+      '      review,failed,0,1',
+    ].join('\n');
+    assert.deepEqual(parseNmRunState(text), { status: 'running', steps: { intent: 'completed', review: 'completed', ci: 'running' } });
+    assert.deepEqual(parseNmRunState('run:\n  status: completed\noutcome: passed'), { status: 'completed', outcome: 'passed', steps: {} });
+    assert.deepEqual(parseNmRunState('nothing here'), { steps: {} });
   });
 });

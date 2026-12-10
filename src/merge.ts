@@ -3,7 +3,7 @@ import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
 import { sleep, sleepSync } from './fsx.ts';
 import { secretRefusal } from './git.ts';
-import { fastForwardLive, mergeLocal, pipelineHeadCheck } from './landing.ts';
+import { fastForwardLive, mergeLocal, pipelineHeadCheck, pipelineReviewProof } from './landing.ts';
 import { describePr, mergePinned, parsePrUrl, prBindingProblem, prLandedFiles, readProducers, requiredChecks, verifyMergeable, viewPr, type PrView } from './pr.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
 import { syncProject } from './sync.ts';
@@ -107,6 +107,16 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     const pending = checks.unknownOnly ? ' (GitHub is still computing mergeability: run the merge again shortly)' : '';
     throw new Error(`refusing to merge ${url}${pending}:\n${checks.refusals.map((r) => `  - ${r}`).join('\n')}`);
   }
+  // A yolo self-merge of a no-mistakes build is the pipeline's pass, not the crew member's word: a done line is only text.
+  // The Boss's own "merge it" (--boss) is not gated, and direct-PR and local-only have no pipeline to ask.
+  let reviewLine: string | null = null;
+  if (by === 'yolo' && t.mode === 'no-mistakes') {
+    const proof = pipelineReviewProof(t, url, checks.head, env);
+    if (!proof.ok) {
+      throw new Error(`refusing a yolo self-merge of ${id}: no-mistakes does not show a passed review for head ${checks.head.slice(0, 12)} (${proof.why}). Ask the Boss; if the Boss says "merge it", run \`amigo merge ${id} --boss\`. Nothing was merged.`);
+    }
+    reviewLine = proof.reviewed ? `no-mistakes: ${proof.why}` : `no-mistakes: ${proof.why}, so only the run's existence for this exact head was checked`;
+  }
   // Not a waivable check: secret-looking files refuse even on the Boss's word, in the final files and in every commit, whatever
   // the method (a merge queue can pick its own). The lists are pinned to the base and head commits verified above, and the PR is
   // read again after them: a moved head, base commit or base branch refuses, so they belong to what the merge pins.
@@ -121,6 +131,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     again.baseRefOid !== view.baseRefOid ? `its base ${view.baseRefName} moved from ${view.baseRefOid} to ${again.baseRefOid || 'an unreadable commit'}` : '',
   ].filter(Boolean);
   if (moved.length) throw new Error(`refusing to merge ${url}: ${moved.join(', ')} while its files were read. Nothing was merged; run the merge again.`);
+  if (reviewLine) out.push(reviewLine);
   out.push(`verified: ${url} is open and mergeable, with every unwaived required check reported and every unwaived check green at head ${checks.head}, and no secret-looking files in it or any of its commits`);
   const merged = mergePinned(url, checks.head, method, cwd, env);
   const after = viewPr(url, cwd, env);

@@ -16,7 +16,7 @@ import { beat, getTask, mutateTask, saveTask, type Task } from '../src/tasks.ts'
 import { RING_SEND_TIMEOUT_MS, RING_START_WINDOW_MS, patientRunner, pendingMessages, ring, ringWhenReady, sendMessage, startRingWorker } from '../src/steer.ts';
 import { TESTED_VERSIONS, ancestry, backendVersionWarnings, herdrLabel, homeTag, installedVersions, insideAppTerminal, tabScript, tabShellLine, terminalBackend, versionWarnings, type Placement } from '../src/terminal.ts';
 import type { RunOptions, RunResult } from '../src/proc.ts';
-import { cleanup, cli, idFrom, makeHome, makeRepo, releaseHeld, tmpDir, waitFor } from './helpers.ts';
+import { cleanup, cli, deadPid, idFrom, makeHome, makeRepo, releaseHeld, tmpDir, waitFor } from './helpers.ts';
 
 const platform = process.platform;
 const scriptName = platform === 'win32' ? 'tab.cmd' : 'tab.sh';
@@ -579,7 +579,7 @@ describe('herdr-app backend', () => {
       assert.equal(startRingWorker(id, env, 'herdr-app', spawnOk), false, 'a second send while one waits starts no second worker');
       assert.equal(spawned.length, 1);
 
-      const dead = spawnSync(process.execPath, ['-e', '']).pid;
+      const dead = deadPid();
       writeFileSync(marker, `${dead} gone`);
       assert.equal(startRingWorker(id, env, 'herdr-app', spawnOk), true, "a dead worker's marker is taken over");
       assert.notEqual(readFileSync(marker, 'utf8').split(' ')[1], 'gone');

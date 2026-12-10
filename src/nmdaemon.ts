@@ -161,6 +161,58 @@ export function parseNmStatus(text: string): NmRun[] {
   return runs.filter((r) => r.branch);
 }
 
+/** How far one run got, as `no-mistakes axi status` prints it: the run's own status, its closing `outcome:` line and each step's status. */
+export interface NmRunState {
+  /** The run's status (completed, running, failed, cancelled ...). */
+  status?: string;
+  /** The closing `outcome:` line (passed, checks-passed, failed, passed-with-override ...); absent while the run is still going. */
+  outcome?: string;
+  /** Step name (intent, rebase, review, test, document, lint, push, pr, ci) to its status, from the `steps[N]{step,status,...}` table. Empty when the status has no table. */
+  steps: Record<string, string>;
+}
+
+/**
+ * The state of the one run in a detail-shaped `axi status` answer (the run block, or a `--run <id>` answer): its status, the
+ * `steps` table directly under it and the `outcome:` line at the end. Nested blocks (a branch_sync with its own status and steps) are
+ * deeper than the run's own fields and are not read. Text it does not recognise gives no state.
+ */
+export function parseNmRunState(text: string): NmRunState {
+  const state: NmRunState = { steps: {} };
+  let inRun = false;
+  let indent: number | null = null;
+  let columns: string[] | null = null;
+  const unquote = (v: string): string => v.trim().replace(/^"(.*)"$/, '$1');
+  for (const raw of clean(text).split(/\r?\n/)) {
+    const top = /^outcome:\s*(.*?)\s*$/.exec(raw);
+    if (top) {
+      state.outcome = unquote(top[1] as string);
+      columns = null;
+      continue;
+    }
+    if (/^\S[^:]*:\s*$/.test(raw)) {
+      inRun = !inRun && indent === null; // only the first block is the run
+      columns = null;
+      continue;
+    }
+    if (!inRun || !/^\s+\S/.test(raw)) continue;
+    const depth = /^\s*/.exec(raw)![0].length;
+    if (indent === null) indent = depth;
+    if (depth === indent) {
+      columns = null;
+      const table = /^\s*steps\[\d+\]\{([^}]*)\}:\s*$/.exec(raw);
+      if (table) columns = (table[1] as string).split(',').map((c) => c.trim());
+      const status = /^\s*status:\s*(.*?)\s*$/.exec(raw);
+      if (status) state.status = unquote(status[1] as string);
+    } else if (columns && depth > indent) {
+      const cells = raw.trim().split(',');
+      const step = cells[columns.indexOf('step')];
+      const st = cells[columns.indexOf('status')];
+      if (step && st) state.steps[unquote(step)] = unquote(st);
+    }
+  }
+  return state;
+}
+
 /** Run `no-mistakes <args>` in `cwd`, bounded. Null when no-mistakes is not installed. */
 export function runNoMistakes(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs = 60_000): { ok: boolean; stdout: string; said: string } | null {
   const nm = nmCommand(env);
