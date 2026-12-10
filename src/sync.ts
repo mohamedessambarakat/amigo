@@ -1,7 +1,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadProjects, type Project } from './config.ts';
-import { cloneConfigProblem, samePath } from './git.ts';
+import { cloneConfigProblem, originFetchArgs, samePath } from './git.ts';
 import { landedCommit } from './landing.ts';
 import { run } from './proc.ts';
 import { listTasks } from './tasks.ts';
@@ -33,7 +33,7 @@ export function syncProject(project: Pick<Project, 'name' | 'path' | 'mode'>, op
   const git = (...args: string[]) => run('git', ['-C', dir, ...args]);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return `${label}: skipped: no clone at ${dir}`;
   // Before any git call here: the clone's own config is what a crew member may have written.
-  const unsafe = cloneConfigProblem(dir);
+  const unsafe = cloneConfigProblem(dir, opts.env ?? process.env);
   if (unsafe) return `${label}: REFUSED: ${unsafe}`;
   // git discovery walks up: a plain folder under projects/ would resolve to an enclosing repository.
   const top = git('rev-parse', '--show-toplevel').stdout.trim();
@@ -42,7 +42,7 @@ export function syncProject(project: Pick<Project, 'name' | 'path' | 'mode'>, op
   if (project.mode === 'local-only') return `${label}: skipped: local-only project`;
   if (git('remote', 'get-url', 'origin').status !== 0) return `${label}: skipped: no origin remote`;
 
-  const fetch = run('git', ['-C', dir, 'fetch', 'origin', '--prune', '--quiet'], { timeoutMs: FETCH_TIMEOUT_MS });
+  const fetch = run('git', ['-C', dir, 'fetch', '--prune', '--quiet', ...originFetchArgs(dir, opts.env ?? process.env)], { timeoutMs: FETCH_TIMEOUT_MS });
   if (fetch.error || fetch.status !== 0) return `${label}: skipped: fetch failed${firstLine(fetch.error?.message || fetch.stderr || fetch.stdout) ? `: ${firstLine(fetch.error?.message || fetch.stderr || fetch.stdout)}` : ''}`;
 
   const pruned = opts.prune === false ? { deleted: [], kept: [] } : pruneGoneBranches(dir, opts.env ?? process.env);

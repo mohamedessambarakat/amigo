@@ -226,14 +226,16 @@ export function ghCalls(log: string): { cwd: string; args: string[]; body?: stri
 }
 
 /**
- * Make a project's clone name a github.com repository as its origin while its fetches and pushes still reach `bare`, so the gates that
- * tie a PR to the project's repository (see prBindingProblem) can be tested with the fake gh.
+ * A github.com URL that fetches and pushes still reach `bare`: register a project from it (`amigo add <url>`) and its clone's origin names
+ * a github.com repository, so the gates that tie a PR to the project's repository (see prBindingProblem) can be tested with the fake gh,
+ * while the clone's registered source and origin agree (amigo fetches from the registered source). The rewrite lives in the test-only
+ * global git config, never in a clone.
  */
-export function githubOrigin(clone: string, bare: string, slug = 'example/repo'): void {
+export function githubSource(bare: string, slug = 'example/repo'): string {
   const url = `https://github.com/${slug}.git`;
-  git(clone, 'remote', 'set-url', 'origin', url);
   rewrites.set(url, bare.replaceAll('\\', '/'));
   writeFileSync(globalGitConfig, [...rewrites].map(([from, to]) => `[url "${to}"]\n\tinsteadOf = ${from}\n`).join(''));
+  return url;
 }
 
 /**

@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import type { Project } from './config.ts';
 import { classifyDone } from './delivery.ts';
 import { withLock } from './fsx.ts';
-import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, liveProblem, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
+import { addedFromDiff, type AddedText, assertConfigSafe, assertWorktreeIntact, branchSha, cloneConfigProblem, liveProblem, originFetchArgs, secretRefusal, worktreeGitArgs, worktreeRun } from './git.ts';
 import { lockPath } from './paths.ts';
 import { run } from './proc.ts';
 import { parseNmRunState, parseNmStatus, runNoMistakes, type NmRun } from './nmdaemon.ts';
@@ -22,11 +22,11 @@ const git = (dir: string, args: string[]) => run('git', ['-C', dir, ...args]);
  * work as pushed that is gone. A no-mistakes pipeline pushes from its own clone, so nothing else brings that push here. Returns why
  * it could not, or null.
  */
-export function refreshRemote(clone: string): string | null {
-  const unsafe = cloneConfigProblem(clone);
+export function refreshRemote(clone: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const unsafe = cloneConfigProblem(clone, env);
   if (unsafe) return unsafe;
   if (git(clone, ['remote', 'get-url', 'origin']).status !== 0) return 'no origin remote';
-  const r = run('git', ['-C', clone, 'fetch', '--quiet', '--prune', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
+  const r = run('git', ['-C', clone, 'fetch', '--quiet', '--prune', ...originFetchArgs(clone, env)], { timeoutMs: FETCH_TIMEOUT_MS });
   return r.error || r.status !== 0 ? firstLine(r.error?.message || r.stderr || r.stdout) || 'fetch failed' : null;
 }
 
@@ -90,9 +90,9 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.Pro
   }
   const bound = prBindingProblem(t, parsePrUrl(claim.url));
   if (bound) throw new Error(`done refused: ${bound}. Report the PR of your own branch ${t.branch}.`);
-  const unsafe = cloneConfigProblem(t.repo);
+  const unsafe = cloneConfigProblem(t.repo, env);
   if (unsafe) throw new Error(`done refused: ${unsafe}`);
-  const fetchProblem = refreshRemote(t.repo);
+  const fetchProblem = refreshRemote(t.repo, env);
   if (t.mode !== 'no-mistakes' && !remoteRefsContaining(t.repo, head).length) {
     throw new Error(`done refused: your HEAD ${head.slice(0, 12)} exists only in this copy, not on any remote branch${fetchProblem ? ` (could not refresh from origin: ${fetchProblem}; decided on the last-known refs, so retry once origin is reachable)` : ''}. Push it to your PR branch (git push origin ${t.branch}), then report done again.`);
   }
@@ -310,15 +310,9 @@ export function landedCommit(t: Pick<Task, 'mode' | 'merge' | 'prHead'> & { repo
   return { landed: false, why: `${short} is on no remote branch, not in the default branch, and its content is not in origin's default branch${problem && problem !== 'no origin remote' ? ` (could not refresh from origin: ${problem})` : ''}` };
 }
 
-/**
- * Land a local-only build: fast-forward the clone's default branch to the latched done head. The
- * one sanctioned write to a clone outside the guarded sync, and narrow: the branch must still point at that exact head, the
- * clone must be on its default branch and clean, and the move must be a fast-forward. Git's ref transaction verifies the
- * branch and moves the default branch together. Returns one line; throws with the refusal.
- */
-/** The lines a git diff or log command adds, read with the real objects. Throws (a landing never goes on a guess) when git cannot show them. */
+/** The lines a git diff or log command adds, read with the real objects and as text (`--text`: an attribute, or a NUL byte, must not hide a file from the scan). Throws (a landing never goes on a guess) when git cannot show them. */
 function addedLines(clone: string, args: string[], paths: string[] = []): AddedText[] {
-  const r = git(clone, ['--no-replace-objects', ...args, '-p', '-U0', '--no-ext-diff', '--no-textconv', '--no-renames', '--format=', ...(paths.length ? ['--', ...paths] : [])]);
+  const r = git(clone, ['--no-replace-objects', ...args, '-p', '--text', '-U0', '--no-ext-diff', '--no-textconv', '--no-renames', '--format=', ...(paths.length ? ['--', ...paths] : [])]);
   if (r.status !== 0) throw new Error(`Could not read the lines added by \`git ${args.join(' ')}\` in ${clone}: ${firstLine(r.stderr || r.stdout)}${args.includes('--remerge-diff') ? ' (--remerge-diff needs git 2.36 or newer)' : ''}. Nothing was merged.`);
   return addedFromDiff(r.stdout);
 }
@@ -348,6 +342,12 @@ export function localAdded(clone: string, base: string, head: string, need: { me
   return { added, unscanned };
 }
 
+/**
+ * Land a local-only build: fast-forward the clone's default branch to the latched done head. The
+ * one sanctioned write to a clone outside the guarded sync, and narrow: the branch must still point at that exact head, the
+ * clone must be on its default branch and clean, and the move must be a fast-forward. Git's ref transaction verifies the
+ * branch and moves the default branch together. Returns one line; throws with the refusal.
+ */
 export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
   if (t.mode !== 'local-only') throw new Error(`Task ${t.id} is mode ${t.mode ?? 'unknown'}, not local-only: merge its PR instead`);
   const head = t.localDoneHead;

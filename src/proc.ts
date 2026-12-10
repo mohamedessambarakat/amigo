@@ -67,8 +67,8 @@ export function safeGitEnv(env: NodeJS.ProcessEnv, config: readonly (readonly [s
   return out;
 }
 
-/** Environment every amigo git call gets: no terminal or credential-manager prompt, so a planted URL cannot pop a dialog or hang a background fetch. */
-const NO_PROMPT = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } as const;
+/** Environment every amigo git call gets: no terminal or credential-manager prompt, so a planted URL cannot pop a dialog or hang a background fetch, and no lazy fetch from a promisor remote. */
+const NO_PROMPT = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_NO_LAZY_FETCH: '1' } as const;
 
 /** The transports git may use, as GIT_ALLOW_PROTOCOL: git applies it over any config, so a crew member's protocol.<name>.allow=always changes nothing. */
 const ALLOW_PROTOCOL = 'https:http:ssh:file';
