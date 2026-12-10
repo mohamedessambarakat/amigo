@@ -9,7 +9,7 @@ import { landTask, mergeTask, prCheck } from './merge.ts';
 import { reportStatus } from './report.ts';
 import { ringWhenReady, sendMessage } from './steer.ts';
 import { localBriefing, runLiveChecks, startBriefing } from './briefing.ts';
-import { addProject, tangleBranch } from './projects.ts';
+import { addProject, removeProject, tangleBranch } from './projects.ts';
 import { syncProjects } from './sync.ts';
 import { closeMember } from './close.ts';
 import { addNote, ensureHome, loadConfig, loadProjects } from './config.ts';
@@ -40,8 +40,8 @@ export const HELP = `amigo: your right hand. Runs the crew.
             [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
   amigo projects                                    list registered projects
+  amigo remove <project> [--delete-clone]           unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone
   amigo sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
-                                                    convert a home from before this version: projects become clones, the old gate files go
   amigo note <project> <text>                       add a line to a project's notes (every later crew member gets it)
   amigo spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]
                                                     start a crew member; the brief comes from stdin unless --brief-file is given. A build's
@@ -56,9 +56,10 @@ export const HELP = `amigo: your right hand. Runs the crew.
   amigo send <id> [--resolve-key <key>]... [--validate | --file <file> | <message>]
                                                     steer a crew member: the message goes to its durable inbox and its tab is rung
                                                     (--validate: tell a no-mistakes build to run its pipeline; --resolve-key closes that open decision)
-  amigo control <id> interrupt|exit|relaunch [--note <text>]
+  amigo control <id> interrupt|exit|relaunch [--note <text> | --note-file <file>]
                                                     lifecycle: stop its turn, stop its agent (worktree kept), or start it again with a note
-  amigo report <state> [--key <key>] <text>         (crew members) append a status line: working, needs-decision, blocked, paused, done, failed, resolved, note
+  amigo report <state> [--key <key>] [--task <id>] <text>
+                                                    (crew members; amigo passes --task <id>) append a status line: working, needs-decision, blocked, paused, done, failed, resolved, note
   amigo attach <id>                                 print a crew member's results and follow it while it runs
   amigo pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
@@ -84,8 +85,8 @@ export const HELP = `amigo: your right hand. Runs the crew.
                                                     attest a survey's open Boss calls (or none), so close may tear it down
   amigo dispatch [<rule number> | default]          the dispatch profiles, or one rule resolved to spawn flags
   amigo capacity                                    lanes in use, open lanes and host headroom, and project caps
-  amigo away (afk | quiet) [--words-file <file> | --words <text>] [--expected-return <time>] | away (return | status)
-                                                    record the Boss's /afk or /quiet posture and his words verbatim; return archives it
+  amigo away (afk | quiet) [--words-file <file> | --words <text>] [--expected-return <time>] | away (return | off | status)
+                                                    record the Boss's /afk or /quiet posture and his words verbatim; return (or off) archives it
   amigo update                                      fast-forward amigo's own code folder (a project's live folder) from origin
   amigo help                                        this text (-h or --help anywhere in a command prints it too)
   amigo --version                                   print the version
@@ -93,7 +94,7 @@ export const HELP = `amigo: your right hand. Runs the crew.
 Data lives in ${'$'}AMIGO_HOME (default ~/.amigo): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['install-skill', 'brief', 'add', 'projects', 'sync', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'capacity', 'away', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'capacity', 'away', 'update', 'help'];
 
 function readStdin(what: string): string {
   if (process.stdin.isTTY) throw new Error(`Pass the ${what} on stdin or as a file (see amigo help)`);
@@ -113,7 +114,7 @@ function timeoutMs(values: { 'timeout-min'?: unknown }): number {
 
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
 // Commands only amigo may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
-const MANAGING = new Set(['away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest']);
+const MANAGING = new Set(['away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest']);
 /** Managing commands a read-only session (another session holds the session lock) may still run; the digest says read-only itself. */
 const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief']);
 const readOnlyOk = (cmd: string, sub: string | undefined): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
@@ -331,6 +332,15 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
       const text = words.length ? words.join(' ') : readStdin('note');
       addNote(name, text, env);
       out(`Added to the notes of ${name}: every crew member started from now on gets it.`);
+      return 0;
+    }
+
+    case 'remove': {
+      const { values, positionals } = parse(rest, { 'delete-clone': { type: 'boolean' } });
+      if (!positionals[0]) throw new Error('remove needs a project: amigo remove <project> [--delete-clone]');
+      const { project: p, clone } = removeProject(positionals[0], { deleteClone: Boolean(values['delete-clone']) }, env);
+      out(`Removed ${p.name} from the registry.`);
+      out(clone === 'deleted' ? `Deleted its clone ${p.path}.` : clone === 'missing' ? `Its clone ${p.path} was already gone.` : `Its clone is still on disk at ${p.path} (amigo remove --delete-clone also deletes it).`);
       return 0;
     }
 

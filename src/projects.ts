@@ -3,6 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { DELIVERY_MODES, DEFAULT_MODE, findProject, loadProjects, nameFromSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
 import { clonePath } from './paths.ts';
 import { run } from './proc.ts';
+import { listTasks } from './tasks.ts';
 
 export interface ProjectFields {
   name?: string;
@@ -44,6 +45,22 @@ const sameSource = (a: string, b: string): boolean => {
   const n = (s: string) => (isAbsolute(s) ? (process.platform === 'win32' ? resolve(s).toLowerCase() : resolve(s)) : s.replace(/\/+$/, ''));
   return n(a) === n(b);
 };
+
+/**
+ * Unregister a project. Refused while it has an open (not closed) task. The clone stays on disk, and its path is returned, unless
+ * `deleteClone` is set; the live folder is never touched.
+ */
+export function removeProject(name: string, opts: { deleteClone?: boolean } = {}, env: NodeJS.ProcessEnv = process.env): { project: Project; clone: 'kept' | 'deleted' | 'missing' } {
+  const projects = loadProjects(env);
+  const project = findProject(projects, name);
+  const open = listTasks(env).filter((t) => t.project === name && t.status !== 'closed');
+  if (open.length) throw new Error(`Cannot remove ${name} while it has open tasks: ${open.map((t) => `${t.id} (${t.status})`).join(', ')}. Close them first.`);
+  saveProjects(projects.filter((p) => p.name !== name), env);
+  if (!existsSync(project.path)) return { project, clone: 'missing' };
+  if (!opts.deleteClone) return { project, clone: 'kept' };
+  rmSync(project.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  return { project, clone: 'deleted' };
+}
 
 /**
  * Register a project: clone `source` into projects/<name> and record it with its delivery posture (default no-mistakes, yolo

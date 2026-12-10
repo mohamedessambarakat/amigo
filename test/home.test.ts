@@ -99,6 +99,60 @@ describe('projects are clones', () => {
   });
 });
 
+describe('amigo remove', () => {
+  it('unregisters a project and keeps its clone; --delete-clone removes it; open tasks and unknown names are refused', async () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone } = project(dir, env);
+      assert.match(cli(env, ['remove', 'nope']).err, /Unknown project "nope"/);
+      assert.match(cli(env, ['remove']).err, /remove needs a project/);
+
+      const id = idFrom(cli(env, ['spawn', '--project', 'repo', '--type', 'fix'], 'Title: Keep it open').out);
+      await waitFor(id, env, ['done', 'failed']);
+      const refused = cli(env, ['remove', 'repo']);
+      assert.equal(refused.code, 1);
+      assert.match(refused.err, new RegExp(`Cannot remove repo while it has open tasks: ${id}`));
+      assert.deepEqual(loadProjects(env).map((p) => p.name), ['repo'], 'still registered');
+      assert.ok(existsSync(clone));
+      assert.equal(cli(env, ['close', id, '--force']).code, 0);
+
+      const kept = cli(env, ['remove', 'repo']);
+      assert.equal(kept.code, 0, kept.err);
+      assert.match(kept.out, /Removed repo from the registry/);
+      assert.ok(kept.out.includes(clone), 'the kept clone path is printed');
+      assert.deepEqual(loadProjects(env), []);
+      assert.ok(existsSync(clone), 'the clone stays on disk by default');
+
+      // A kept clone is never reused by add (amigo does not overwrite a folder); with it moved away, add again and --delete-clone.
+      assert.match(cli(env, ['add', join(dir, 'origin.git'), '--name', 'repo']).err, /already exists and is not a registered project/);
+      cleanup(clone);
+      assert.equal(cli(env, ['add', join(dir, 'origin.git'), '--name', 'repo']).code, 0);
+      const gone = cli(env, ['remove', 'repo', '--delete-clone']);
+      assert.equal(gone.code, 0, gone.err);
+      assert.match(gone.out, /Deleted its clone/);
+      assert.ok(!existsSync(clone));
+      assert.deepEqual(loadProjects(env), []);
+    } finally {
+      releaseHeld(env);
+      cleanup(dir);
+    }
+  });
+
+  it('clears the stale entry of a clone that is already gone', () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone } = project(dir, env);
+      cleanup(clone);
+      const r = cli(env, ['remove', 'repo', '--delete-clone']);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /was already gone/);
+      assert.deepEqual(loadProjects(env), []);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
 describe('worktrees from the pool', () => {
   it("a build starts from origin's tip on a branch named after it, never from the clone's checkout, and goes back to the pool", async () => {
     const { dir, env } = makeHome();

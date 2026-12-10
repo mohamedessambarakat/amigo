@@ -31,6 +31,7 @@ amigo install-skill
 - `npm install -g .` links the `amigo` command to this folder, so keep the folder where it is (`git pull` or `/updateamigo` updates it). Installing straight from GitHub (`npm install -g github:...`) does not work: Node will not run TypeScript from inside `node_modules`.
 - `amigo install-skill` adds every supported agent CLI it finds to your config. amigo itself runs only on Claude Code (its Stop hook runs the watcher and the turn-end guard), so only Claude Code gets `/amigo`, which reloads amigo's instructions inside a session the `amigo` command started; the other agents run crew members. For Claude Code it also installs your commands inside an amigo session: `/catchup`, `/rundown`, `/remember`, `/updateamigo`, `/afk` and `/quiet`. Where T3 Code is installed it also adds one hook to `~/.claude/settings.json` (see [In T3 Code](#in-t3-code)). It prints every file it writes, never overwrites a file it did not write, and `amigo install-skill --remove` takes them out again.
 - Everything amigo stores lives in `~/.amigo/` (`AMIGO_HOME` puts it elsewhere): `config/` (local choices), `data/` (durable records: the project registry, `boss.md`, `learnings.md`, the backlog, briefs and survey reports), `state/` (runtime records, status events, the wake queue, the worktree pool) and `projects/` (amigo's own clones).
+- amigo finds `gh`, `treehouse`, `tasks-axi` and `no-mistakes` on `PATH`. `AMIGO_GH`, `AMIGO_TREEHOUSE`, `AMIGO_TASKS_AXI` and `AMIGO_NO_MISTAKES` point it at another program instead (a path or a command name; the tests use them for fakes, and `AMIGO_TASKS_AXI` or `AMIGO_NO_MISTAKES` may also be a `.js`/`.mjs` script that Node runs).
 
 ## Add your projects
 
@@ -100,6 +101,7 @@ amigo: your right hand. Runs the crew.
             [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
   amigo projects                                    list registered projects
+  amigo remove <project> [--delete-clone]           unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone
   amigo sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
   amigo note <project> <text>                       add a line to a project's notes (every later crew member gets it)
   amigo spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]
@@ -115,9 +117,10 @@ amigo: your right hand. Runs the crew.
   amigo send <id> [--resolve-key <key>]... [--validate | --file <file> | <message>]
                                                     steer a crew member: the message goes to its durable inbox and its tab is rung
                                                     (--validate: tell a no-mistakes build to run its pipeline; --resolve-key closes that open decision)
-  amigo control <id> interrupt|exit|relaunch [--note <text>]
+  amigo control <id> interrupt|exit|relaunch [--note <text> | --note-file <file>]
                                                     lifecycle: stop its turn, stop its agent (worktree kept), or start it again with a note
-  amigo report <state> [--key <key>] <text>         (crew members) append a status line: working, needs-decision, blocked, paused, done, failed, resolved, note
+  amigo report <state> [--key <key>] [--task <id>] <text>
+                                                    (crew members; amigo passes --task <id>) append a status line: working, needs-decision, blocked, paused, done, failed, resolved, note
   amigo attach <id>                                 print a crew member's results and follow it while it runs
   amigo pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
@@ -143,8 +146,8 @@ amigo: your right hand. Runs the crew.
                                                     attest a survey's open Boss calls (or none), so close may tear it down
   amigo dispatch [<rule number> | default]          the dispatch profiles, or one rule resolved to spawn flags
   amigo capacity                                    lanes in use, open lanes and host headroom, and project caps
-  amigo away (afk | quiet) [--words-file <file> | --words <text>] [--expected-return <time>] | away (return | status)
-                                                    record the Boss's /afk or /quiet posture and his words verbatim; return archives it
+  amigo away (afk | quiet) [--words-file <file> | --words <text>] [--expected-return <time>] | away (return | off | status)
+                                                    record the Boss's /afk or /quiet posture and his words verbatim; return (or off) archives it
   amigo update                                      fast-forward amigo's own code folder (a project's live folder) from origin
   amigo help                                        this text (-h or --help anywhere in a command prints it too)
   amigo --version                                   print the version
@@ -181,7 +184,7 @@ Data lives in $AMIGO_HOME (default ~/.amigo): config/, data/, state/ and project
 Flags come from each tool's documentation; check them against your installed version.
 
 - **Permissions are yours to choose.** Crew members work without anyone approving each step, so a crew member can only do what its flags allow, and whatever you allow applies to every crew member. Claude Code's `auto` mode lets a classifier approve safe actions and blocks risky ones; Codex works in a sandbox limited to the crew member's folder; Gemini CLI approves edits only; Grok's `--always-approve` approves everything your Grok deny rules allow; Antigravity approves edits and safe commands only with `--mode auto`, which the default template leaves out (see the interactive example below). Flags that skip all checks belong only inside a container or VM.
-- Crew members use the same agent as amigo unless a dispatch profile or amigo picks another (`--agent`).
+- Crew members use the same agent as amigo unless a dispatch profile or amigo picks another (`--agent`). `"defaultAgent": "<name>"` in `config.json` sets which configured agent is used when none is asked for; without it, the first agent in `agents` is.
 - A crew member starts only while free memory, minus `memberMb`, stays at or above `reserveMb`; other tasks wait in a queue. Only one crew member runs in a folder at a time.
 - amigo's own session rotates once its context passes `rotateAtTokens` (default 500000; `0` turns it off): amigo saves what only that session knows with `/remember`, and the `amigo` command restarts it fresh in the same tab with the full digest.
 - **Interactive crew members of other agents.** Set `"interactive": true` on an agent whose `member` template starts an interactive session, such as Antigravity's:
