@@ -77,6 +77,9 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   const foreign = prBindingProblem(t, ref);
   if (foreign) throw new Error(`refusing to merge ${url}: ${foreign}. Nothing was merged.`);
   // The head to merge is the one the done was accepted at; a Boss can name another one outright (--expected-head).
+  if (opts.expectedHead && opts.expectedHead !== t.prHead && !opts.boss) {
+    throw new Error(`--expected-head names a head other than the accepted one${t.prHead ? ` (${t.prHead})` : ''}, which needs a current, explicit instruction from the Boss (--boss). Nothing was merged.`);
+  }
   const accepted = opts.expectedHead ?? t.prHead;
   if (!accepted) throw new Error(`${id} has no accepted PR head to merge: have the crew member report done again, or name the head the Boss reviewed with --expected-head <sha>. Nothing was merged.`);
   const cwd = t.repo ?? p.path;
@@ -161,7 +164,7 @@ export async function prCheck(id: string, opts: { url?: string; watchMs?: number
   const ref = parsePrUrl(url);
   if (!t.pr || t.pr !== url) {
     if (t.pr && !t.merge) throw new Error(`${id} recorded ${t.pr}; refusing to replace it with ${url} while it is not merged`);
-    const foreign = prBindingProblem(t, ref);
+    const foreign = prBindingProblem(t, ref, viewPr(url, t.repo ?? process.cwd(), env).headRefName);
     if (foreign) throw new Error(`refusing to record ${url} for ${id}: ${foreign}`);
     t = mutateTask(id, () => ({ pr: url }), env);
   }
@@ -181,7 +184,10 @@ export async function prCheck(id: string, opts: { url?: string; watchMs?: number
 
 /** A PR found merged on GitHub (by the Boss or anyone): record it, if not yet, then run the after-merge steps. */
 function forgeMerged(id: string, url: string, view: PrView, env: NodeJS.ProcessEnv): string[] {
-  if (!requireTask(id, env).merge) {
+  const t = requireTask(id, env);
+  // A merge is recorded only for the task's own branch: that record is what close's landed test trusts.
+  if (!t.merge && view.headRefName !== t.branch) throw new Error(`refusing to record ${url} as the merge of ${id}: its head branch is ${view.headRefName}, not this task's branch ${t.branch}`);
+  if (!t.merge) {
     record(id, { url, head: view.headRefOid, at: new Date().toISOString(), authority: 'forge', how: 'merged on GitHub', ...(view.mergeCommit?.oid ? { commit: view.mergeCommit.oid } : {}) }, env);
     mutateTask(id, () => ({ prHead: view.headRefOid }), env);
   }

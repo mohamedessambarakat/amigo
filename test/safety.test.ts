@@ -159,6 +159,9 @@ describe('a PR is tied to the task that reported it', () => {
       assert.notEqual(r.code, 0);
       assert.match(r.err, new RegExp(`its head moved from ${accepted} to ${moved} after .*done was accepted.*report done again`));
       assert.equal(ghCalls(join(p.dir, 'gh.log')).find((c) => c.args[1] === 'merge'), undefined, 'gh pr merge never ran');
+      // Naming another head than the accepted one is the Boss's call: yolo may not.
+      assert.match(cli(p.env, ['merge', id, '--expected-head', moved]).err, /--expected-head names a head other than the accepted one.*needs a current, explicit instruction from the Boss/);
+      assert.equal(ghCalls(join(p.dir, 'gh.log')).find((c) => c.args[1] === 'merge'), undefined);
       // The accepted head merges.
       writeFileSync(p.prFile, openPr(accepted));
       assert.equal(cli(p.env, ['merge', id]).code, 0);
@@ -395,6 +398,30 @@ describe('sync prunes only branches whose work is safe elsewhere', () => {
       assert.match(out, /p: kept feat\/open-task: crew member 5-open is still done/);
     } finally {
       cleanup(dir);
+    }
+  });
+});
+
+describe('pr-check records a merge only for the task branch', () => {
+  it('refuses a merged PR whose head branch is not the task branch, for a recorded and for a new URL', async () => {
+    const p = prProject();
+    try {
+      const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], BRIEF).out);
+      assert.equal((await waitFor(id, p.env, ['done', 'blocked', 'failed'])).status, 'done');
+      const head = git(p.clone, 'rev-parse', BRANCH).trim();
+      writeFileSync(p.prFile, openPr(head, { state: 'MERGED', headRefName: 'evil/branch' }));
+      const r = cli(p.env, ['pr-check', id]);
+      assert.notEqual(r.code, 0);
+      assert.match(r.err, /head branch is evil\/branch, not this task's branch/);
+      assert.equal(getTask(id, p.env)?.merge, undefined, 'no merge was recorded');
+
+      const bare = idFrom(cli(p.env, ['spawn', '--project', 'repo'], 'Title: Unpushed\nMODE:nopush').out);
+      assert.equal((await waitFor(bare, p.env, ['done', 'blocked', 'failed'])).status, 'blocked');
+      const n = cli(p.env, ['pr-check', bare, 'https://github.com/example/repo/pull/7']);
+      assert.match(n.err, /head branch is evil\/branch/);
+      assert.equal(getTask(bare, p.env)?.pr, undefined, 'the URL was not recorded');
+    } finally {
+      cleanup(p.dir);
     }
   });
 });

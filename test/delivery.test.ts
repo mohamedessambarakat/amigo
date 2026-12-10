@@ -251,7 +251,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       assert.match(cli(env, ['merge', id, '--boss']).err, /refusing to merge [\s\S]*check 'test' is not green/);
       assert.match(cli(env, ['merge', id, '--allow-red', 'test']).err, /needs a current, explicit instruction from the Boss/);
       assert.equal(cli(env, ['add', bare, '--name', 'repo', '--yolo']).code, 0);
-      assert.match(cli(env, ['merge', id, '--expected-head', 'f'.repeat(40)]).err, /not the expected f{40}/);
+      assert.match(cli(env, ['merge', id, '--boss', '--expected-head', 'f'.repeat(40)]).err, /not the expected f{40}/);
       assert.equal(getTask(id, env)?.merge, undefined, 'nothing was recorded');
 
       writeFileSync(prFile, JSON.stringify(prState(head)));
