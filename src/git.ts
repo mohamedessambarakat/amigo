@@ -63,30 +63,49 @@ export function assertWorktreeIntact(repo: string, worktree: string, adminDir?: 
   if (back === null || !samePath(back, dotGit)) throw bad('its git dir belongs to another worktree');
 }
 
+/** What `git lfs install --local` writes: the one program a local filter.lfs.* key may name. */
+const LFS_FILTER: Readonly<Record<string, string>> = {
+  'filter.lfs.process': 'git-lfs filter-process',
+  'filter.lfs.clean': 'git-lfs clean -- %f',
+  'filter.lfs.smudge': 'git-lfs smudge -- %f',
+};
+
+/** A remote helper transport that runs a program named in the URL (`ext::sh -c ...`), or hands git a file descriptor. */
+const PROGRAM_TRANSPORT = /^(ext|fd)::/i;
+
 /**
- * Config keys that name a program git runs when amigo uses the repo, and that `-c` cannot switch off (core.hooksPath and
- * core.fsmonitor can: every git call amigo makes carries them, see SAFE_GIT_CONFIG). Matched against the lower-cased key.
+ * Config that makes git run a program, or act outside the clone, when amigo uses the repo, and that `-c` cannot switch off
+ * (core.hooksPath, core.fsmonitor and the ext:: and fd:: transports can: every git call amigo makes carries them, see SAFE_GIT_CONFIG).
+ * Each rule gets the lower-cased key (subsection names keep their case in git, so a URL base is matched case-insensitively) and
+ * the value; it says whether that setting is unsafe.
  */
-const PROGRAM_KEYS = [
-  /^core\.(sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand)$/,
-  /^(difftool|mergetool|browser|man)\..+\.cmd$/,
-  /^credential\.(.+\.)?helper$/,
-  /^diff\.external$/,
-  /^diff\..+\.(command|textconv)$/,
-  /^filter\..+\.(clean|smudge|process)$/,
-  /^merge\..+\.driver$/,
-  /^gpg\.(.+\.)?program$/,
-  /^gpg\.ssh\.defaultkeycommand$/,
-  /^sequence\.editor$/,
-  /^web\.browser$/,
-  /^remote\..+\.(uploadpack|receivepack|vcs)$/,
-  /^(include|includeif\..+)\.path$/, // pulls in a file that can set any of the above
+const UNSAFE_CONFIG: readonly ((key: string, value: string) => boolean)[] = [
+  (k) => /^core\.(sshcommand|pager|editor|askpass|gitproxy|alternaterefscommand)$/.test(k),
+  (k) => /^(difftool|mergetool|browser|man)\..+\.cmd$/.test(k),
+  (k) => /^credential\.(.+\.)?helper$/.test(k),
+  (k) => k === 'diff.external' || /^diff\..+\.(command|textconv)$/.test(k),
+  (k, v) => /^filter\..+\.(clean|smudge|process)$/.test(k) && LFS_FILTER[k] !== v,
+  (k) => /^merge\..+\.driver$/.test(k),
+  (k) => /^gpg\.(.+\.)?program$/.test(k) || k === 'gpg.ssh.defaultkeycommand',
+  (k) => k === 'sequence.editor' || k === 'web.browser',
+  (k) => /^remote\..+\.(uploadpack|receivepack|vcs)$/.test(k),
+  (k, v) => /^submodule\..+\.update$/.test(k) && v.startsWith('!'),
+  (k) => /^(include|includeif\..+)\.path$/.test(k), // pulls in a file that can set any of the above
+  // The work tree and bare flag redirect where git writes files: a landing's read-tree -u would write the branch's files anywhere.
+  (k) => k === 'core.worktree',
+  (k, v) => k === 'core.bare' && !/^(false|no|off|0)$/i.test(v),
+  // Any allowed protocol beyond git's defaults; `never` is the safe value.
+  (k, v) => (k === 'protocol.allow' || /^protocol\..+\.allow$/.test(k)) && v.toLowerCase() !== 'never',
+  // A remote URL, or a rewrite to one, on a transport that runs a program.
+  (k, v) => /^remote\..+\.(url|pushurl)$/.test(k) && PROGRAM_TRANSPORT.test(v),
+  (k, v) => /^url\..+\.(pushinsteadof|insteadof)$/.test(k) && (PROGRAM_TRANSPORT.test(k.slice(4)) || PROGRAM_TRANSPORT.test(v)),
 ];
 
 /**
  * Why git must not run in the repo whose git arguments are `gitArgs`, or null when its own config (the shared <clone>/.git/config,
- * and a worktree's config.worktree) is safe. A crew member can write that config from any worktree, and the keys in PROGRAM_KEYS
- * make git run a program, as amigo's lead, the next time amigo checks out, merges, diffs or fetches there. Names the key.
+ * and a worktree's config.worktree) is safe. A crew member can write that config from any worktree, and the settings in UNSAFE_CONFIG
+ * make git run a program, or write outside the clone, as amigo's lead, the next time amigo checks out, merges, diffs or fetches
+ * there. Names the key.
  */
 export function configProblem(gitArgs: string[], where: string): string | null {
   const r = run('git', [...gitArgs, 'config', '--list', '--show-scope', '-z']);
@@ -94,9 +113,12 @@ export function configProblem(gitArgs: string[], where: string): string | null {
   const tokens = r.stdout.split('\0');
   for (let i = 0; i + 1 < tokens.length; i += 2) {
     if (tokens[i] !== 'local' && tokens[i] !== 'worktree') continue;
-    const key = (tokens[i + 1] as string).split('\n')[0] as string;
-    if (PROGRAM_KEYS.some((re) => re.test(key.toLowerCase()))) {
-      return `refusing to run git in ${where}: its git config sets ${key}, which makes git run a program as the lead (a crew member can write that config from its worktree). Inspect it, remove it with \`git -C "${where}" config --unset-all ${key}\` (or edit ${tokens[i] === 'worktree' ? 'config.worktree' : '.git/config'}), then try again. Nothing was run.`;
+    const entry = tokens[i + 1] as string;
+    const nl = entry.indexOf('\n');
+    const key = nl < 0 ? entry : entry.slice(0, nl);
+    const value = nl < 0 ? '' : entry.slice(nl + 1);
+    if (UNSAFE_CONFIG.some((unsafe) => unsafe(key.toLowerCase(), value))) {
+      return `refusing to run git in ${where}: its git config sets ${key}, which makes git run a program or write outside the clone as the lead (a crew member can write that config from its worktree). Inspect it, remove it with \`git -C "${where}" config --unset-all ${key}\` (or edit ${tokens[i] === 'worktree' ? 'config.worktree' : '.git/config'}), then try again. Nothing was run.`;
     }
   }
   return null;
@@ -195,7 +217,7 @@ export interface AddedText {
 
 /**
  * What high-confidence secrets look like inside text: key headers and the fixed formats of the common providers' tokens. A built-in,
- * deliberately short list (no scanner dependency): a match is almost never a false alarm, and a miss is what looksSecret and the
+ * deliberately short list (no scanner dependency): a match is almost never a false alarm (a match that ends in EXAMPLE, like AWS's documented key, is one), and a miss is what looksSecret and the
  * project's own CI are for.
  */
 const SECRET_PATTERNS: readonly (readonly [string, RegExp])[] = [
@@ -214,19 +236,25 @@ export function secretContents(added: readonly AddedText[]): { path: string; kin
   const found = new Map<string, string>();
   for (const { path, text } of added) {
     if (found.has(path)) continue;
-    const hit = SECRET_PATTERNS.find(([, re]) => re.test(text));
+    const hit = SECRET_PATTERNS.find(([, re]) => [...text.matchAll(new RegExp(re.source, 'g'))].some((m) => !/EXAMPLE$/i.test(m[0])));
     if (hit) found.set(path, hit[0]);
   }
   return [...found].map(([path, kind]) => ({ path, kind }));
 }
 
-/** The added lines of a unified diff as git prints it (`diff --git` headers, `+++ b/<path>` lines), per file; deletions and binary files carry none. */
+/**
+ * The added lines of a unified diff as git prints it, per file; deletions and binary files carry none. The `+++ b/<path>` line names
+ * the file only in a file's header, before its first hunk: inside a hunk every line starting with + is added text, whatever it reads like.
+ */
 export function addedFromDiff(diff: string): AddedText[] {
   const files = new Map<string, string[]>();
   let lines: string[] | null = null;
+  let inHeader = false;
   for (const line of diff.split(/\r?\n/)) {
-    if (line.startsWith('diff --git ')) lines = null;
-    else if (line.startsWith('+++ ')) {
+    if (line.startsWith('diff --git ')) {
+      inHeader = true;
+      lines = null;
+    } else if (inHeader && line.startsWith('+++ ')) {
       const target = line.slice(4).replace(/^"(.*)"$/, '$1');
       const path = target.replace(/^b\//, '');
       if (target === '/dev/null') lines = null;
@@ -234,7 +262,8 @@ export function addedFromDiff(diff: string): AddedText[] {
         lines = files.get(path) ?? [];
         files.set(path, lines);
       }
-    } else if (lines && line.startsWith('+')) lines.push(line.slice(1));
+    } else if (line.startsWith('@@')) inHeader = false;
+    else if (!inHeader && lines && line.startsWith('+')) lines.push(line.slice(1));
   }
   return [...files].map(([path, text]) => ({ path, text: text.join('\n') }));
 }
@@ -247,17 +276,18 @@ export function addedFromPatch(path: string, patch: string): AddedText {
 /**
  * The refusal for work whose final files (`paths`) or any of whose commits (`history`) add or change secret-looking files, or
  * whose added lines (`added`, from every commit) hold what looks like a secret, or null when none does. Names the files and the kind
- * of secret, never the secret. Not a waivable check: --boss does not bypass it.
+ * of secret, never the secret; a file in `unscanned` (its added lines could not be read) refuses too. Not a waivable check: --boss does not bypass it.
  */
-export function secretRefusal(what: string, paths: string[], history: string[] = [], added: readonly AddedText[] = []): string | null {
+export function secretRefusal(what: string, paths: string[], history: string[] = [], added: readonly AddedText[] = [], unscanned: readonly string[] = []): string | null {
   const now = [...new Set(paths.filter(looksSecret))];
   const past = [...new Set(history.filter(looksSecret))].filter((p) => !now.includes(p));
   const inside = secretContents(added);
-  if (!now.length && !past.length && !inside.length) return null;
+  if (!now.length && !past.length && !inside.length && !unscanned.length) return null;
   const found = [
     now.length ? `it adds or changes files that may hold secrets: ${now.join(', ')}` : '',
     past.length ? `its history contains files that may hold secrets, even where a later commit deletes them: ${past.join(', ')}` : '',
     inside.length ? `lines it adds look like secrets (in its commits, even where a later commit deletes them): ${inside.map((i) => `${i.path} (${i.kind})`).join(', ')}` : '',
+    unscanned.length ? `${[...new Set(unscanned)].join(', ')} could not be scanned for secrets (GitHub sent no patch for it, as for a very large file): the Boss looks at it first` : '',
   ].filter(Boolean);
   return `refusing to land ${what}: ${found.join('; ')}. Have the crew member remove them from the branch, rewriting its commits when the history holds them (and rotate the secret if it was real), then merge again. This check is not waivable, not even with --boss; the Boss can still merge by hand on GitHub. Nothing was merged.`;
 }

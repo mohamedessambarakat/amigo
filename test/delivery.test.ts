@@ -269,6 +269,8 @@ describe('direct-PR delivery, merge and cleanup', () => {
       assert.ok(!inFinal.err.includes(token), 'the secret is never printed');
       const inCommit = JSON.stringify({ ['c'.repeat(40)]: [{ filename: 'old.txt', status: 'added', patch: `@@ -0,0 +1 @@\n+${token}` }], [head]: [{ filename: 'old.txt', status: 'removed' }] });
       assert.match(cli({ ...env, FAKE_GH_PR_FILES: files(['member-output.txt', 'added']), FAKE_GH_PR_COMMITS: inCommit }, ['merge', id, '--boss']).err, /old\.txt \(GitHub token\)/);
+      // A changed file GitHub sent no patch for (a very large one) cannot be scanned, so it refuses too.
+      assert.match(cli({ ...env, FAKE_GH_PR_FILES: JSON.stringify({ filename: 'dump.sql', status: 'added', changes: 9000 }) }, ['merge', id, '--boss']).err, /dump\.sql could not be scanned for secrets/);
       assert.match(cli({ ...env, FAKE_GH_PR_FILES: 'fail' }, ['merge', id, '--boss']).err, /could not read the files and commits of https:\/\/github\.com\/example\/repo\/pull\/7 .*: gh: Server Error/);
       const baseSha = 'b'.repeat(40);
       assert.ok(ghCalls(gh.log).some((c) => c.args.includes(`repos/example/repo/compare/${baseSha}...${head}`)), 'the read is pinned to the base and head commits');
@@ -287,7 +289,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       const wide = files(...Array.from({ length: 300 }, (_, i): [string, string] => [`f${i}.txt`, 'added']));
       assert.match(cli({ ...env, FAKE_GH_PR_FILES: wide }, ['merge', id]).err, /GitHub lists at most 300 files/);
       const clean = prLandedFiles(parsePrUrl('https://github.com/example/repo/pull/7'), baseSha, head, dir, { ...viaHistory, FAKE_GH_PR_FILES: files(['a.txt', 'added'], ['b.txt', 'added']), FAKE_GH_PR_COMMITS: JSON.stringify({ [first]: [{ filename: 'a.txt', status: 'added' }, { filename: 'old.key', status: 'removed' }], [head]: [{ filename: 'b.txt', status: 'modified' }] }) });
-      assert.deepEqual(clean, { files: ['a.txt', 'b.txt'], history: ['a.txt', 'b.txt'], added: [] }, 'a clean history reads every commit, deletions left out');
+      assert.deepEqual(clean, { files: ['a.txt', 'b.txt'], history: ['a.txt', 'b.txt'], added: [], unscanned: [] }, 'a clean history reads every commit, deletions left out');
       // The PR is read again after the lists: a moved base commit or a retargeted base refuses, as does an unknown base commit.
       assert.match(cli({ ...env, FAKE_GH_AFTER_COMPARE: JSON.stringify({ baseRefOid: 'd'.repeat(40) }) }, ['merge', id]).err, new RegExp(`its base main moved from ${baseSha} to d{40} while its files were read`));
       writeFileSync(prFile, JSON.stringify(prState(head)));

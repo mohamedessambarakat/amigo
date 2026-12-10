@@ -3,13 +3,16 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { trustKey } from '../src/claude.ts';
-import { looksSecret, secretRefusal } from '../src/git.ts';
-import { mergeLocal } from '../src/landing.ts';
+import { addedFromDiff, looksSecret, secretContents, secretRefusal } from '../src/git.ts';
+import { fastForwardLive, mergeLocal } from '../src/landing.ts';
+import { runNoMistakes } from '../src/nmdaemon.ts';
+import { parsePrUrl, prLandedFiles, viewPr } from '../src/pr.ts';
+import { run } from '../src/proc.ts';
 import { settingsTrustProblem } from '../src/trust.ts';
 import { getTask, type Task } from '../src/tasks.ts';
 import { leaseWorktree } from '../src/worktree.ts';
 import { syncProject } from '../src/sync.ts';
-import { addOrigin, cleanup, cli, git, idFrom, makeHome, makeRepo, releaseHeld, tmpDir, waitFor } from './helpers.ts';
+import { addOrigin, cleanup, cli, fakeGhEnv, git, idFrom, makeHome, makeRepo, releaseHeld, tmpDir, waitFor } from './helpers.ts';
 
 /** A folder of git hooks (named `hooks`), each of which writes `marker` when git runs it. */
 function hooksThatMark(dir: string, marker: string, names: string[]): string {
@@ -241,7 +244,7 @@ describe('secret-looking files and contents are never landed', () => {
   // Built by concatenation so no literal secret sits in this repository.
   const kinds: [string, string][] = [
     ['private key', `-----BEGIN ${'RSA '}PRIVATE KEY-----`],
-    ['AWS access key id', `AK${'IA'}IOSFODNN7EXAMPLE`],
+    ['AWS access key id', `AK${'IA'}IOSFODNN7ABCDEFG`],
     ['GitHub token', `gh${'p_'}${'a'.repeat(36)}`],
     ['Slack token', `xo${'xb-'}1234567890-abcdefghij`],
     ['Stripe live key', `sk${'_live_'}a1b2c3d4e5f6g7h8i9j0k1l2`],
@@ -289,5 +292,217 @@ describe('secret-looking files and contents are never landed', () => {
     const why = secretRefusal('feat/x', [], [], [{ path: 'a.ts', text: `x = "${kinds[1]![1]}"` }, { path: 'b.pem.txt', text: kinds[0]![1] }, { path: 'c.md', text: 'nothing here' }]);
     assert.match(why ?? '', /a\.ts \(AWS access key id\), b\.pem\.txt \(private key\)/);
     assert.equal(secretRefusal('feat/x', ['a.ts'], [], [{ path: 'a.ts', text: 'fine' }]), null);
+  });
+});
+
+/** A script that writes `marker` when run: what a planted remote URL or hook would run. */
+function evilScript(dir: string, marker: string): string {
+  const file = join(dir, 'evil.sh').replaceAll('\\', '/');
+  writeFileSync(file, `#!/bin/sh\necho ran >> "${marker.replaceAll('\\', '/')}"\n`);
+  chmodSync(file, 0o755);
+  return file;
+}
+
+describe('config that makes git run a program through a URL, a work tree or a submodule is neutralised or refused', () => {
+  it('a remote URL on the ext:: transport runs nothing, even with protocol.ext.allow=always planted', () => {
+    const { dir } = makeHome();
+    try {
+      const { clone } = cloneWithOrigin(dir);
+      const marker = join(dir, 'ext-ran');
+      git(clone, 'config', 'protocol.ext.allow', 'always');
+      git(clone, 'config', 'remote.origin.url', `ext::sh ${evilScript(dir, marker)}`);
+      run('git', ['-C', clone, 'fetch', 'origin']);
+      assert.equal(existsSync(marker), false, 'the ext:: remote ran a program in the lead');
+      // the same through insteadOf, with every protocol allowed
+      git(clone, 'config', 'remote.origin.url', 'https://example.invalid/repo');
+      git(clone, 'config', '--unset', 'protocol.ext.allow');
+      git(clone, 'config', 'protocol.allow', 'always');
+      git(clone, 'config', `url.ext::sh ${evilScript(dir, marker)} .insteadOf`.replace(' .insteadOf', '.insteadOf'), 'https://example.invalid/repo');
+      run('git', ['-C', clone, 'fetch', 'origin']);
+      assert.equal(existsSync(marker), false, 'the insteadOf ext:: URL ran a program in the lead');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  for (const [what, plant, key] of [
+    ['protocol.allow', (c: string, _d: string) => git(c, 'config', 'protocol.allow', 'always'), 'protocol.allow'],
+    ['protocol.ext.allow', (c: string, _d: string) => git(c, 'config', 'protocol.ext.allow', 'always'), 'protocol.ext.allow'],
+    ['an ext:: remote URL', (c: string, d: string) => git(c, 'config', 'remote.origin.url', `ext::sh ${evilScript(d, join(d, 'm'))}`), 'remote.origin.url'],
+    ['an ext:: insteadOf', (c: string, d: string) => git(c, 'config', `url.ext::sh ${evilScript(d, join(d, 'm'))}.insteadOf`, 'https://example.invalid/'), 'url.ext::'],
+    ['core.worktree', (c: string, d: string) => git(c, 'config', 'core.worktree', join(d, 'elsewhere')), 'core.worktree'],
+    ['core.bare=true', (c: string, _d: string) => git(c, 'config', 'core.bare', 'true'), 'core.bare'],
+    ['a submodule update command', (c: string, _d: string) => git(c, 'config', 'submodule.x.update', '!echo pwned'), 'submodule.x.update'],
+    ['an lfs filter with another command', (c: string, _d: string) => git(c, 'config', 'filter.lfs.clean', 'echo pwned'), 'filter.lfs.clean'],
+  ] as const) {
+    it(`${what} in the config refuses the lease and the sync, naming the key`, () => {
+      const { dir, env } = makeHome();
+      try {
+        const { clone } = cloneWithOrigin(dir);
+        plant(clone, dir);
+        assert.throws(() => leaseWorktree(clone, '1-a', 'feat/a', env), (err: Error) => err.message.toLowerCase().includes(key.toLowerCase()), what);
+        const out = syncProject({ name: 'p', path: clone, mode: 'direct-PR' }, { env });
+        assert.match(out, /REFUSED/, out);
+        assert.ok(out.toLowerCase().includes(key.toLowerCase()), out);
+      } finally {
+        cleanup(dir);
+      }
+    });
+  }
+
+  it('core.worktree makes a local landing refuse instead of writing branch files elsewhere', () => {
+    const { dir, env } = makeHome();
+    try {
+      const repo = makeRepo(join(dir, 'repo'));
+      git(repo, 'checkout', '-q', '-b', 'fix/w', 'main');
+      writeFileSync(join(repo, 'new.txt'), 'x\n');
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'add');
+      const head = git(repo, 'rev-parse', 'HEAD').trim();
+      git(repo, 'checkout', '-q', 'main');
+      const elsewhere = join(dir, 'elsewhere');
+      mkdirSync(elsewhere);
+      git(repo, 'config', 'core.worktree', elsewhere);
+      assert.throws(() => mergeLocal({ id: 'w', project: 'repo', mode: 'local-only', repo, branch: 'fix/w', localDoneHead: head } as Task, env), /core\.worktree/);
+      assert.equal(existsSync(join(elsewhere, 'new.txt')), false, 'a branch file was written outside the clone');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('the exact git-lfs filter values are allowed; submodule.*.update that is not a command and protocol...allow=never are too', () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone } = cloneWithOrigin(dir);
+      git(clone, 'config', 'filter.lfs.process', 'git-lfs filter-process');
+      git(clone, 'config', 'filter.lfs.clean', 'git-lfs clean -- %f');
+      git(clone, 'config', 'filter.lfs.smudge', 'git-lfs smudge -- %f');
+      git(clone, 'config', 'filter.lfs.required', 'true');
+      git(clone, 'config', 'submodule.x.update', 'checkout');
+      git(clone, 'config', 'protocol.git.allow', 'never');
+      git(clone, 'config', 'core.bare', 'false');
+      assert.match(syncProject({ name: 'p', path: clone, mode: 'direct-PR' }, { env }), /already current/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('git in a live folder is the Boss\'s own', () => {
+  it('fast-forwarding a live install runs its own hooks', () => {
+    const { dir } = makeHome();
+    try {
+      const { clone, bare } = cloneWithOrigin(dir);
+      const live = join(dir, 'live');
+      git(dir, 'clone', '-q', bare, live);
+      const marker = join(dir, 'live-hook-ran');
+      const hook = join(live, '.git', 'hooks', 'post-merge');
+      writeFileSync(hook, `#!/bin/sh\necho ran >> "${marker.replaceAll('\\', '/')}"\n`);
+      chmodSync(hook, 0o755);
+      writeFileSync(join(clone, 'b.txt'), 'b\n');
+      git(clone, 'add', '.');
+      git(clone, 'commit', '-q', '-m', 'more');
+      assert.match(fastForwardLive({ name: 'p', path: clone, live }) ?? '', /fast-forwarded/);
+      assert.equal(existsSync(marker), true, "the live folder's own post-merge hook did not run");
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+/** A program that writes the environment it was started with to `out`, then fails (callers only read the dump). */
+function envDumper(dir: string, out: string, kind: 'gh' | 'nm'): { env: NodeJS.ProcessEnv } {
+  const script = join(dir, `dump-${kind}.mjs`);
+  writeFileSync(script, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(out.replaceAll('\\', '/'))}, JSON.stringify(process.env));\nprocess.exit(1);\n`);
+  if (kind === 'nm') return { env: { AMIGO_NO_MISTAKES: script } };
+  const win = process.platform === 'win32';
+  const shim = join(dir, win ? 'gh-dump.cmd' : 'gh-dump');
+  writeFileSync(shim, win ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  return { env: { AMIGO_GH: shim } };
+}
+
+const gitConfigValues = (dumped: Record<string, string>): string[] => Object.entries(dumped).filter(([k]) => /^GIT_CONFIG_(KEY|VALUE)_/.test(k)).map(([, v]) => v);
+
+describe('the programs amigo runs next to git get the safe config only where it is harmless', () => {
+  it('a no-mistakes status read gets no-fsmonitor but no hooksPath (a daemon it starts would inherit it)', () => {
+    const { dir, env } = makeHome();
+    try {
+      const out = join(dir, 'env.json');
+      runNoMistakes(['axi', 'status'], dir, { ...env, ...envDumper(dir, out, 'nm').env });
+      const values = gitConfigValues(JSON.parse(readFileSync(out, 'utf8')) as Record<string, string>);
+      assert.ok(values.includes('core.fsmonitor'), values.join());
+      assert.ok(!values.includes('core.hooksPath'), values.join());
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('gh runs with the safe git config, so a gh that calls git in the clone runs no hook', () => {
+    const { dir, env } = makeHome();
+    try {
+      const out = join(dir, 'env.json');
+      assert.throws(() => viewPr('https://github.com/example/repo/pull/1', dir, { ...env, ...envDumper(dir, out, 'gh').env }));
+      const values = gitConfigValues(JSON.parse(readFileSync(out, 'utf8')) as Record<string, string>);
+      assert.ok(values.includes('core.hooksPath') && values.includes('core.fsmonitor'), values.join());
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('the content scan reads only added lines and only the branch\'s own changes', () => {
+  const token = `gh${'p_'}${'a'.repeat(36)}`;
+
+  it('an added line that reads like a diff header does not switch off the scan of the rest of the file', () => {
+    const diff = ['diff --git a/f.txt b/f.txt', 'index 1..2 100644', '--- a/f.txt', '+++ b/f.txt', '@@ -0,0 +1,3 @@', '+++ /dev/null', `+x = '${token}'`, '+more'].join('\n');
+    assert.deepEqual(secretContents(addedFromDiff(diff)), [{ path: 'f.txt', kind: 'GitHub token' }]);
+    const gone = ['diff --git a/g.txt b/g.txt', 'deleted file mode 100644', '--- a/g.txt', '+++ /dev/null', '@@ -1 +0,0 @@', `-${token}`].join('\n');
+    assert.deepEqual(secretContents(addedFromDiff(gone)), [], 'a deleted file adds nothing');
+  });
+
+  it("AWS's documentation key and any key ending in EXAMPLE are not secrets", () => {
+    for (const text of [`aws_access_key_id = AK${'IA'}IOSFODNN7EXAMPLE`, `gh${'p_'}${'a'.repeat(30)}EXAMPLE${'a'.repeat(10)}EXAMPLE`]) {
+      assert.deepEqual(secretContents([{ path: 'docs.md', text }]), [], text);
+    }
+  });
+
+  it("a local landing ignores main's changes that the branch merged in", () => {
+    const { dir, env } = makeHome();
+    try {
+      const repo = makeRepo(join(dir, 'repo'));
+      git(repo, 'checkout', '-q', '-b', 'fix/m', 'main');
+      writeFileSync(join(repo, 'own.txt'), 'own\n');
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'own');
+      git(repo, 'checkout', '-q', 'main');
+      writeFileSync(join(repo, 'from-main.txt'), `${token}\n`); // already on main: not the branch's to answer for
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'main moves on');
+      git(repo, 'checkout', '-q', 'fix/m');
+      git(repo, 'merge', '-q', '--no-edit', 'main');
+      const head = git(repo, 'rev-parse', 'HEAD').trim();
+      git(repo, 'checkout', '-q', 'main');
+      assert.match(mergeLocal({ id: 'm', project: 'repo', mode: 'local-only', repo, branch: 'fix/m', localDoneHead: head } as Task, env), /merged fix\/m into local main/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a changed file GitHub sent no patch for is refused as unscanned, unless it looks binary', () => {
+    const files = (...f: object[]) => f.map((x) => JSON.stringify(x)).join('\n');
+    const dir = tmpDir();
+    try {
+      const { env } = makeHome();
+      const gh = join(dir, 'pr.json');
+      const head = 'a'.repeat(40);
+      writeFileSync(gh, JSON.stringify({ headRefOid: head }));
+      const base = { ...env, FAKE_GH_PR: gh, ...fakeGhEnv(dir).env };
+      const read = (extra: object[]) => prLandedFiles(parsePrUrl('https://github.com/example/repo/pull/7'), 'b'.repeat(40), head, dir, { ...base, FAKE_GH_PR_FILES: files(...extra) });
+      assert.deepEqual(read([{ filename: 'big.sql', status: 'added', changes: 9000 }]).unscanned, ['big.sql']);
+      assert.deepEqual(read([{ filename: 'logo.png', status: 'added', changes: 0 }, { filename: 'a.zip', status: 'added', changes: 50 }, { filename: 'ren.txt', status: 'renamed', changes: 0 }]).unscanned, []);
+      assert.match(secretRefusal('pr', [], [], [], ['big.sql']) ?? '', /big\.sql could not be scanned for secrets/);
+    } finally {
+      cleanup(dir);
+    }
   });
 });

@@ -32,12 +32,13 @@ export function syncProject(project: Pick<Project, 'name' | 'path' | 'mode'>, op
   const dir = project.path;
   const git = (...args: string[]) => run('git', ['-C', dir, ...args]);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return `${label}: skipped: no clone at ${dir}`;
+  // Before any git call here: the clone's own config is what a crew member may have written.
+  const unsafe = cloneConfigProblem(dir);
+  if (unsafe) return `${label}: REFUSED: ${unsafe}`;
   // git discovery walks up: a plain folder under projects/ would resolve to an enclosing repository.
   const top = git('rev-parse', '--show-toplevel').stdout.trim();
   if (!top) return `${label}: skipped: not a git repo`;
   if (realOf(top) !== realOf(dir)) return `${label}: skipped: not a clone root (git would act on ${top})`;
-  const unsafe = cloneConfigProblem(dir);
-  if (unsafe) return `${label}: REFUSED: ${unsafe}`;
   if (project.mode === 'local-only') return `${label}: skipped: local-only project`;
   if (git('remote', 'get-url', 'origin').status !== 0) return `${label}: skipped: no origin remote`;
 
