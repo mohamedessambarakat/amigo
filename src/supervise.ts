@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { pidAlive, readJson, withLock, writeJsonAtomic } from './fsx.ts';
+import { pidAlive, readJson, sleep, withLock, writeJsonAtomic } from './fsx.ts';
 import { cliPath, lockPath, stateDir } from './paths.ts';
 import { acquireSessionLock, identity, lockState, type Identity } from './session.ts';
 import { rotationNudge, stopForRotation, stoppingForRotation } from './rotate.ts';
@@ -93,7 +93,6 @@ const failurePath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'aut
 const stopFailurePath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'autoarm-stopfailure.json');
 
 const num = (v: string | undefined, fallback: number): number => (v !== undefined && v.trim() !== '' && Number(v) >= 0 ? Number(v) : fallback);
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export const WAKE_BANNER = 'Run `amigo wake drain` first, handle every wake, then run the WAKE_ACK_REQUIRED command it prints. The next turn end re-arms the watcher by itself: never start it yourself.';
 

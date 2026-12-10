@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { loadProjects, projectPosture } from '../src/config.ts';
+import { cliPath, lockPath } from '../src/paths.ts';
 import { syncProject } from '../src/sync.ts';
 import { getTask, listTasks } from '../src/tasks.ts';
 import { leasedPath } from '../src/worktree.ts';
@@ -38,33 +40,6 @@ describe('home layout', () => {
       assert.ok(existsSync(join(dir, 'fresh', 'config', 'config.json')));
       assert.deepEqual(JSON.parse(readFileSync(join(dir, 'fresh', 'data', 'projects.json'), 'utf8')), { projects: [] });
       assert.ok(!existsSync(join(dir, 'fresh', 'config.json')) && !existsSync(join(dir, 'fresh', 'projects.json')), 'nothing at the top of the home');
-    } finally {
-      cleanup(dir);
-    }
-  });
-
-  it('a home in the old layout is refused by every command but help and migrate', () => {
-    const { dir, env } = makeHome();
-    try {
-      writeFileSync(join(home(env), 'projects.json'), JSON.stringify({ projects: [] }));
-      for (const args of [['projects'], ['status'], ['spawn', '--scratch']]) {
-        const r = cli(env, args, 'Title: x');
-        assert.equal(r.code, 1, args.join(' '));
-        assert.match(r.err, /still has the layout from before this version[\s\S]*amigo migrate --dry-run/);
-      }
-      assert.equal(cli(env, ['help']).code, 0);
-      assert.match(cli(env, ['migrate', '--dry-run']).out, /Would migrate/);
-    } finally {
-      cleanup(dir);
-    }
-  });
-
-  it('a session of the former name still counts as a crew member: managing commands are refused', () => {
-    const { dir, env } = makeHome();
-    try {
-      const refused = cli({ ...env, OCTOMAXXING_TASK: '1-old' }, ['spawn', '--scratch'], 'x');
-      assert.equal(refused.code, 1);
-      assert.match(refused.err, /You are running inside crew member 1-old/);
     } finally {
       cleanup(dir);
     }
@@ -120,6 +95,126 @@ describe('projects are clones', () => {
       assert.match(cli(env, ['add', other, '--live', join(dir, 'missing')]).err, /is not a folder/);
       assert.deepEqual(loadProjects(env).map((p) => p.name), ['repo'], 'nothing else was registered');
       assert.ok(existsSync(clone));
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('amigo remove', () => {
+  it('unregisters a project and keeps its clone; --delete-clone removes it; open tasks and unknown names are refused', async () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone } = project(dir, env);
+      assert.match(cli(env, ['remove', 'nope']).err, /Unknown project "nope"/);
+      assert.match(cli(env, ['remove']).err, /remove needs a project/);
+
+      const id = idFrom(cli(env, ['spawn', '--project', 'repo', '--type', 'fix'], 'Title: Keep it open').out);
+      await waitFor(id, env, ['done', 'failed']);
+      const refused = cli(env, ['remove', 'repo']);
+      assert.equal(refused.code, 1);
+      assert.match(refused.err, new RegExp(`Cannot remove repo while it has open tasks: ${id}`));
+      assert.deepEqual(loadProjects(env).map((p) => p.name), ['repo'], 'still registered');
+      assert.ok(existsSync(clone));
+      assert.equal(cli(env, ['close', id, '--force']).code, 0);
+
+      const kept = cli(env, ['remove', 'repo']);
+      assert.equal(kept.code, 0, kept.err);
+      assert.match(kept.out, /Removed repo from the registry/);
+      assert.ok(kept.out.includes(clone), 'the kept clone path is printed');
+      assert.deepEqual(loadProjects(env), []);
+      assert.ok(existsSync(clone), 'the clone stays on disk by default');
+
+      // A kept clone is never reused by add (amigo does not overwrite a folder); with it moved away, add again and --delete-clone.
+      assert.match(cli(env, ['add', join(dir, 'origin.git'), '--name', 'repo']).err, /already exists and is not a registered project/);
+      cleanup(clone);
+      assert.equal(cli(env, ['add', join(dir, 'origin.git'), '--name', 'repo']).code, 0);
+      const gone = cli(env, ['remove', 'repo', '--delete-clone']);
+      assert.equal(gone.code, 0, gone.err);
+      assert.match(gone.out, /Deleted its clone/);
+      assert.ok(!existsSync(clone));
+      assert.deepEqual(loadProjects(env), []);
+    } finally {
+      releaseHeld(env);
+      cleanup(dir);
+    }
+  });
+
+  it('clears the stale entry of a clone that is already gone', () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone } = project(dir, env);
+      cleanup(clone);
+      const r = cli(env, ['remove', 'repo', '--delete-clone']);
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /was already gone/);
+      assert.deepEqual(loadProjects(env), []);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('amigo remove guards', () => {
+  it('--delete-clone refuses a dirty clone or commits no remote branch has, names what blocks it, and --force overrides', () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone } = project(dir, env);
+      writeFileSync(join(clone, 'scratch.txt'), 'not committed\n');
+      const dirty = cli(env, ['remove', 'repo', '--delete-clone']);
+      assert.equal(dirty.code, 1);
+      assert.match(dirty.err, /uncommitted changes/);
+      assert.match(dirty.err, /--force/);
+      assert.deepEqual(loadProjects(env).map((p) => p.name), ['repo'], 'a refusal changes nothing');
+      assert.ok(existsSync(clone));
+
+      rmSync(join(clone, 'scratch.txt'));
+      git(clone, 'checkout', '-q', '-b', 'local-work');
+      git(clone, 'commit', '-q', '--allow-empty', '-m', 'only here');
+      const unpushed = cli(env, ['remove', 'repo', '--delete-clone']);
+      assert.equal(unpushed.code, 1);
+      assert.match(unpushed.err, /commits that are on no remote branch/);
+      assert.ok(existsSync(clone));
+
+      const forced = cli(env, ['remove', 'repo', '--delete-clone', '--force']);
+      assert.equal(forced.code, 0, forced.err);
+      assert.ok(!existsSync(clone));
+      assert.deepEqual(loadProjects(env), []);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a kept clone is never refused for its state, and the hint does not suggest a command that fails by then', () => {
+    const { dir, env } = makeHome();
+    try {
+      const { clone } = project(dir, env);
+      writeFileSync(join(clone, 'scratch.txt'), 'not committed\n');
+      const r = cli(env, ['remove', 'repo']);
+      assert.equal(r.code, 0, r.err);
+      assert.ok(r.out.includes(clone));
+      assert.doesNotMatch(r.out, /--delete-clone/);
+      assert.ok(existsSync(join(clone, 'scratch.txt')));
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('waits for the queue lock, so it cannot interleave with a start that holds it', async () => {
+    const { dir, env } = makeHome();
+    try {
+      project(dir, env);
+      const lock = lockPath('queue', env);
+      mkdirSync(join(lock, '..'), { recursive: true });
+      writeFileSync(lock, `${process.pid} held-by-the-test`);
+      const child = spawn(process.execPath, [cliPath, 'remove', 'repo'], { env, stdio: 'ignore' });
+      const exited = new Promise<number | null>((done) => child.on('exit', done));
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(child.exitCode, null, 'still waiting on the lock');
+      assert.deepEqual(loadProjects(env).map((p) => p.name), ['repo'], 'nothing was unregistered while the lock was held');
+      rmSync(lock);
+      assert.equal(await exited, 0);
+      assert.deepEqual(loadProjects(env), []);
     } finally {
       cleanup(dir);
     }
@@ -244,156 +339,3 @@ describe('guarded sync', () => {
     }
   });
 });
-
-describe('migration to the clone layout', () => {
-  /** A home as the amigo before this version left it. */
-  function oldHome() {
-    const { dir, env } = makeHome();
-    const h = home(env);
-    const config = JSON.parse(readFileSync(join(h, 'config', 'config.json'), 'utf8'));
-    cleanup(h);
-    mkdirSync(h, { recursive: true });
-    writeFileSync(join(h, 'config.json'), JSON.stringify(config));
-    const remote = makeRepo(join(dir, 'remote-src'));
-    const bare = addOrigin(dir, remote);
-    const withOrigin = join(dir, 'with-origin');
-    git(dir, 'clone', '-q', bare, withOrigin);
-    const local = makeRepo(join(dir, 'local'));
-    const plain = join(dir, 'plain');
-    mkdirSync(plain);
-    writeFileSync(
-      join(h, 'projects.json'),
-      JSON.stringify({
-        projects: [
-          { name: 'web', path: withOrigin, notes: 'be kind', checks: ['npm test'], risky: ['src/**'], live: ['echo hi'], watch: ['site up?'], wasGit: true },
-          { name: 'tool', path: local, wasGit: true },
-          { name: 'plain', path: plain, wasGit: false },
-        ],
-      }),
-    );
-    for (const f of ['policy.json', 'policy.approved.json', 'gates.confirmed.json']) writeFileSync(join(h, f), '{}');
-    writeFileSync(join(h, 'approvals.jsonl'), '');
-    writeFileSync(join(h, 'notices.json'), '[]');
-    mkdirSync(join(h, 'scratch', '1-s'), { recursive: true });
-    mkdirSync(join(h, 'locks'));
-    mkdirSync(join(h, 'worktrees'));
-    const task = (id: string, status: string, cwd: string) => {
-      mkdirSync(join(h, 'tasks', id), { recursive: true });
-      writeFileSync(join(h, 'tasks', id, 'brief.md'), `Title: ${id}\n`);
-      writeFileSync(join(h, 'tasks', id, 'task.json'), JSON.stringify({ id, title: id, project: 'web', agent: 'fake', cwd, repo: null, worktree: null, branch: null, baseSha: null, status, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', runs: 1, followUps: [], seen: true }));
-    };
-    task('1-s', 'closed', join(h, 'scratch', '1-s'));
-    task('2-w', 'closed', join(h, 'worktrees', 'web-2-w'));
-    return { dir, env, h, bare, withOrigin, local, plain, task };
-  }
-
-  it('dry run shows the plan and changes nothing; problems are listed all at once', () => {
-    const s = oldHome();
-    try {
-      const refused = cli(s.env, ['migrate', '--dry-run']);
-      assert.equal(refused.code, 1);
-      assert.match(refused.err, /plain: .* is not a git repo, and amigo now works only on clones \(leave it out with --drop plain\)/);
-      const before = readdirSync(s.h).sort();
-      const dry = cli(s.env, ['migrate', '--dry-run', '--drop', 'plain', '--live', 'web']);
-      assert.equal(dry.code, 0, dry.err);
-      assert.match(dry.out, /Would migrate/);
-      assert.match(dry.out, new RegExp(`web: clone ${s.bare.replaceAll('\\', '\\\\')} into .*\\[no-mistakes \\+yolo\\], live: .*; its checks are dropped \\(npm test\\)`));
-      assert.match(dry.out, /tool: clone .*local into .*\[local-only \+yolo\]/);
-      assert.match(dry.out, /Dry run: nothing was changed\./);
-      assert.deepEqual(readdirSync(s.h).sort(), before);
-      assert.match(cli(s.env, ['migrate', '--live', 'nope', '--drop', 'plain']).err, /"nope" is not a registered project/);
-    } finally {
-      cleanup(s.dir);
-    }
-  });
-
-  it('refuses while a task is open', () => {
-    const s = oldHome();
-    try {
-      s.task('3-open', 'done', s.dir);
-      const r = cli(s.env, ['migrate', '--drop', 'plain']);
-      assert.equal(r.code, 1);
-      assert.match(r.err, /Cannot migrate while tasks are open: 3-open \(done\)/);
-      assert.ok(existsSync(join(s.h, 'projects.json')), 'nothing moved');
-    } finally {
-      cleanup(s.dir);
-    }
-  });
-
-  it('converts the home: clones, registry, moved records, dropped gate files; a second run has nothing to do', async () => {
-    const s = oldHome();
-    try {
-      const r = cli(s.env, ['migrate', '--drop', 'plain', '--live', 'web']);
-      assert.equal(r.code, 0, r.err);
-      assert.match(r.out, /Done: 2 projects registered as clones, 2 task records kept in state\/tasks\./);
-      const h = s.h;
-      assert.deepEqual(readdirSync(h).sort(), ['config', 'data', 'projects', 'state']);
-      assert.ok(existsSync(join(h, 'config', 'config.json')));
-      const projects = loadProjects(s.env);
-      const web = projects.find((p) => p.name === 'web')!;
-      assert.deepEqual({ ...web, addedAt: undefined }, {
-        name: 'web',
-        source: s.bare,
-        path: cloneOf(s.env, 'web'),
-        mode: 'no-mistakes',
-        yolo: true,
-        live: s.withOrigin,
-        notes: 'be kind',
-        liveCommands: ['echo hi'],
-        watch: ['site up?'],
-        addedAt: undefined,
-      });
-      assert.equal((web as unknown as Record<string, unknown>).checks, undefined, 'checks are dropped');
-      assert.equal((web as unknown as Record<string, unknown>).risky, undefined, 'risky paths are dropped');
-      const tool = projects.find((p) => p.name === 'tool')!;
-      assert.deepEqual([tool.source, tool.mode, tool.yolo, tool.live], [s.local, 'local-only', true, undefined]);
-      assert.equal(projects.length, 2);
-      assert.equal(git(cloneOf(s.env, 'web'), 'remote', 'get-url', 'origin').trim(), s.bare, "the clone's origin is the folder's origin");
-      assert.equal(git(cloneOf(s.env, 'tool'), 'remote', 'get-url', 'origin').trim(), s.local);
-      for (const f of ['policy.json', 'policy.approved.json', 'gates.confirmed.json']) assert.ok(!existsSync(join(h, 'config', f)) && !existsSync(join(h, f)), `${f} is gone`);
-      assert.ok(!existsSync(join(h, 'state', 'approvals.jsonl')));
-      assert.equal(readFileSync(join(h, 'data', '1-s', 'brief.md'), 'utf8'), 'Title: 1-s\n');
-      assert.equal(getTask('1-s', s.env)?.cwd, join(h, 'state', 'scratch', '1-s'), 'a scratch record follows its folder');
-      assert.equal(getTask('2-w', s.env)?.cwd, join(h, 'worktrees', 'web-2-w'), 'other paths are history and stay');
-      assert.ok(existsSync(join(h, 'state', 'scratch', '1-s')) && existsSync(join(h, 'state', 'notices.json')));
-      assert.ok(existsSync(join(h, 'state', 'migration.json')));
-      assert.ok(existsSync(s.withOrigin) && existsSync(s.local), "the Boss's own folders are untouched");
-
-      assert.match(cli(s.env, ['migrate']).out, /already has the new layout/);
-      assert.equal(cli(s.env, ['projects']).code, 0, 'the new home works');
-      // A build on a migrated project starts from origin's tip in a pooled worktree.
-      const id = idFrom(cli(s.env, ['spawn', '--project', 'web'], 'Title: After migrate').out);
-      const t = await waitFor(id, s.env, ['done', 'failed']);
-      assert.equal(t.status, 'done', t.summary);
-      assert.equal(t.baseSha, git(s.bare, 'rev-parse', 'main').trim());
-    } finally {
-      cleanup(s.dir);
-    }
-  });
-
-  it('a run that stopped halfway is run again: clones made before are kept', () => {
-    const s = oldHome();
-    try {
-      // What a crash after the clones leaves: the clone is there, the old registry and files too.
-      git(s.dir, 'clone', '-q', s.bare, join(s.h, 'projects', 'web'));
-      const r = cli(s.env, ['migrate', '--drop', 'plain']);
-      assert.equal(r.code, 0, r.err);
-      assert.match(r.out, /web: clone already there/);
-      assert.match(r.out, /tool: cloned/);
-      // A folder in the way that is not a clone of the source is never overwritten.
-      const t = oldHome();
-      try {
-        mkdirSync(join(t.h, 'projects', 'web'), { recursive: true });
-        git(join(t.h, 'projects', 'web'), 'init', '-q');
-        const refused = cli(t.env, ['migrate', '--drop', 'plain']);
-        assert.equal(refused.code, 1);
-        assert.match(refused.err, /already exists and is not a clone of/);
-      } finally {
-        cleanup(t.dir);
-      }
-    } finally {
-      cleanup(s.dir);
-    }
-  });
-});
-

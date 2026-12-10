@@ -1,7 +1,6 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, relative } from 'node:path';
-import { quoteForCmd, resolveExecutable } from './command.ts';
+import { isCmdShim, resolveExecutable, spawnSyncShim } from './command.ts';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { backlogPath, dataDir, stateDir, taskDataDir } from './paths.ts';
 
@@ -71,7 +70,7 @@ function axiCommand(env: NodeJS.ProcessEnv): { file: string; pre: string[] } | n
   const found = script ?? resolveExecutable(env.AMIGO_TASKS_AXI || 'tasks-axi', env);
   if (!found) return null;
   if (/^\.(m|c)?js$/i.test(extname(found))) return { file: process.execPath, pre: [found] };
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(found)) {
+  if (isCmdShim(found)) {
     const shim = readFileSync(found, 'utf8');
     const script = /"([^"]+\.(?:m|c)?js)"/i.exec(shim)?.[1]?.replace(/%~?dp0%?\\?/gi, `${dirname(found)}\\`);
     if (script && existsSync(script)) return { file: process.execPath, pre: [script] };
@@ -90,10 +89,7 @@ function execAxi(args: string[], env: NodeJS.ProcessEnv, cwd: string): AxiResult
   const cmd = axiCommand(env);
   if (!cmd) throw new Error('tasks-axi is not installed, and this home keeps a backlog (data/backlog.md). Install it: npm install -g tasks-axi');
   const opts = { cwd, env, encoding: 'utf8' as const, windowsHide: true, timeout: AXI_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 };
-  const r =
-    cmd.pre.length === 0 && process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd.file)
-      ? spawnSync([cmd.file, ...args].map(quoteForCmd).join(' '), { ...opts, shell: true })
-      : spawnSync(cmd.file, [...cmd.pre, ...args], opts);
+  const r = spawnSyncShim(cmd.file, [...cmd.pre, ...args], opts);
   if (r.error) throw new Error(`tasks-axi ${args[0] ?? ''} could not run: ${(r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ? `timed out after ${AXI_TIMEOUT_MS / 1000}s` : r.error.message}`);
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }

@@ -258,26 +258,6 @@ export function trustFolder(dir: string, env: NodeJS.ProcessEnv = process.env): 
   return editClaudeJson((c) => mergeTrust(c, dir), env);
 }
 
-/**
- * The config with the trust entry of `from` moved to `to`, every other field of that entry kept; just trusts `to` when there
- * is no entry for `from`. Null when nothing changes.
- */
-export function moveTrust(config: Record<string, unknown>, from: string, to: string): Record<string, unknown> | null {
-  const projects = { ...((config.projects as Record<string, Record<string, unknown>> | undefined) ?? {}) };
-  const oldKey = Object.keys(projects).find((k) => norm(k) === norm(from));
-  if (!oldKey) return mergeTrust(config, to);
-  const entry = projects[oldKey] as Record<string, unknown>;
-  delete projects[oldKey];
-  const newKey = Object.keys(projects).find((k) => norm(k) === norm(to)) ?? trustKey(to);
-  projects[newKey] = { ...entry, ...(projects[newKey] ?? {}), hasTrustDialogAccepted: true };
-  return { ...config, projects };
-}
-
-/** A moved folder keeps its ~/.claude.json entry (trust and the rest) under its new path. */
-export function moveFolderTrust(from: string, to: string, env: NodeJS.ProcessEnv = process.env): void {
-  editClaudeJson((c) => moveTrust(c, from, to), env);
-}
-
 /** Remove a closed crew member's worktree entry (Claude Code also adds one for every folder it runs in). */
 export function forgetFolder(dir: string, env: NodeJS.ProcessEnv = process.env): void {
   editClaudeJson((c) => dropTrust(c, dir), env);
