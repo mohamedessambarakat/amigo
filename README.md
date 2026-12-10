@@ -33,6 +33,12 @@ amigo install-skill
 - Everything amigo stores lives in `~/.amigo/` (`AMIGO_HOME` puts it elsewhere): `config/` (local choices), `data/` (durable records: the project registry, `boss.md`, `learnings.md`, the backlog, briefs and survey reports), `state/` (runtime records, status events, the wake queue, the worktree pool) and `projects/` (amigo's own clones).
 - amigo finds `gh`, `treehouse`, `tasks-axi` and `no-mistakes` on `PATH`. `AMIGO_GH`, `AMIGO_TREEHOUSE`, `AMIGO_TASKS_AXI` and `AMIGO_NO_MISTAKES` point it at another program instead (a path or a command name; the tests use them for fakes, and `AMIGO_TASKS_AXI` or `AMIGO_NO_MISTAKES` may also be a `.js`/`.mjs` script that Node runs).
 
+### Upgrading
+
+- A project with no CI needs `amigo add <source> --no-ci` once: a pull request with no check reported is no longer merged.
+- A build accepted before this change has no recorded PR head and cannot be merged: have its crew member report done again (or the Boss names the head with `merge --boss --expected-head <sha>`).
+- A PR is tied to its project through the clone's origin, which must be a github.com repository, as `https://github.com/<owner>/<repo>` or `git@github.com:<owner>/<repo>`. A pull request that lives on an upstream repository of a fork is refused.
+
 ## Add your projects
 
 ```sh
