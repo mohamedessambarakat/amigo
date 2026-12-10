@@ -190,6 +190,8 @@ const PASSED_RUN = new Set(['completed', 'running', 'checks_passed', 'handed_off
 const PASSED_OUTCOME = new Set(['passed', 'checks_passed', 'handed_off']);
 /** The steps that must be completed: review, and the push and the PR that follow testing, so a run still going has not passed before it has tested and pushed. */
 const REQUIRED_STEPS = ['review', 'push', 'pr'];
+/** The ci step may still be watching the PR (running) or be skipped by config; failed (refused above), parked, pending or absent is not green. */
+const CI_OK = new Set(['completed', 'running', 'skipped']);
 const norm = (v: string): string => v.toLowerCase().replace(/-/g, '_');
 
 /**
@@ -197,7 +199,7 @@ const norm = (v: string): string => v.toLowerCase().replace(/-/g, '_');
  * `head` is the run that counts: it must be for this PR (a newer failed run of the same head with another PR, or none, blocks), and
  * its own block of the status (found by its id) must show a status that is not failed or cancelled, a clean `outcome:` (passed,
  * checks-passed, handed-off; passed-with-override and passed-with-skips are not; a run still going may have none yet), a steps table,
- * no failed step, and the review, push and pr steps completed. A run that is not listed, or a status missing its status line, its steps
+ * no failed step, the review, push and pr steps completed, and the ci step completed, running or skipped. A run that is not listed, or a status missing its status line, its steps
  * table or its block, refuses: the format may have changed, and a refusal is the safe answer. Status lists only the newest runs across
  * all branches when the worktree is on no branch, so a task's run can be missing from it.
  *
@@ -227,6 +229,8 @@ export function pipelineReviewProof(t: Task, url: string, head: string, env: Nod
     for (const step of REQUIRED_STEPS) {
       if (state.steps[step] !== 'completed') return { ok: false, why: `its ${named} has not finished: its ${step} step is ${state.steps[step] ?? 'missing'}` };
     }
+    // ci is the only CI signal of a --no-ci project, so a ci step that is parked, pending or absent is not green.
+    if (!CI_OK.has(norm(state.steps.ci ?? ''))) return { ok: false, why: `its ${named} has not got a good ci step: its ci step is ${state.steps.ci ?? 'missing'}` };
     return { ok: true, why: `review passed for head ${short} (${named})` };
   }
   return { ok: false, why: `no-mistakes lists no run of ${t.branch} that is at head ${short}, so the run could not be found (a worktree on no branch lists only the newest runs of all branches)` };
