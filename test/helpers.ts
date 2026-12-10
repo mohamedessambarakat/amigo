@@ -149,7 +149,12 @@ export function idFrom(out: string): string {
   return m[1] as string;
 }
 
-export async function waitFor(id: string, env: NodeJS.ProcessEnv, statuses: Status[], timeoutMs = 120_000): Promise<Task> {
+/**
+ * Waits for a crew member's task file to reach one of the statuses: the spawn (worktree lease, fake agent start, its done line). That
+ * takes 1-3 s even with the whole suite running in parallel (measured over 95 waits: median about 1 s, maximum 3.3 s), so 30 s is
+ * ten times the worst case; a wait that overruns it is a hung crew member, or a machine busy with something else, not a slow test.
+ */
+export async function waitFor(id: string, env: NodeJS.ProcessEnv, statuses: Status[], timeoutMs = 30_000): Promise<Task> {
   const end = Date.now() + timeoutMs;
   for (;;) {
     const t = getTask(id, env);
