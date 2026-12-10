@@ -1,6 +1,6 @@
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { withLock, writeJsonAtomic } from './fsx.ts';
+import { sleepSync, withLock, writeJsonAtomic } from './fsx.ts';
 import { lockPath, stateDir } from './paths.ts';
 
 /**
@@ -48,20 +48,56 @@ const usable = (r: unknown): r is WakeRow => {
   return Boolean(row) && Number.isInteger(row.seq) && row.seq > 0 && KINDS.includes(row.kind) && typeof row.key === 'string' && typeof row.reason === 'string' && typeof row.at === 'string';
 };
 
+/** Errors a read of the queue file can raise for a moment (an antivirus scan, the search indexer, a sync client holding the file). */
+const TRANSIENT = new Set(['EBUSY', 'EPERM', 'EACCES', 'EAGAIN']);
+const READ_TRIES = 6;
+
 /**
- * The queue as stored. A file that does not parse is moved aside (never lost: it was the only record of its rows) and the
- * queue starts again with one recovery row naming where it went. Rows that lost a field are dropped with the same notice.
+ * The file's text, or null when it does not exist. A transient read error is retried a few times with a short backoff; one
+ * that does not clear is thrown as it is: a file that cannot be read right now is not a corrupt file, so it is never reset.
+ */
+function readQueueFile(file: string): string | null {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return readFileSync(file, 'utf8');
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? '';
+      if (code === 'ENOENT') return null;
+      if (!TRANSIENT.has(code) || attempt >= READ_TRIES) throw err;
+      sleepSync(25 * attempt);
+    }
+  }
+}
+
+/** The highest number stored under `field` anywhere in text that no longer parses (the counters and every row's seq), or 0. */
+function highestSeen(text: string, field: 'seq' | 'generation' | 'announced'): number {
+  let top = 0;
+  for (const m of text.matchAll(new RegExp(`"${field}"\\s*:\\s*(\\d+)`, 'g'))) top = Math.max(top, Number(m[1]));
+  return top;
+}
+
+/**
+ * The queue as stored. A file that does not parse (real corruption, never a read error) is moved aside (never lost: it was
+ * the only record of its rows) and the queue starts again with one recovery row naming where it went. The new counters start
+ * above everything the old file shows and above the clock, so an acknowledgement the lead still holds for the old numbers
+ * (`--through 57 --generation 40`) can never consume a row of the new queue. The reset is written at once: the old file is gone.
+ * Rows that lost a field are dropped with the same notice.
  */
 function load(env: NodeJS.ProcessEnv): WakeQueue {
   const file = queuePath(env);
-  if (!existsSync(file)) return { ...EMPTY, rows: [] };
+  const text = readQueueFile(file);
+  if (text === null) return { ...EMPTY, rows: [] };
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(file, 'utf8'));
+    raw = JSON.parse(text);
   } catch (err) {
     const aside = `${file}.unreadable-${Date.now()}`;
     renameSync(file, aside);
-    return { seq: 1, generation: 1, announced: 0, rows: [{ seq: 1, kind: 'recovery', key: 'queue', reason: `recovery: the wake queue could not be read (${(err as Error).message}); its old contents are in ${aside}`, at: new Date().toISOString() }] };
+    // Counters only ever grow by one, so the clock in milliseconds is above any real value; the old file's own numbers cover a clock that went back.
+    const floor = Math.max(Date.now(), highestSeen(text, 'seq'), highestSeen(text, 'generation'), highestSeen(text, 'announced'));
+    const fresh: WakeQueue = { seq: floor + 1, generation: floor + 1, announced: 0, rows: [{ seq: floor + 1, kind: 'recovery', key: 'queue', reason: `recovery: the wake queue could not be read (${(err as Error).message}); its old contents are in ${aside}`, at: new Date().toISOString() }] };
+    writeJsonAtomic(file, fresh);
+    return fresh;
   }
   const q = raw as Partial<WakeQueue>;
   const rows = Array.isArray(q.rows) ? q.rows : [];
