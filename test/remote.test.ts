@@ -273,6 +273,7 @@ describe('remote crew members: a build on the machine, end to end', () => {
       assert.match(merged.out, /merged https:\/\/github.com\/example\/repo\/pull\/7/);
       assert.equal(getTask(id, w.env)!.status, 'closed', merged.out);
       assert.match(merged.out, /Closed /);
+      assert.doesNotMatch(cli(w.env, ['status', id]).out, /session open/, 'no heartbeat is left for a closed crew member');
       const treehouse = readFileSync(join(w.dir, 'mac-tools', 'treehouse.log'), 'utf8');
       assert.match(treehouse, /"return"/, 'the machine returned the worktree to its own pool');
     } finally {
