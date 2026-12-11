@@ -7,7 +7,7 @@ import { killTree } from './proc.ts';
 import { holderAlive, processStarted } from './session.ts';
 import { drain } from './squad.ts';
 import { terminalBackend } from './terminal.ts';
-import { listTasks, mutateTask, requireTask, runnerAlive, type Task } from './tasks.ts';
+import { clearBeat, listTasks, mutateTask, requireTask, runnerAlive, type Task } from './tasks.ts';
 import { listChecks, removeCheck } from './watch.ts';
 import { returnWorktree } from './worktree.ts';
 import { remoteLanded, remoteReturn, syncRemote } from './remote.ts';
@@ -145,6 +145,8 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
       out.push(...gone.lines.filter((l) => !/^Closed /.test(l)).map((l) => `${t.machine}: ${l}`));
       if (gone.committed) committed = gone.committed;
       returned = true;
+      // Its tab is closed and its record closed on the machine: this machine's mirror of its heartbeat goes too, so status no longer says a session is open.
+      clearBeat(id, env);
       mutateTask(id, () => ({ returnedWorktree: t.remote!.worktree, ...(committed ? { committed } : {}) }), env);
     } else if (t.repo && t.branch && (worktree || returnedFrom)) {
       // The commit the landed test judged (null: the worktree went back in an earlier attempt, so only the branch tip is judged).
