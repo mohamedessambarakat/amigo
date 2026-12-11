@@ -86,6 +86,7 @@ export function eventsThisTurn(t: Task, env: NodeJS.ProcessEnv): StatusEvent[] {
 export function reportStatus(id: string, state: string, text: string, opts: { key?: string } = {}, env: NodeJS.ProcessEnv = process.env): string {
   const t = requireTask(id, env);
   if (t.status === 'closed' || t.status === 'closing') throw new Error(`Task ${id} is ${t.status}`);
+  if (t.remote) throw new Error(`${id} runs on ${t.machine}: it reports there (its own amigo report), and this machine reads the report from it`);
   const line = formatStatusLine(state, text, { key: opts.key });
   const patch = state === 'done' ? acceptDone(t, text.trim(), ghPeek(t, env), env) : {};
   appendStatus(id, line, env);

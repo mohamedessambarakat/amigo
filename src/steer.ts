@@ -6,7 +6,8 @@ import { pidAlive, processStartMs, sleep, withLock } from './fsx.ts';
 import { cliPath, home, lockPath, taskDir } from './paths.ts';
 import { run, type RunOptions, type RunResult } from './proc.ts';
 import { appendStatus, formatStatusLine } from './status.ts';
-import { logFile, requireTask, type Task } from './tasks.ts';
+import { logFile, requireTask, type RemoteInfo, type Task } from './tasks.ts';
+import { remoteInboxPut, syncRemote } from './remote.ts';
 import { HC_ROUTING_ENV, HERDR_TIMEOUT_MS, terminalBackend, type BackendName, type Runner } from './terminal.ts';
 
 /**
@@ -33,8 +34,9 @@ const handledDir = (id: string, env: NodeJS.ProcessEnv): string => join(inboxDir
 const MSG_RE = /^(\d+)\.msg$/;
 
 /** The constant line typed into the crew member's terminal. It describes itself, so a crew member that forgot its brief still knows what to do. */
-export function doorbell(id: string, env: NodeJS.ProcessEnv = process.env): string {
-  const dir = inboxDir(id, env).replaceAll('\\', '/');
+export function doorbell(id: string, env: NodeJS.ProcessEnv = process.env, remote?: Pick<RemoteInfo, 'home'>): string {
+  // A remote crew member reads its inbox on its own machine, at that machine's path.
+  const dir = (remote ? `${remote.home}/state/tasks/${id}/inbox` : inboxDir(id, env)).replaceAll('\\', '/');
   return `amigo: an instruction is waiting in ${dir} - read every *.msg file there in numeric order, act on each, then move each one into ${dir}/handled/ to acknowledge it.`;
 }
 
@@ -148,7 +150,7 @@ export function ring(t: Task, env: NodeJS.ProcessEnv, runner?: Runner, now: () =
     if (state.input === 'no-status' && Number.isFinite(started) && now() - started < RING_START_WINDOW_MS) {
       return { outcome: 'later', why: `${t.id}'s terminal is still starting: no agent is up in it yet`, backend: backend.name };
     }
-    backend.send(t.endpoint, doorbell(t.id, env));
+    backend.send(t.endpoint, doorbell(t.id, env, t.remote));
     return { outcome: 'rung' };
   } catch (err) {
     return { outcome: 'no', why: (err as Error).message };
@@ -274,7 +276,7 @@ export async function ringWhenReady(
         outcome = `did not ring: the task is ${t.status}`;
         break;
       }
-      if (!pendingMessages(id, env).length) {
+      if (!(t.remote ? (t.remote.pending ?? 0) > 0 : pendingMessages(id, env).length > 0)) {
         outcome = 'did not ring: nothing waits in the inbox now';
         break;
       }
@@ -319,13 +321,25 @@ export function sendMessage(
   env: NodeJS.ProcessEnv = process.env,
   runner?: Runner,
 ): string[] {
-  const t = requireTask(id, env);
+  syncRemote(env);
+  let t = requireTask(id, env);
   if (t.status === 'closed' || t.status === 'closing') throw new Error(`Task ${id} is ${t.status}: there is nobody to steer`);
-  const file = writeInbox(id, message, env);
-  const out = [`Recorded for ${id}: ${file}`];
-  for (const key of opts.resolveKeys ?? []) {
-    appendStatus(id, formatStatusLine('resolved', `answered by amigo: ${message.split(/\r?\n/)[0]!.slice(0, 120)}`, { key }), env);
-    out.push(`Closed the open item [${key}].`);
+  let file: string;
+  const out: string[] = [];
+  if (t.remote) {
+    // The message and the closing lines are written on the crew member's own machine, where it reads them.
+    if (!message.trim()) throw new Error('The message is empty');
+    file = remoteInboxPut(t, message, opts.resolveKeys ?? [], env).file;
+    t = requireTask(id, env);
+    out.push(`Recorded for ${id} on ${t.machine}: ${file}`);
+    for (const key of opts.resolveKeys ?? []) out.push(`Closed the open item [${key}].`);
+  } else {
+    file = writeInbox(id, message, env);
+    out.push(`Recorded for ${id}: ${file}`);
+    for (const key of opts.resolveKeys ?? []) {
+      appendStatus(id, formatStatusLine('resolved', `answered by amigo: ${message.split(/\r?\n/)[0]!.slice(0, 120)}`, { key }), env);
+      out.push(`Closed the open item [${key}].`);
+    }
   }
   const r = ring(t, env, runner);
   if (r.outcome === 'rung') out.push(`Rang ${id}'s terminal; it acknowledges by moving the message into handled/.`);

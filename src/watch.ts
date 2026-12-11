@@ -6,6 +6,7 @@ import { home, lockPath, stateDir } from './paths.ts';
 import { run } from './proc.ts';
 import { processStarted } from './session.ts';
 import { drain, refresh } from './squad.ts';
+import { progressFile, syncRemote } from './remote.ts';
 import { prWatch } from './merge.ts';
 import { describeTend, openPipelineBuilds, tendDaemon } from './nmdaemon.ts';
 import { declaredWait as statusWait, readStatus, statusFile } from './status.ts';
@@ -194,6 +195,8 @@ const mtime = (file: string | null | undefined): number => {
 
 /** The latest sign that a crew member is making progress: its record changed, its transcript or output log grew. */
 export function lastProgress(t: Task, env: NodeJS.ProcessEnv): number {
+  // A remote crew member's transcript, log and status file are on its machine: its latest progress there is mirrored into a file here (remote.ts).
+  if (t.remote) return Math.max(Date.parse(t.updatedAt) || 0, Date.parse(t.startedAt ?? '') || 0, mtime(progressFile(t.id, env)));
   return Math.max(Date.parse(t.updatedAt) || 0, Date.parse(t.startedAt ?? '') || 0, mtime(t.transcriptPath), mtime(logFile(t.id, env)), mtime(statusFile(t.id, env)));
 }
 
@@ -216,7 +219,7 @@ export function declaredWait(id: string, env: NodeJS.ProcessEnv): DeclaredWait |
 
 /** A failed status that means the crew member stopped responding: its tab or session went away in the middle of a turn. */
 export const stoppedResponding = (t: Task): boolean =>
-  t.status === 'failed' && /stopped without reporting|session ended in the middle of a turn|tab closed/i.test(t.summary ?? '');
+  t.status === 'failed' && /stopped without reporting|session ended in the middle of a turn|tab closed|unreachable/i.test(t.summary ?? '');
 
 const endpointState = (t: Task, env: NodeJS.ProcessEnv): EndpointState => {
   if (!t.endpoint) return { liveness: 'absent', busy: 'unknown', input: 'no-status' };
@@ -287,6 +290,12 @@ function runRegisteredCheck(c: CheckSpec, timeoutSecs: number): string | null {
  */
 export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
   const tun = tunables(env);
+  try {
+    // Remote crew members: what their machines report is taken in first, so the signals below see it (remote.ts).
+    syncRemote(env, now);
+  } catch {
+    // a machine that cannot be read is judged by syncRemote itself
+  }
   try {
     // Tabs gone mid-turn become failed; queued crew members start as memory frees up (what `amigo wait` used to do).
     refresh(env);

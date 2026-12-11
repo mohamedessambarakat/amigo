@@ -117,7 +117,7 @@ export function fleetState(env: NodeJS.ProcessEnv): string {
   const open = listTasks(env).filter((t) => t.status !== 'closed');
   if (!open.length) return 'FLEET STATE: no open tasks.';
   const lines = open.map((t: Task) => {
-    const where = t.worktree ? ` · worktree ${t.worktree}${existsSync(t.worktree) ? '' : ' (MISSING)'}${t.branch ? ` on ${t.branch}` : ''}` : '';
+    const where = t.remote ? ` · on ${t.machine}, worktree ${t.remote.worktree}${t.branch ? ` on ${t.branch}` : ''}` : t.worktree ? ` · worktree ${t.worktree}${existsSync(t.worktree) ? '' : ' (MISSING)'}${t.branch ? ` on ${t.branch}` : ''}` : '';
     return `- ${t.id} [${t.project}] ${t.status}, updated ${age(t.updatedAt)} ago · ${crewState(t, env)}${where}`;
   });
   const recover = open.filter((t) => stoppedResponding(t) || goneAtRest(t, env) !== null || (/^state: stopped/.test(crewState(t, env)) && (t.status === 'running' || t.status === 'verifying')));
@@ -125,7 +125,7 @@ export function fleetState(env: NodeJS.ProcessEnv): string {
   return [
     `FLEET STATE (${open.length} open; the endpoint read is a presence check, not proof the work is gone):`,
     ...lines,
-    ...recover.map((t) => `RECOVER ${t.id}: it stopped responding ${AT_REST_WORDS[t.status] ?? 'mid-turn'}. Its work stays in ${t.worktree ?? t.cwd}. Follow the recovery rules.`),
+    ...recover.map((t) => `RECOVER ${t.id}: it stopped responding ${AT_REST_WORDS[t.status] ?? 'mid-turn'}. Its work stays in ${t.remote ? `${t.remote.worktree} on ${t.machine}` : (t.worktree ?? t.cwd)}. Follow the recovery rules.`),
     ...(unread.length ? [`UNREAD RESULTS: ${unread.map((t) => t.id).join(', ')} (amigo inbox shows them)`] : []),
     ...(recover.length ? ['', RECOVERY_RULES] : []),
   ].join('\n');

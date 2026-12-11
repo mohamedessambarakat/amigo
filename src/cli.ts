@@ -12,7 +12,8 @@ import { localBriefing, runLiveChecks, startBriefing } from './briefing.ts';
 import { addProject, removeProject, tangleBranch } from './projects.ts';
 import { syncProjects } from './sync.ts';
 import { closeMember } from './close.ts';
-import { addNote, ensureHome, loadConfig, loadProjects } from './config.ts';
+import { addNote, ensureHome, isSatellite, loadConfig, loadProjects } from './config.ts';
+import { remoteCommand } from './remote-side.ts';
 import { crewMember, resolveId } from './tasks.ts';
 import { logHookError } from './fsx.ts';
 import { codeRoot, configPath, home } from './paths.ts';
@@ -38,19 +39,23 @@ export const HELP = `amigo: your right hand. Runs the crew.
   amigo brief --agent <name>                        print amigo's instructions and the briefing (what /amigo runs; only inside a session amigo started, or a T3 Code thread)
   amigo add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
             [--trust-hooks | --no-trust-hooks] [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
+            [--machine <hc machine>]
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
+                                                    (--machine: its builds run on that machine, direct-PR only; --machine "" clears it)
   amigo projects                                    list registered projects
   amigo remove <project> [--delete-clone [--force]] unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone,
                                                     which refuses a clone with uncommitted changes or commits no remote has unless --force
   amigo sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
   amigo note <project> <text>                       add a line to a project's notes (every later crew member gets it)
   amigo spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]
+            [--on <hc machine>]
                                                     start a crew member; the brief comes from stdin unless --brief-file is given. A build's
                                                     brief is "## Boss's intent" and "## amigo spec"; amigo adds the rules and the definition of done.
                                                     A build needs --type feat|fix|refactor|docs|style|test|chore|perf|build|ci: its
                                                     branch is <type>/<title words>, as fix/sidebar-alignment
             [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--boss-max]
-                                                    a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item
+                                                    a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
+                                                    --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
   amigo status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
   amigo inbox                                       crew members that finished since you last looked, and background results
   amigo wait [<id>...] [--timeout-min <n>]          wait until a crew member finishes a turn (default 60 min)
@@ -192,6 +197,10 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
     }
     return 0;
   }
+  if (cmd === '_remote') {
+    // The satellite side of a remote crew member (remote-side.ts): the PC runs it through hc exec.
+    return await remoteCommand(rest, env);
+  }
   if (cmd === '_ring') {
     // amigo send's detached worker: rings a crew member that was still starting once its agent is up.
     const { values, positionals } = parse(rest, { token: { type: 'string' } });
@@ -212,6 +221,10 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
       logHookError(env, `${rest[0]}: ${(err as Error).message}`);
     }
     return 0;
+  }
+  // A satellite home (config/satellite.json) is another machine's crew: its crew members report here, and the PC runs everything else.
+  if (isSatellite(env) && !['report', 'help', '--version', 'status'].includes(cmd)) {
+    throw new Error(`This is a satellite home of another machine's amigo: its crew members are started, watched and closed from there, so "${cmd || 'amigo'}" does not run here. (amigo report and amigo status do.)`);
   }
   const crew = bare || MANAGING.has(cmd) ? crewMember(env) : null;
   if (crew) {
@@ -307,6 +320,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
         notes: { type: 'string' },
         'live-command': { type: 'string', multiple: true },
         watch: { type: 'string', multiple: true },
+        machine: { type: 'string' },
       });
       if (!positionals[0]) throw new Error('add needs a git URL or a folder to clone: amigo add <git url or path>');
       if (values.yolo && values['no-yolo']) throw new Error('--yolo and --no-yolo contradict each other');
@@ -326,11 +340,13 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
           notes: values.notes as string | undefined,
           liveCommands: list(values['live-command']),
           watch: list(values.watch),
+          machine: values.machine as string | undefined,
         },
         env,
       );
       out(`${updated ? 'Updated' : 'Added'} ${p.name}: ${cloned ? 'cloned' : 'clone of'} ${p.source} ${cloned ? 'into' : 'at'} ${p.path}`);
       out(`delivery: ${p.mode}${p.yolo ? ' +yolo (amigo may merge green work itself)' : ', yolo off (the Boss says "merge it")'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
+      if (p.machine) out(`machine: builds run on ${p.machine} (hc exec; its own amigo there)`);
       if (p.trustHooks) out('trust-hooks: crew worktrees are trusted although the default branch defines Claude hooks (the Boss confirmed them)');
       if (p.live) out(`live install: ${p.live} (fast-forwarded after a confirmed merge)`);
       if (p.liveCommands) out(p.liveCommands.length ? `live commands (briefing): ${p.liveCommands.join(' | ')}` : 'live commands (briefing): none');
@@ -369,6 +385,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
         const state = !existsSync(p.path) ? 'CLONE MISSING' : tangled ? `CLONE ON BRANCH ${tangled}, not its default` : 'clone';
         const extra = [
           p.live ? `live install: ${p.live}` : '',
+          p.machine ? `machine: ${p.machine}` : '',
           p.notes ? `notes: ${p.notes.replace(/\n/g, '\n           ')}` : '',
           p.liveCommands ? `live commands: ${p.liveCommands.length ? p.liveCommands.join(' | ') : '(none)'}` : '',
           p.watch?.length ? `watch: ${p.watch.join(' | ')}` : '',
@@ -401,6 +418,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
         model: { type: 'string' },
         effort: { type: 'string' },
         'boss-max': { type: 'boolean' },
+        on: { type: 'string' },
       });
       const file = values['brief-file'] as string | undefined;
       const issue = values.issue === undefined ? undefined : Number(values.issue);
@@ -423,6 +441,7 @@ export async function main(argv: string[], rawEnv: NodeJS.ProcessEnv = process.e
           model: values.model as string | undefined,
           effort: values.effort as string | undefined,
           bossMax: Boolean(values['boss-max']),
+          ...(values.on !== undefined ? { on: values.on as string } : {}),
         },
         { dryRun: Boolean(values['dry-run']) },
         env,

@@ -8,6 +8,7 @@ import { describePr, mergePinned, parsePrUrl, prBindingProblem, prLandedFiles, r
 import { appendStatus, formatStatusLine } from './status.ts';
 import { syncProject } from './sync.ts';
 import { isActive } from './squad.ts';
+import { syncRemote } from './remote.ts';
 import { mutateTask, requireTask, type MergeRecord, type Task } from './tasks.ts';
 
 export interface MergeOptions {
@@ -57,6 +58,8 @@ function record(id: string, merge: MergeRecord, env: NodeJS.ProcessEnv): void {
  * back merged. A local-only build lands by the guarded fast-forward. Then the after-merge steps run.
  */
 export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv = process.env): string[] {
+  // The PR and head a remote crew member reported are imported first, and checked against this machine's clone (remote.ts).
+  syncRemote(env);
   const t = requireTask(id, env);
   if (t.merge) throw new Error(`${id} is already merged (${t.merge.url ?? t.merge.how}, ${t.merge.at}). Run amigo land ${id} to finish the cleanup.`);
   if (!t.mode || !t.branch) throw new Error(`${id} is not a build, so there is nothing to merge`);
