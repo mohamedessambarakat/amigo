@@ -34,6 +34,8 @@ if (args[0] === 'get') {
     console.log('Usage: treehouse get [--lease] [--lease-holder <holder>] [--json] [-b <branch>]');
     process.exit(0);
   }
+  // FAKE_TREEHOUSE_GET_DELAY_MS makes a lease slow, so a test can act while a spawn is in the middle of leasing its worktree.
+  if (process.env.FAKE_TREEHOUSE_GET_DELAY_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_TREEHOUSE_GET_DELAY_MS));
   const repo = git(process.cwd(), 'rev-parse', '--show-toplevel').trim();
   const s = load();
   let slot = s.slots.find((x) => norm(x.repo) === norm(repo) && !x.lease_holder && existsSync(x.path));
