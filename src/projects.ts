@@ -3,9 +3,9 @@ import { isAbsolute, resolve } from 'node:path';
 import { DELIVERY_MODES, DEFAULT_MODE, findProject, loadProjects, nameFromSource, sameSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
 import { withLock } from './fsx.ts';
 import { liveProblem } from './git.ts';
-import { clonePath, lockPath } from './paths.ts';
+import { clonePath, lockPath, taskDir } from './paths.ts';
 import { run } from './proc.ts';
-import { listTasks, spawningIn } from './tasks.ts';
+import { crewNow } from './tasks.ts';
 
 export interface ProjectFields {
   name?: string;
@@ -69,8 +69,20 @@ export function removeProject(name: string, opts: { deleteClone?: boolean; force
     const projects = loadProjects(env);
     const project = findProject(projects, name);
     // A spawn holds this lock only to claim its number; its worktree is leased after, so its crew member is open before it has a task record.
-    const open = [...listTasks(env).filter((t) => t.project === name && t.status !== 'closed').map((t) => `${t.id} (${t.status})`), ...spawningIn(name, env).map((id) => `${id} (spawning)`)];
-    if (open.length) throw new Error(`Cannot remove ${name} while it has open tasks: ${open.join(', ')}. Close them first.`);
+    const { claims, tasks } = crewNow(env);
+    const open = tasks.filter((t) => t.project === name && t.status !== 'closed');
+    const spawning = claims.filter((c) => c.project === name);
+    if (open.length || spawning.length) {
+      const parts = [
+        ...open.map((t) => `${t.id} (${t.status})`),
+        ...spawning.map((c) => `${c.id} (spawning)`),
+      ];
+      const advice = [
+        ...(open.length ? ['Close them first.'] : []),
+        ...(spawning.length ? [`${spawning.map((c) => c.id).join(', ')} ${spawning.length > 1 ? 'are' : 'is'} still being set up by a spawn: wait for that spawn to finish, then close ${spawning.length > 1 ? 'them' : 'it'}. If no spawn is running, delete ${spawning.map((c) => taskDir(c.id, env)).join(', ')}.`] : []),
+      ];
+      throw new Error(`Cannot remove ${name} while it has open tasks: ${parts.join(', ')}. ${advice.join(' ')}`);
+    }
     const exists = existsSync(project.path);
     if (exists && opts.deleteClone && !opts.force) {
       const lost = unlandedWork(project.path);
