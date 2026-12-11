@@ -32,6 +32,7 @@ import { clearOrphanRotation, LAUNCHER_ENV, newLauncher, rotationStopped } from 
 import { freeMemMb, ramAllows } from './ram.ts';
 import { eventsThisTurn, ingestStatus } from './report.ts';
 import { describeStatus, declaredWait, latestEvent, readStatus, statusFile, TERMINAL_VERBS } from './status.ts';
+import { processStarted } from './session.ts';
 import { inboxDir, pendingMessages } from './steer.ts';
 import { herdrLabel, terminalBackend, type BackendName, type Placement, type Runner } from './terminal.ts';
 import { t3MemberNotes, T3_PROVIDER, type T3Runner } from './t3.ts';
@@ -40,8 +41,10 @@ import {
   HEARTBEAT_MS,
   beat,
   briefFile,
+  abandonSpawn,
   claimTaskDir,
   clearBeat,
+  crewNow,
   clearSpawning,
   lastLines,
   listTasks,
@@ -55,7 +58,6 @@ import {
   requireTask,
   runnerAlive,
   saveTask,
-  spawningClaims,
   type Task,
 } from './tasks.ts';
 import { leaseWorktree } from './worktree.ts';
@@ -219,9 +221,10 @@ function registeredProject(name: string, env: NodeJS.ProcessEnv): Project {
 /** The branch a project task takes: named after it, and one no open crew member, no crew member being set up and no existing branch holds. */
 function freeBranchFor(project: Project, input: SpawnInput, title: string, env: NodeJS.ProcessEnv): string {
   const repo = project.path;
+  const { claims, tasks } = crewNow(env);
   const taken = new Set([
-    ...listTasks(env).flatMap((t) => (t.status !== 'closed' && t.repo === repo && t.branch ? [t.branch] : [])),
-    ...spawningClaims(env).flatMap((c) => (c.repo === repo && c.branch ? [c.branch] : [])),
+    ...tasks.flatMap((t) => (t.status !== 'closed' && t.repo === repo && t.branch ? [t.branch] : [])),
+    ...claims.flatMap((c) => (c.repo === repo && c.branch ? [c.branch] : [])),
   ]);
   return freeBranch(repo, branchName(input.kind === 'survey' ? 'survey' : (input.type as string), title), taken, env);
 }
@@ -233,11 +236,11 @@ function freeBranchFor(project: Project, input: SpawnInput, title: string, env: 
  * same branch (the first's task did not exist yet to hold it), and a remove could unregister the project in the moment before a
  * spawn that had already found it wrote its task. Inside the lock the project is looked up again (a remove that ran first leaves
  * the spawn a clean "Unknown project"), and the claimed folder is marked with its project and branch, so a remove that runs next
- * still counts the crew member as open and a spawn that runs next sees the branch as taken (see spawningClaims). The slow work
+ * still counts the crew member as open and a spawn that runs next sees the branch as taken (see crewNow). The slow work
  * after it, leasing a worktree, fetching, starting the agent, stays outside the lock. Nothing that holds the queue lock calls
  * spawnMember (drain does not), so this cannot deadlock.
  */
-function claimMember(itemId: string | undefined, title: string, planned: Project | null, input: SpawnInput, env: NodeJS.ProcessEnv): { id: string; branch: string | null } {
+function claimMember(itemId: string | undefined, title: string, planned: Project | null, input: SpawnInput, started: string | null, env: NodeJS.ProcessEnv): { id: string; branch: string | null } {
   return withLock(lockPath('queue', env), () => {
     const project = planned ? registeredProject(planned.name, env) : null;
     const branch = project ? freeBranchFor(project, input, title, env) : null;
@@ -251,7 +254,7 @@ function claimMember(itemId: string | undefined, title: string, planned: Project
         id = newId(title, nextMemberNumber(env));
       }
     }
-    markSpawning(id, { project: project?.name ?? null, repo: project?.path ?? null, branch }, env);
+    markSpawning(id, { project: project?.name ?? null, repo: project?.path ?? null, branch, started }, env);
     return { id, branch };
   });
 }
@@ -317,7 +320,9 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   if (opts.dryRun) {
     id = item ? item.id : newId(title, nextMemberNumber(env));
   } else {
-    ({ id, branch } = claimMember(item?.id, title, project, input, env));
+    // Read before the lock is taken: on Windows it can take seconds. It tells this process apart from a later one that reuses its pid.
+    const started = processStarted(process.pid);
+    ({ id, branch } = claimMember(item?.id, title, project, input, started, env));
   }
   let task: Task;
   let text: string;
@@ -415,7 +420,8 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     }
     saveTask(task, env);
   } catch (err) {
-    clearSpawning(id, env);
+    // A dry run claimed nothing: the id may be another spawn's folder.
+    if (!opts.dryRun) abandonSpawn(id, env);
     throw err;
   }
   clearSpawning(id, env);
