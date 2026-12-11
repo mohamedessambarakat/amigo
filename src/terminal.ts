@@ -92,6 +92,14 @@ export interface OpenRequest {
    * argv is then the crew member's runner, started detached beside the thread. Other backends ignore it.
    */
   agent?: { cwd: string; prompt: string; model?: string; effort?: string };
+  /**
+   * A remote crew member (see remote.ts): the hc machine its tab opens on. cwd is then a folder ON THAT MACHINE (its task folder, where
+   * the tab script already is), `remoteLine` is the line its shell runs and `remoteArgv` the same command as an argv (the test
+   * backend runs that through hc exec). argv, dir and env are not used.
+   */
+  machine?: string;
+  remoteLine?: string;
+  remoteArgv?: string[];
 }
 
 /** Every terminal action amigo takes. */
@@ -124,6 +132,23 @@ export const HERDR_TIMEOUT_MS = 3000;
 export const HC_ROUTING_ENV = ['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'HC_SCOPE', 'HC_SOCKET'] as const;
 const quickRun: Runner = (cmd, args) => run(cmd, args, { timeoutMs: HERDR_TIMEOUT_MS, unset: HC_ROUTING_ENV });
 
+/**
+ * The program that runs hc: AMIGO_HC (a path or command name; a .js/.mjs script runs through Node: the tests' fake hc), else `hc`.
+ * Returns the file and the arguments that go before hc's own.
+ */
+export function hcInvocation(env: NodeJS.ProcessEnv = process.env): { file: string; pre: string[] } {
+  const set = env.AMIGO_HC?.trim();
+  if (!set) return { file: 'hc', pre: [] };
+  return /\.(m?js)$/i.test(set) ? { file: process.execPath, pre: [set] } : { file: set, pre: [] };
+}
+
+/** quickRun, with AMIGO_HC standing in for the hc program when it is set. */
+function runnerFor(env: NodeJS.ProcessEnv): Runner {
+  if (!env.AMIGO_HC?.trim()) return quickRun;
+  const { file, pre } = hcInvocation(env);
+  return (cmd, args) => (cmd === 'hc' ? quickRun(file, [...pre, ...args]) : quickRun(cmd, args));
+}
+
 const warnLine = (line: string): void => {
   process.stderr.write(`${line}\n`);
 };
@@ -150,7 +175,7 @@ export function terminalBackend(env: NodeJS.ProcessEnv, opts: { runner?: Runner;
     if (!env.T3CODE_CLI_PATH) throw new Error(`${REFUSAL}: this T3 Code process has no T3CODE_CLI_PATH to reach T3 with.`);
     return t3Backend(env, opts.t3Runner);
   }
-  const runner = opts.runner ?? quickRun;
+  const runner = opts.runner ?? runnerFor(env);
   const warn = opts.warn ?? warnLine;
   if (env.AMIGO_TERMINAL !== 'herdr-app') {
     const why: string[] = [];
@@ -288,7 +313,7 @@ export function tabShellLine(script: string, platform: NodeJS.Platform): string 
 }
 
 /** Writes the tab script into dir and returns its path. */
-function writeTabScript(dir: string, argv: string[], platform: NodeJS.Platform): string {
+export function writeTabScript(dir: string, argv: string[], platform: NodeJS.Platform): string {
   const win = platform === 'win32';
   const script = (win ? win32 : posix).join(dir, win ? 'tab.cmd' : 'tab.sh');
   mkdirSync(dir, { recursive: true });
@@ -392,7 +417,7 @@ function herdrAppBackend(env: NodeJS.ProcessEnv, runner: Runner, warn: (line: st
     },
     open(req) {
       const place = req.placement;
-      const line = tabShellLine(writeTabScript(req.dir, req.argv, process.platform), process.platform);
+      const line = req.machine ? (req.remoteLine as string) : tabShellLine(writeTabScript(req.dir, req.argv, process.platform), process.platform);
       /**
        * The ids of the tab one app call made. Only the app's own "no" (such as a space that is gone) returns refused, so the next
        * place is tried. Anything else stops at once: after a timeout or an answer of the wrong shape the tab may exist, and trying
@@ -409,7 +434,12 @@ function herdrAppBackend(env: NodeJS.ProcessEnv, runner: Runner, warn: (line: st
         return { space, tab, terminal };
       };
       let made: { space: string; tab: string; terminal: string } | null = null;
-      if (!place.ownSpace) {
+      if (req.machine) {
+        // A remote tab is always a space of its own on that machine (herdr-app prefixes its addresses with the machine's name).
+        const r = make('space', ['space.new', '--name', place.label, '--tab', place.label, '--machine', req.machine, '--folder', req.cwd, '--focus', 'false']);
+        if ('refused' in r) throw new Error(`Could not open a herdr-app space on ${req.machine} for the crew member: ${r.refused}`);
+        made = r;
+      } else if (!place.ownSpace) {
         for (const space of place.spaces) {
           const r = make('tab', ['tab.new', '--space', space, '--name', place.label, '--folder', req.cwd, '--focus', 'false']);
           if (!('refused' in r)) {
@@ -551,7 +581,9 @@ function testBackend(env: NodeJS.ProcessEnv): TerminalBackend {
     amigoSpace: () => null,
     open(req) {
       const terminal = `tt${randomBytes(4).toString('hex')}`;
-      const [cmd, ...args] = req.argv as [string, ...string[]];
+      // A remote crew member's "tab" is the machine's command run through hc exec (test/fake-hc.mjs): killing this process ends it.
+      const hc = hcInvocation(req.env);
+      const [cmd, ...args] = (req.machine ? [hc.file, ...hc.pre, 'exec', '--on', req.machine, '--timeout', '600', '--', ...(req.remoteArgv as string[])] : req.argv) as [string, ...string[]];
       const openedAt = Date.now();
       const child = spawn(cmd, args, { cwd: req.cwd, detached: true, stdio: 'ignore', windowsHide: true, env: req.env });
       child.on('error', () => {});
