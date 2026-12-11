@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { clonePath, configDir, configPath, dataDir, projectsDir, projectsPath, stateDir } from './paths.ts';
 
@@ -55,6 +55,8 @@ export interface Project {
   noCi?: boolean;
   /** The Boss confirmed the hooks in the project's own .claude/settings.json: crew worktrees are then auto-trusted although the default branch defines hooks (see trust.ts). */
   trustHooks?: boolean;
+  /** New builds of this project run on this machine (a hc machine, see remote.ts) instead of here; spawn --on names one for a single task. */
+  machine?: string;
   /** A live install of this project (a folder the Boss runs it from), fast-forwarded after a confirmed merge. */
   live?: string;
   addedAt?: string;
@@ -67,6 +69,13 @@ export interface Project {
 }
 
 const STARTER_CONFIG: Config = { agents: {}, memberMb: 600, reserveMb: 2048, rotateAtTokens: 500_000 };
+
+/**
+ * A satellite home belongs to a PC's amigo (remote-side.ts): it holds the crew members that run on this machine, and never drains,
+ * refreshes or spawns on its own. config/satellite.json marks it.
+ */
+export const satellitePath = (env: NodeJS.ProcessEnv = process.env): string => join(configDir(env), 'satellite.json');
+export const isSatellite = (env: NodeJS.ProcessEnv = process.env): boolean => existsSync(satellitePath(env));
 
 /** Create the home's folders with an empty config and project registry. Returns true on the first run. */
 export function ensureHome(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -126,6 +135,8 @@ export function pickAgent(config: Config, wanted: string | undefined, env: NodeJ
 }
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** An hc machine name: it is passed to hc as an argument and written into records, so it is as plain as a project name. */
+export const MACHINE_RE = NAME_RE;
 
 export function validProjectName(name: string): boolean {
   return NAME_RE.test(name);
@@ -152,6 +163,7 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
     if (p.live !== undefined && (typeof p.live !== 'string' || !isAbsolute(p.live))) throw bad('"live" must be an absolute folder path');
     if (p.noCi !== undefined && typeof p.noCi !== 'boolean') throw bad('"noCi" must be true or false');
     if (p.trustHooks !== undefined && typeof p.trustHooks !== 'boolean') throw bad('"trustHooks" must be true or false');
+    if (p.machine !== undefined && (typeof p.machine !== 'string' || !MACHINE_RE.test(p.machine))) throw bad('"machine" must be a machine name (letters, digits, . _ -)');
     if (p.notes !== undefined && typeof p.notes !== 'string') throw bad('"notes" must be text');
     if (p.addedAt !== undefined && typeof p.addedAt !== 'string') throw bad('"addedAt" must be text');
     // checks, risky (the per-project gates before the delivery modes) and branchPrefix (branches are named after their task now)
@@ -167,6 +179,7 @@ export function validateProjects(raw: unknown, where = 'projects.json', env: Nod
       yolo: p.yolo ?? false,
       ...(p.noCi ? { noCi: true } : {}),
       ...(p.trustHooks ? { trustHooks: true } : {}),
+      ...(p.machine ? { machine: p.machine } : {}),
       ...(p.live ? { live: p.live } : {}),
       ...(p.addedAt ? { addedAt: p.addedAt } : {}),
       ...(p.notes ? { notes: p.notes } : {}),
@@ -209,6 +222,18 @@ export function nameFromSource(source: string): string {
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^[-._]+|-+$/g, '');
   return slug || 'project';
+}
+
+/**
+ * Why a project's builds cannot run on another machine, or null when they can. Only direct-PR works: local-only would leave the
+ * branch on the machine alone, and no-mistakes needs its tool and daemon there (a later phase). The machine clones the project from
+ * its source, so that must be a URL it can reach.
+ */
+export function remoteDeliveryProblem(p: Pick<Project, 'name' | 'mode' | 'source'>, machine: string): string | null {
+  if (p.mode === 'local-only') return `${p.name} delivers local-only: its branch would exist only on ${machine}, so its work could never land. Remote crew members need a pushed branch (direct-PR).`;
+  if (p.mode === 'no-mistakes') return `${p.name} delivers through no-mistakes, which needs the no-mistakes tool and its daemon on ${machine}; amigo does not set that up yet. Remote crew members work in direct-PR projects for now.`;
+  if (!/^(https?:\/\/|ssh:\/\/|git@)/i.test(p.source)) return `${p.name} was cloned from ${p.source}, a path on this machine, which ${machine} cannot clone. Register it from its git URL (amigo add <url>).`;
+  return null;
 }
 
 /** A registered project's delivery posture, or the default for an unregistered one (`warning` says so). */
