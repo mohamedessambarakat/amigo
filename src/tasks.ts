@@ -5,6 +5,7 @@ import { insidePath } from './git.ts';
 import { lockPath, scratchDir, taskDataDir, taskDir, tasksDir } from './paths.ts';
 import type { DeliveryMode } from './config.ts';
 import type { Endpoint } from './terminal.ts';
+import { holderAlive } from './session.ts';
 import { poolRoot } from './worktree.ts';
 
 /**
@@ -193,6 +194,75 @@ export function claimTaskDir(id: string, env: NodeJS.ProcessEnv = process.env): 
     if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw err;
   }
+}
+
+const spawningFile = (id: string, env: NodeJS.ProcessEnv = process.env): string => join(taskDir(id, env), 'spawning.json');
+
+/**
+ * How long a spawn marker counts, however alive its process looks. Setting a crew member up is a worktree lease and a fetch, whose
+ * slowest git steps time out at 5 minutes each (worktree.ts TOOL_TIMEOUT_MS), so a spawn that is still working finishes in minutes.
+ * Half an hour is several times that, and short enough that a marker whose spawner died and whose pid was reused by a process
+ * that cannot be told apart (its start time unreadable) stops blocking `amigo remove` the same day.
+ */
+export const SPAWN_CLAIM_MAX_MS = 30 * 60_000;
+
+/** What a spawn that has claimed a folder but not yet written its task.json has settled so far. */
+interface SpawnClaim {
+  project: string | null;
+  /** The project's clone and the branch chosen for the crew member, for a build; null otherwise. */
+  repo: string | null;
+  branch: string | null;
+  pid: number;
+  /** The spawner's start time (session.ts processStarted), to tell a reused pid apart; null when it could not be read. */
+  started: string | null;
+  /** When the claim was made (ms since the epoch). */
+  at: number;
+}
+
+/**
+ * Record, in a folder spawn has claimed but not yet given a task.json, which project the crew member is for, which branch it
+ * takes and which process is setting it up. Setting up (leasing a worktree, fetching) is too slow to do under the queue lock, so
+ * this is how `amigo remove` still sees the crew member as open and a second spawn sees its branch as taken (see crewNow).
+ * Cleared once the task record exists. `started` is read by the caller before it takes the queue lock: reading it can take
+ * seconds on Windows.
+ */
+export function markSpawning(id: string, claim: Pick<SpawnClaim, 'project' | 'repo' | 'branch' | 'started'>, env: NodeJS.ProcessEnv = process.env): void {
+  writeJsonAtomic(spawningFile(id, env), { ...claim, pid: process.pid, at: Date.now() });
+}
+
+export function clearSpawning(id: string, env: NodeJS.ProcessEnv = process.env): void {
+  rmSync(spawningFile(id, env), { force: true });
+}
+
+/** A spawn that failed before it wrote its task: its claimed folder goes, so nothing is left to count and the id can be spawned again. After the task exists only the marker goes. */
+export function abandonSpawn(id: string, env: NodeJS.ProcessEnv = process.env): void {
+  if (existsSync(taskFile(id, env))) clearSpawning(id, env);
+  else {
+    rmSync(taskDir(id, env), { recursive: true, force: true });
+    rmSync(taskDataDir(id, env), { recursive: true, force: true });
+  }
+}
+
+/** The crews being set up right now: a claimed folder with no task.json yet, its spawner still running and not older than SPAWN_CLAIM_MAX_MS. */
+export function spawningClaims(env: NodeJS.ProcessEnv = process.env): (SpawnClaim & { id: string })[] {
+  const dir = tasksDir(env);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((d) => {
+    if (!ID_RE.test(d) || existsSync(taskFile(d, env))) return [];
+    const mark = readJson<SpawnClaim | null>(spawningFile(d, env), null);
+    return mark !== null && Date.now() - mark.at < SPAWN_CLAIM_MAX_MS && holderAlive(mark) ? [{ ...mark, id: d }] : [];
+  });
+}
+
+/**
+ * The tasks, and the crew members still being set up. The claims are read first: a spawn writes task.json and then clears its
+ * marker, so a reader that lists the tasks first and the claims after can see neither of a crew member that finishes in between.
+ * Read the other way round, it sees the claim, or (the claim read before the task was written) the task, which exists by the time
+ * the tasks are listed.
+ */
+export function crewNow(env: NodeJS.ProcessEnv = process.env): { claims: (SpawnClaim & { id: string })[]; tasks: Task[] } {
+  const claims = spawningClaims(env);
+  return { claims, tasks: listTasks(env) };
 }
 
 export const HEARTBEAT_MS = 5_000;

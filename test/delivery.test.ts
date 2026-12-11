@@ -9,7 +9,7 @@ import { mergeLocal } from '../src/landing.ts';
 import { inboxBody, pendingMessages, writeInbox } from '../src/steer.ts';
 import { getTask, type Task } from '../src/tasks.ts';
 import { scan } from '../src/watch.ts';
-import { addOrigin, branchOf, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubSource, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
+import { addOrigin, branchOf, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubSource, idFrom, makeHome, makeRepo, releaseHeld, taskFilePath, waitFor } from './helpers.ts';
 
 const BRIEF = "Title: Write the file\n## Boss's intent\nwrite the member output file\n## amigo spec\nKeep it to one file.\n";
 
@@ -232,7 +232,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       // A crew member that reports its PR without pushing is refused, and reads blocked with the reason.
       const unpushed = idFrom(cli(env, ['spawn', '--project', 'repo'], 'Title: Unpushed\nMODE:nopush').out);
       const refused = await waitFor(unpushed, env, ['done', 'blocked', 'failed']);
-      assert.equal(refused.status, 'blocked');
+      if (refused.status !== 'blocked') assert.fail(`${unpushed} is ${refused.status}, not blocked: ${refused.summary}\n--- its output.log ---\n${readFileSync(taskFilePath(env, unpushed, 'output.log'), 'utf8').slice(-1500)}`);
       assert.match(refused.summary ?? '', /done refused: your HEAD \w+ exists only in this copy, not on any remote branch/);
       assert.equal(refused.pr, undefined);
       assert.match(cli(env, ['close', unpushed]).err, /has not landed/);
