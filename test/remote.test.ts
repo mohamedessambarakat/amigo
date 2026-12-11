@@ -197,6 +197,10 @@ describe('remote crew members: refusals and guards', () => {
       assert.match(pc.stderr, /is an amigo home that holds projects.*not a satellite/);
       assert.equal(existsSync(join(w.env.AMIGO_HOME as string, 'config', 'satellite.json')), false);
       // A fresh home becomes a satellite on its first call, and a satellite home refuses the PC's commands.
+      // A satellite on another commit than the one asked for answers that and nothing else.
+      const other = onMac(w, ['_remote', 'info', '--amigo', 'e'.repeat(40)]);
+      assert.equal(other.code, 3);
+      assert.deepEqual(Object.keys(JSON.parse(other.out).mismatch).sort(), ['have', 'root', 'want']);
       assert.equal(onMac(w, ['_remote', 'export']).code, 0);
       assert.equal(existsSync(join(w.satHome, 'config', 'satellite.json')), true);
       assert.match(onMac(w, ['spawn', '--scratch'], {}).err, /satellite home of another machine's amigo/);
@@ -419,12 +423,12 @@ describe('remote crew members: what the PC re-checks, and the version it runs', 
       const real = cli(w.env, ['spawn', '--project', 'repo'], 'Title: Hold\nMODE:hold');
       assert.equal(real.code, 0, real.err);
       const git = hcCalls(w).filter((c) => c.argv[0] === 'git');
-      assert.deepEqual(git.map((c) => c.argv.slice(3, 5).join(' ')), ['fetch -q', 'cat-file -e', 'checkout -q'], 'fetch, check the commit is there, check it out');
-      assert.equal(git[2]!.argv.at(-1), want);
-      assert.ok(git[2]!.argv.includes('--detach'));
+      assert.deepEqual(git.map((c) => c.argv.slice(3, 5).join(' ')), ['rev-parse HEAD', 'fetch -q', 'cat-file -e', 'checkout -q'], 'read its commit, then fetch, check the commit is there, check it out');
+      assert.equal(git[3]!.argv.at(-1), want);
+      assert.ok(git[3]!.argv.includes('--detach'));
       const calls = hcCalls(w).filter((c) => c.argv[2] === '_remote');
       assert.ok(calls.every((c) => c.argv.includes('--amigo') && c.argv[c.argv.indexOf('--amigo') + 1] === want), 'every _remote call carried the PC\'s commit');
-      assert.equal(calls.filter((c) => c.argv[3] === 'info').length, 2, 'asked again after the checkout');
+      assert.equal(calls.filter((c) => c.argv[3] === 'info').length, 1, 'the machine was moved before it was asked anything');
       const id = idFrom(real.out);
       release(w);
       void id;
