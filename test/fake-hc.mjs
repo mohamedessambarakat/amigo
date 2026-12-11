@@ -66,6 +66,7 @@ if (argv[0] === 'sh' && argv[1] === '-c' && /AMIGO_REMOTE_CLI/.test(argv[2] ?? '
 const root = dirname(dirname(process.env.FAKE_HC_CLI ?? ''));
 if (argv[0] === 'git' && argv[1] === '-C' && argv[2] === root) {
   const verb = argv[3];
+  if (verb === 'rev-parse' && sha) send(0, `${sha}\n`, '');
   if (verb === 'fetch') send(0, '', '');
   if (verb === 'cat-file') send(process.env.FAKE_HC_NO_SHA ? 1 : 0, '', process.env.FAKE_HC_NO_SHA ? 'fatal: Not a valid object name\n' : '');
   if (verb === 'checkout') {

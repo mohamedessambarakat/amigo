@@ -165,13 +165,25 @@ function matchVersion(machine: string, root: string, want: string, env: NodeJS.P
   if (moved.code !== 0) throw new RemoteError(`${machine} could not check out amigo ${want.slice(0, 12)} in ${root}: ${firstLine(moved.stderr) || `exit ${moved.code}`}`, false);
 }
 
+/** The machines whose amigo commit this process has already checked, as "<machine> <commit>". */
+const checked = new Set<string>();
+
 /**
- * One `_remote <command>` on the machine: its JSON answer. Every call carries this machine's amigo commit; a satellite on another one
- * is moved to it (see matchVersion) and the call is made again. A failing command throws with the machine's own message.
+ * One `_remote <command>` on the machine: its JSON answer. The machine's amigo folder is first brought to this machine's commit
+ * (see matchVersion), read with plain git, because a machine on an older amigo has no `_remote` to say so: that check is made once
+ * per process and machine. Every call also carries the commit, so a satellite that moved meanwhile answers EXIT_VERSION and is moved
+ * again. A failing command throws with the machine's own message.
  */
 export function remoteCall<T = Record<string, unknown>>(machine: string, command: string, args: string[] = [], opts: { input?: string; timeoutSecs?: number } = {}, env: NodeJS.ProcessEnv = process.env): T {
   const info = machineInfo(machine, env);
   const sha = codeSha(env);
+  if (sha && !checked.has(`${machine} ${sha}`)) {
+    const root = dirname(dirname(info.cli));
+    const there = hcExec(machine, ['git', '-C', root, 'rev-parse', 'HEAD'], {}, env);
+    // A folder that is not there, or not a repository, is the "amigo is not installed" answer below.
+    if (there.code === 0 && there.stdout.trim() !== sha) matchVersion(machine, root, sha, env);
+    checked.add(`${machine} ${sha}`);
+  }
   const once = (): Exec => hcExec(machine, ['node', info.cli, '_remote', command, ...(sha ? ['--amigo', sha] : []), ...args], opts, env);
   let r = once();
   if (r.code === EXIT_VERSION && sha) {
