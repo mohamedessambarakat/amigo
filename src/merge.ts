@@ -59,7 +59,7 @@ function record(id: string, merge: MergeRecord, env: NodeJS.ProcessEnv): void {
  */
 export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv = process.env): string[] {
   // The PR and head a remote crew member reported are imported first, and checked against this machine's clone (remote.ts).
-  syncRemote(env);
+  syncRemote(env, Date.now(), id);
   const t = requireTask(id, env);
   if (t.merge) throw new Error(`${id} is already merged (${t.merge.url ?? t.merge.how}, ${t.merge.at}). Run amigo land ${id} to finish the cleanup.`);
   if (!t.mode || !t.branch) throw new Error(`${id} is not a build, so there is nothing to merge`);

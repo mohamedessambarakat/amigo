@@ -321,7 +321,7 @@ export function sendMessage(
   env: NodeJS.ProcessEnv = process.env,
   runner?: Runner,
 ): string[] {
-  syncRemote(env);
+  syncRemote(env, Date.now(), id);
   let t = requireTask(id, env);
   if (t.status === 'closed' || t.status === 'closing') throw new Error(`Task ${id} is ${t.status}: there is nobody to steer`);
   let file: string;

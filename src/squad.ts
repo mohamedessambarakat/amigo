@@ -61,7 +61,7 @@ import {
   type Task,
 } from './tasks.ts';
 import { leaseWorktree } from './worktree.ts';
-import { assertMachine, remoteLease, remoteStart, remoteStop, syncRemote, syncWarnings } from './remote.ts';
+import { assertMachine, remoteLease, remoteStart, remoteStop, syncRemote, syncRemoteThrottled, syncWarnings } from './remote.ts';
 import { addItem, backlogActive, findItem, listItems, notDispatchable, removeItem, replayPendingCloses, startItem } from './backlog.ts';
 import { checkCapacityFiles, laneAdmission, projectCapacityProblem, readVitals, type Vitals } from './capacity.ts';
 import { checkDispatch, claudeProfileArgs } from './dispatch.ts';
@@ -495,22 +495,28 @@ const TAB_LOST = 'The crew member stopped without reporting: its tab closed or n
  * is kept: a tab that was only asleep beats again and puts its task back to running (see runTab).
  */
 export function refresh(env: NodeJS.ProcessEnv = process.env): void {
-  // A satellite never judges its crew members: the PC does, from what its export says (remote.ts).
+  // A satellite never judges its crew members on its own: the PC asks (remote-side.ts), and decides from what its export says (remote.ts).
   if (isSatellite(env)) return;
   for (const t of listTasks(env)) {
     // A remote crew member's tab beats on its machine: syncRemote judges it (remote.ts), this machine's heartbeat only mirrors that.
     if (t.remote) continue;
-    if ((t.status !== 'running' && t.status !== 'verifying') || runnerAlive(t.id, env)) continue;
-    if (Date.now() - Date.parse(t.startedAt ?? t.updatedAt) < STARTUP_MS) continue; // the tab may still be opening
-    mutateTask(
-      t.id,
-      (cur) =>
-        (cur.status === 'running' || cur.status === 'verifying') && !runnerAlive(cur.id, env)
-          ? { status: 'failed', seen: false, summary: TAB_LOST }
-          : null,
-      env,
-    );
+    failLostTab(t.id, env);
   }
+}
+
+/** Fail one task whose tab is gone in the middle of a turn (what refresh does for each). A satellite runs this for a task the PC is about to land, stop or close. */
+export function failLostTab(id: string, env: NodeJS.ProcessEnv = process.env): void {
+  const t = requireTask(id, env);
+  if ((t.status !== 'running' && t.status !== 'verifying') || runnerAlive(t.id, env)) return;
+  if (Date.now() - Date.parse(t.startedAt ?? t.updatedAt) < STARTUP_MS) return; // the tab may still be opening
+  mutateTask(
+    t.id,
+    (cur) =>
+      (cur.status === 'running' || cur.status === 'verifying') && !runnerAlive(cur.id, env)
+        ? { status: 'failed', seen: false, summary: TAB_LOST }
+        : null,
+    env,
+  );
 }
 
 export const isActive = (t: Task): boolean => t.status === 'running' || t.status === 'verifying';
@@ -851,14 +857,23 @@ export async function runTab(id: string, env: NodeJS.ProcessEnv = process.env, r
   } catch (err) {
     process.stderr.write(`amigo: ${(err as Error).message}\n`);
     appendFileSync(logFile(id, env), `amigo: ${(err as Error).message}\n`);
-    mutateTask(id, (cur) => (cur.status === 'running' ? { status: 'failed', pid: null, seen: false, summary: (err as Error).message } : null), env);
+    mutateTask(id, (cur) => (cur.status === 'running' && cur.runs === t.runs ? { status: 'failed', pid: null, seen: false, summary: (err as Error).message } : null), env);
   } finally {
     clearInterval(heartbeat);
-    clearBeat(id, env);
+    // The heartbeat is the task's, not the tab's: a newer run's tab beats into the same file, so an older tab leaves it alone.
+    if (getTaskRuns(id, env) === t.runs) clearBeat(id, env);
   }
   drain(env);
   return code;
 }
+
+const getTaskRuns = (id: string, env: NodeJS.ProcessEnv): number | null => {
+  try {
+    return requireTask(id, env).runs;
+  } catch {
+    return null;
+  }
+};
 
 function appendLog(id: string, text: string | Buffer, env: NodeJS.ProcessEnv): void {
   try {
@@ -925,6 +940,8 @@ async function runInTerminal(t: Task, launch: Launch, childEnv: NodeJS.ProcessEn
   const after = mutateTask(
     t.id,
     (cur) => {
+      // A newer run began (a follow-up stopped this session and started another before this exit was recorded): the exit is not the new run's.
+      if (cur.runs !== t.runs) return null;
       if (isActive(cur)) return { status: 'failed', pid: null, exitCode: exit, seen: false, summary: `The session ended in the middle of a turn (exit ${exit})${why ? `: ${why}` : '.'}` };
       return { pid: null, exitCode: exit };
     },
@@ -1045,7 +1062,7 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
 export function sendFollowUp(id: string, message: string, env: NodeJS.ProcessEnv = process.env): Task {
   if (!message.trim()) throw new Error('The message is empty');
   // What a remote crew member reported since the last look decides whether it has finished its turn.
-  syncRemote(env);
+  syncRemote(env, Date.now(), id);
   const reviewers = listTasks(env).filter((r) => r.reviewOf === id && r.status !== 'closed');
   if (reviewers.length) throw new Error(`Task ${id} is under review (${reviewers.map((r) => r.id).join(', ')}): changing its work now would void the review. Close the reviewer first.`);
   const t = mutateTask(
@@ -1096,7 +1113,8 @@ export function inbox(env: NodeJS.ProcessEnv = process.env): string {
 export async function waitForMembers(ids: string[], timeoutMs: number, env: NodeJS.ProcessEnv = process.env, pollMs = 2000): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    syncRemote(env);
+    // The loop runs every 2 s; the machines are asked at most every 15 s.
+    syncRemoteThrottled(env, 15_000);
     drain(env);
     const fresh = takeFresh(ids, env);
     const notices = ids.length ? [] : takeNotices(env);
@@ -1181,7 +1199,7 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
 }
 
 export function statusText(id: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
-  const silent = syncWarnings(syncRemote(env), env);
+  const silent = syncWarnings(syncRemote(env, Date.now(), id), env);
   drain(env);
   const warn = silent.length ? `${silent.join('\n')}\n` : '';
   return warn + statusBody(id, env);
