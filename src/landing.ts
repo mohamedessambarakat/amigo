@@ -262,6 +262,8 @@ export interface Landed {
  * squash-merge-then-delete-branch case). Anything else is not landed.
  */
 export function landedWork(t: Task): Landed {
+  // A remote crew member's worktree is on its machine: never a path here, and never "no worktree" (remote.ts remoteLanded asks the machine).
+  if (t.remote) return { landed: false, why: `its worktree is on ${t.machine}: ask that machine (remoteLanded)` };
   if (!t.worktree || !t.repo) return { landed: true, why: 'no worktree' };
   if (!existsSync(t.worktree)) return { landed: true, why: 'the worktree is already gone' };
   try {
