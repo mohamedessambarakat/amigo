@@ -36,6 +36,25 @@ export interface MergeRecord {
   commit?: string;
 }
 
+/**
+ * Where a remote crew member's work lives (see remote.ts): on another machine, in that machine's own amigo home (a satellite). Every
+ * path here is a path ON THAT MACHINE: nothing on this machine may read it, stat it, or give it to a process tree call.
+ */
+export interface RemoteInfo {
+  /** The satellite's amigo home (its ~/.amigo). */
+  home: string;
+  /** Where the crew member runs on the machine (its worktree). */
+  cwd: string;
+  worktree: string;
+  gitDir: string;
+  /** The satellite's amigo CLI (its `src/cli.ts`). */
+  cli: string;
+  /** The satellite fields last imported, so an unchanged record is never imported twice (see remote.ts importTask). */
+  sig?: string;
+  /** Inbox messages the machine's crew member has not acknowledged yet. */
+  pending?: number;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -48,6 +67,9 @@ export interface Task {
   worktree: string | null;
   branch: string | null;
   baseSha: string | null;
+  /** A remote crew member (spawn --on): the machine it runs on (hc machine name). Its `pid` is never set and killTree never runs for it. */
+  machine?: string;
+  remote?: RemoteInfo;
   /** The worktree was leased from treehouse's pool (every build since projects became clones): close returns it to the pool. */
   leased?: boolean;
   /** The worktree's git dir under the repo (recorded when the worktree is made): git runs against it, never against <worktree>/.git. Missing on older tasks. */

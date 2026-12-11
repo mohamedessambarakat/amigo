@@ -79,6 +79,21 @@ In a T3 Code thread, type `/amigo` (or have the thread run `amigo`). T3 starts C
 
 It was tested with t3 0.1.13; the digest warns when another version is installed.
 
+### Remote crew members
+
+A crew member can run on another machine that hc reaches (`hc machine ls`), such as an always-on Mac mini. amigo stays on this machine and in charge; the other machine runs its own amigo as a **satellite**.
+
+```sh
+amigo add https://github.com/me/app.git --mode direct-PR --machine my-mac   # every build of app runs on my-mac
+amigo spawn --project app --on my-mac --type fix < brief.md                  # or one task at a time
+```
+
+- **Set up the machine once.** Clone amigo there (`git clone <amigo's repository> ~/amigo`; it needs no install), with git, `gh`, Node, Claude Code and treehouse installed and logged in. Open Claude Code there once and answer its first-run questions (such as the auto mode one), or the first crew member's tab waits on that dialog. Do not run `amigo install-skill` there. The first `--on` creates its home `~/.amigo`, marked as a satellite (`config/satellite.json`): it never starts, refreshes or closes anything on its own.
+- **How it runs.** The crew member's tab is a herdr-app space on that machine, running the satellite's own crew command, so its hooks, `amigo report`, the done gate, heartbeats and inbox all work as they do here. amigo reads the machine's state with one `hc exec` per watcher scan (and before `status`, `send`, `close` and `merge`), copies back only what the machine owns (status, summary, PR and head, session facts) and re-checks a reported PR head against its own clone. Steering goes to the crew member's inbox on its machine. amigo never signals a process id for a remote crew member; the machine stops it.
+- **The machine does not answer.** Nothing changes until it has failed three scans in a row and 10 minutes have passed since the outage began (a PC that has just woken from sleep, with its network not up yet, fails nobody), then its running crew members fail with "machine <name> unreachable" and the lead is woken. A machine that comes back finds them running again if their tabs are.
+- **Version.** Every call carries this machine's amigo commit; a machine on another one fetches origin and checks out that commit first, but only when a branch of origin contains it (`git branch -r --contains`); any other commit is refused with a message to push it. One machine follows one commit: if you run amigo from two code folders on different commits (say a worktree and your live install), each will move the machine to its own commit and back. Run remote tasks from the live install.
+- **What is refused.** `--on` (and a project's machine) with `local-only` delivery (the branch would exist only there), with `no-mistakes` delivery (phase 2: it needs no-mistakes and its daemon on the machine), and with `--survey`, `--review`, `--scratch` and `--after`; a project cloned from a local path; and agents other than Claude Code.
+
 ## How it works
 
 **The contract.** amigo's instructions are `prompts/amigo.md`: a short always-loaded contract (identity and hard rules, intake, delivery and merge authority, supervision, how to talk to you) plus agent-only playbooks in `skills/agent/` that it reads only at their trigger (stuck crew recovery, landing, survey completion, validation, ask-user findings, diagnosis, decisions, projects, away mode). Crew members get `prompts/member.md` and, for a build, a brief generated from code. Inside an amigo session the contract wins over your other standing instructions, except your security rules.
@@ -105,19 +120,23 @@ amigo: your right hand. Runs the crew.
   amigo brief --agent <name>                        print amigo's instructions and the briefing (what /amigo runs; only inside a session amigo started, or a T3 Code thread)
   amigo add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
             [--trust-hooks | --no-trust-hooks] [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
+            [--machine <hc machine>]
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
+                                                    (--machine: its builds run on that machine, direct-PR only; --machine "" clears it)
   amigo projects                                    list registered projects
   amigo remove <project> [--delete-clone [--force]] unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone,
                                                     which refuses a clone with uncommitted changes or commits no remote has unless --force
   amigo sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
   amigo note <project> <text>                       add a line to a project's notes (every later crew member gets it)
   amigo spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]
+            [--on <hc machine>]
                                                     start a crew member; the brief comes from stdin unless --brief-file is given. A build's
                                                     brief is "## Boss's intent" and "## amigo spec"; amigo adds the rules and the definition of done.
                                                     A build needs --type feat|fix|refactor|docs|style|test|chore|perf|build|ci: its
                                                     branch is <type>/<title words>, as fix/sidebar-alignment
             [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--boss-max]
-                                                    a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item
+                                                    a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
+                                                    --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
   amigo status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
   amigo inbox                                       crew members that finished since you last looked, and background results
   amigo wait [<id>...] [--timeout-min <n>]          wait until a crew member finishes a turn (default 60 min)
