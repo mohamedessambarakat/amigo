@@ -61,7 +61,7 @@ export interface CloseOptions {
  */
 export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.ProcessEnv = process.env): string[] {
   // A remote crew member's latest word (a push, a done) is on its machine until this reads it.
-  syncRemote(env);
+  syncRemote(env, Date.now(), id);
   const reviewers = listTasks(env).filter((r) => r.reviewOf === id && r.status !== 'closed');
   if (reviewers.length) throw new Error(`Close the review first: ${reviewers.map((r) => r.id).join(', ')}`);
   const first = requireTask(id, env);

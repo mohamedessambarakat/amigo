@@ -4,12 +4,14 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { delimiter, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { codeRoot, cliPath } from '../src/paths.ts';
+import * as remote from '../src/remote.ts';
 import { REMOTE_UNREACHABLE_MS, silentFor, syncRemote } from '../src/remote.ts';
+import { terminalBackend } from '../src/terminal.ts';
 import { stoppedResponding } from '../src/watch.ts';
 import { scan } from '../src/watch.ts';
 import { getTask, listTasks, mutateTask } from '../src/tasks.ts';
-import { hcInvocation, terminalBackend } from '../src/terminal.ts';
-import { cleanup, cli, fakeGhEnv, fakeTreehouseEnv, git, idFrom, makeHome, makeRepo, addOrigin, githubSource, cloneOf, taskFilePath, tmpDir } from './helpers.ts';
+import { hcInvocation } from '../src/terminal.ts';
+import { cleanup, cli, waitForTabExit, fakeGhEnv, fakeTreehouseEnv, git, idFrom, makeHome, makeRepo, addOrigin, githubSource, cloneOf, taskFilePath, tmpDir } from './helpers.ts';
 
 const win = process.platform === 'win32';
 const fakeHc = join(codeRoot, 'test', 'fake-hc.mjs');
@@ -324,9 +326,10 @@ describe('remote crew members: liveness and the process of another machine', () 
       assert.equal(early[0]!.ok, false);
       assert.match(early[0]!.error ?? '', /not connected/);
       assert.equal(getTask(id, w.env)!.status, 'running');
+      syncRemote(w.env, t0 + 2000);
       const nearly = syncRemote(w.env, Date.now() + REMOTE_UNREACHABLE_MS - 30_000);
       assert.deepEqual(nearly[0]!.failed, []);
-      assert.equal(getTask(id, w.env)!.status, 'running', 'just under the limit');
+      assert.equal(getTask(id, w.env)!.status, 'running', 'just under the limit, though three scans in a row failed');
       // Past it: failed, and the lead is told it stopped responding.
       const late = syncRemote(w.env, Date.now() + REMOTE_UNREACHABLE_MS + 60_000);
       assert.deepEqual(late[0]!.failed, [id]);
@@ -404,7 +407,6 @@ describe('remote crew members: what the PC re-checks, and the version it runs', 
       assert.equal(t.pr, undefined, 'the PR is not recorded');
       assert.equal(t.prHead, undefined);
       assert.equal(t.seen, false);
-      assert.equal(t.remote!.rejectedHead, bogus);
       // The same report is not judged again on every sync.
       mutateTask(id, () => ({ seen: true }), w.env);
       syncRemote(w.env);
@@ -424,7 +426,8 @@ describe('remote crew members: what the PC re-checks, and the version it runs', 
       const real = cli(w.env, ['spawn', '--project', 'repo'], 'Title: Hold\nMODE:hold');
       assert.equal(real.code, 0, real.err);
       const git = hcCalls(w).filter((c) => c.argv[0] === 'git');
-      assert.deepEqual(git.map((c) => c.argv.slice(3, 5).join(' ')), ['rev-parse HEAD', 'fetch -q', 'cat-file -e', 'checkout -q'], 'read its commit, then fetch, check the commit is there, check it out');
+      assert.deepEqual(git.map((c) => c.argv.slice(3, 5).join(' ')), ['rev-parse HEAD', 'fetch -q', 'branch -r', 'checkout -q'], 'read its commit, fetch, check a branch of origin has it, check it out');
+      assert.deepEqual(git[2]!.argv.slice(5), ['--contains', want]);
       assert.equal(git[3]!.argv.at(-1), want);
       assert.ok(git[3]!.argv.includes('--detach'));
       const calls = hcCalls(w).filter((c) => c.argv[2] === '_remote');
@@ -494,6 +497,194 @@ describe('remote crew members: the terminal', () => {
     assert.deepEqual(hcInvocation({}), { file: 'hc', pre: [] });
     assert.deepEqual(hcInvocation({ AMIGO_HC: '/x/fake-hc.mjs' }), { file: process.execPath, pre: ['/x/fake-hc.mjs'] });
     assert.deepEqual(hcInvocation({ AMIGO_HC: '/usr/bin/hc2' }), { file: '/usr/bin/hc2', pre: [] });
+  });
+});
+
+describe('remote crew members: review fixes', () => {
+  it('closes a crew member whose tab died on the machine without --force: the machine fails the dead record itself, then the normal landed test runs', async () => {
+    const w = world();
+    try {
+      const id = idFrom(cli(w.env, ['spawn', '--project', 'repo'], 'Title: Dies\nMODE:hold').out);
+      const running = await pull(w, id, ['running']);
+      // The tab goes away (a closed tab, a reboot): nothing on the machine notices, because a satellite never runs refresh.
+      terminalBackend(w.env).close(running.endpoint!);
+      const satFile = join(w.satHome, 'state', 'tasks', id, 'task.json');
+      const sat = JSON.parse(readFileSync(satFile, 'utf8'));
+      writeFileSync(satFile, JSON.stringify({ ...sat, startedAt: new Date(Date.now() - 3_600_000).toISOString() }));
+      (await import('node:fs')).rmSync(join(w.satHome, 'state', 'tasks', id, 'heartbeat'), { force: true });
+      syncRemote(w.env, Date.now() + 120_000);
+      assert.equal(getTask(id, w.env)!.status, 'failed', 'the PC judged it lost');
+      assert.equal(JSON.parse(readFileSync(satFile, 'utf8')).status, 'running', 'the machine still says running');
+      const closed = cli(w.env, ['close', id]);
+      assert.equal(closed.code, 0, closed.err);
+      assert.match(closed.out, /Landed: /, 'the landed-work test ran (no --force)');
+      assert.equal(getTask(id, w.env)!.status, 'closed');
+      assert.equal(JSON.parse(readFileSync(satFile, 'utf8')).status, 'closed');
+      // A second dead tab: stop and landed fail the record too, whatever the PC thinks.
+      const two = idFrom(cli(w.env, ['spawn', '--project', 'repo'], 'Title: Dies again\nMODE:hold').out);
+      terminalBackend(w.env).close((await pull(w, two, ['running'])).endpoint!);
+      const twoFile = join(w.satHome, 'state', 'tasks', two, 'task.json');
+      writeFileSync(twoFile, JSON.stringify({ ...JSON.parse(readFileSync(twoFile, 'utf8')), startedAt: new Date(Date.now() - 3_600_000).toISOString() }));
+      (await import('node:fs')).rmSync(join(w.satHome, 'state', 'tasks', two, 'heartbeat'), { force: true });
+      assert.equal(onMac(w, ['_remote', 'landed', two], {}).code, 0);
+      assert.equal(JSON.parse(readFileSync(twoFile, 'utf8')).status, 'failed', 'landed fails the dead record');
+      writeFileSync(twoFile, JSON.stringify({ ...JSON.parse(readFileSync(twoFile, 'utf8')), status: 'running' }));
+      assert.equal(onMac(w, ['_remote', 'stop', two], {}).code, 0);
+      assert.equal(JSON.parse(readFileSync(twoFile, 'utf8')).status, 'failed', 'stop does too');
+    } finally {
+      release(w);
+      cleanup(w.dir);
+    }
+  });
+
+  it('does not fail a crew member on one failed scan after a long silence, and needs three failed scans in a row measured from the start of the outage', async () => {
+    const w = world();
+    try {
+      const id = idFrom(cli(w.env, ['spawn', '--project', 'repo'], 'Title: Quiet\nMODE:hold').out);
+      await pull(w, id, ['running']);
+      // The PC was asleep for an hour: the machine last answered then.
+      const healthFile = join(w.env.AMIGO_HOME as string, 'state', 'remote', 'fake-mac.json');
+      writeFileSync(healthFile, JSON.stringify({ ...JSON.parse(readFileSync(healthFile, 'utf8')), lastOkAt: Date.now() - 3_600_000 }));
+      writeFileSync(w.down, '');
+      const first = syncRemote(w.env);
+      assert.equal(first[0]!.ok, false);
+      assert.deepEqual(first[0]!.failed, [], 'the first scan after waking never fails anyone');
+      assert.equal(getTask(id, w.env)!.status, 'running');
+      const later = Date.now() + REMOTE_UNREACHABLE_MS + 60_000;
+      assert.deepEqual(syncRemote(w.env, later)[0]!.failed, [], 'two failed scans are not enough');
+      assert.deepEqual(syncRemote(w.env, later)[0]!.failed, [id], 'the third in a row, ten minutes after the outage began, is');
+      // An answer in between starts the count again.
+      (await import('node:fs')).rmSync(w.down);
+      syncRemote(w.env);
+      writeFileSync(w.down, '');
+      syncRemote(w.env, later * 2);
+      syncRemote(w.env, later * 2);
+      assert.notEqual(getTask(id, w.env)!.status, 'failed', 'a new outage counts from its own start');
+    } finally {
+      release(w);
+      cleanup(w.dir);
+    }
+  });
+
+  it('checks a PR head again when the machine reports a new finished turn, even the same head that was refused before', async () => {
+    const w = world();
+    try {
+      const id = idFrom(cli(w.env, ['spawn', '--project', 'repo'], 'Title: Hold\nMODE:hold').out);
+      await pull(w, id, ['running']);
+      // A commit that is on no branch of origin yet (a fetch that failed a moment ago looks the same).
+      writeFileSync(join(w.repo, 'later.txt'), 'later\n');
+      git(w.repo, 'add', '.');
+      git(w.repo, 'commit', '-q', '-m', 'feat: later');
+      const head = git(w.repo, 'rev-parse', 'HEAD').trim();
+      const file = join(w.satHome, 'state', 'tasks', id, 'task.json');
+      const report = (seen: number) => writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'done', summary: `PR ${PR_URL}`, pr: PR_URL, prHead: head, statusSeen: seen }));
+      report(10);
+      syncRemote(w.env);
+      assert.equal(getTask(id, w.env)!.status, 'blocked');
+      assert.equal(getTask(id, w.env)!.prHead, undefined);
+      // The head reaches origin, and the crew member reports done again with the same head.
+      git(w.repo, 'push', '-q', 'origin', `HEAD:refs/heads/${getTask(id, w.env)!.branch}`);
+      syncRemote(w.env);
+      assert.equal(getTask(id, w.env)!.status, 'blocked', 'an unchanged report is not judged again');
+      report(11);
+      syncRemote(w.env);
+      const t = getTask(id, w.env)!;
+      assert.equal(t.status, 'done', t.summary);
+      assert.equal(t.prHead, head, 'the same head is accepted now that origin has it');
+      assert.equal(t.pr, PR_URL);
+    } finally {
+      release(w);
+      cleanup(w.dir);
+    }
+  });
+
+  it('keeps local commands off the machine: a task that is not remote never syncs, the export call is short, and wait syncs at most every 15 s', async () => {
+    const w = world();
+    try {
+      assert.equal(cli(w.env, ['add', w.source, '--name', 'local', '--mode', 'direct-PR']).code, 0);
+      const local = idFrom(cli(w.env, ['spawn', '--project', 'local'], 'Title: Local\nMODE:hold').out);
+      const id = idFrom(cli(w.env, ['spawn', '--project', 'repo'], 'Title: Remote\nMODE:hold').out);
+      await pull(w, id, ['running']);
+      writeFileSync(w.down, '');
+      writeFileSync(w.hcLog, '');
+      for (const args of [['send', local, 'hello'], ['status', local], ['control', local, 'interrupt'], ['merge', local], ['close', local]]) cli(w.env, args);
+      assert.deepEqual(hcCalls(w), [], 'no command about a local task asked the machine anything');
+      cli(w.env, ['status', id]);
+      const asked = hcCalls(w) as unknown as { timeout: number }[];
+      assert.ok(asked.length >= 1, 'a remote task is asked about');
+      assert.ok(asked.every((c) => c.timeout <= 8), `every call of a sync is short: ${asked.map((c) => c.timeout).join(', ')}`);
+      // wait's loop: a second sync within 15 s is skipped.
+      writeFileSync(w.hcLog, '');
+      const throttled = (remote as unknown as { syncRemoteThrottled: (env: NodeJS.ProcessEnv, minMs: number, now: number) => unknown }).syncRemoteThrottled;
+      assert.equal(typeof throttled, 'function');
+      const t0 = Date.now() + 1_000_000;
+      throttled(w.env, 15_000, t0);
+      const calls = hcCalls(w).length;
+      throttled(w.env, 15_000, t0 + 2_000);
+      assert.equal(hcCalls(w).length, calls, 'not again after 2 s');
+      throttled(w.env, 15_000, t0 + 16_000);
+      assert.ok(hcCalls(w).length > calls, 'again after 16 s');
+    } finally {
+      release(w);
+      cleanup(w.dir);
+    }
+  });
+
+  it('ignores the exit of an older run: a tab that records its end after a new run began does not fail the new run', async () => {
+    const w = world();
+    try {
+      const id = idFrom(cli(w.env, ['spawn', '--project', 'repo'], 'Title: Race\nMODE:hold\nMODE:fail').out);
+      const running = await pull(w, id, ['running']);
+      const file = join(w.satHome, 'state', 'tasks', id, 'task.json');
+      // A new run has begun on the machine (beginRun bumps runs) while the old session is still ending.
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), runs: 2 }));
+      release(w);
+      await waitForTabExit(id, w.env);
+      await new Promise((r) => setTimeout(r, 500));
+      const after = JSON.parse(readFileSync(file, 'utf8'));
+      assert.equal(after.status, 'running', after.summary);
+      void running;
+    } finally {
+      release(w);
+      cleanup(w.dir);
+    }
+  });
+
+  it('control exit stays what the PC recorded: the machine records the same stop, so the dying session does not turn it into failed', async () => {
+    const w = world();
+    try {
+      const id = idFrom(cli(w.env, ['spawn', '--project', 'repo'], 'Title: Stop\nMODE:hold\nMODE:fail').out);
+      await pull(w, id, ['running']);
+      const exit = cli(w.env, ['control', id, 'exit']);
+      assert.equal(exit.code, 0, exit.err);
+      await waitForTabExit(id, w.env);
+      await new Promise((r) => setTimeout(r, 1000));
+      const wakesBefore = scan(w.env).length;
+      syncRemote(w.env);
+      const t = getTask(id, w.env)!;
+      assert.equal(t.status, 'blocked', t.summary);
+      assert.match(t.summary ?? '', /^Stopped by amigo \(control exit\)/);
+      assert.equal(JSON.parse(readFileSync(join(w.satHome, 'state', 'tasks', id, 'task.json'), 'utf8')).status, 'blocked');
+      assert.equal(scan(w.env).filter((x) => x.reason.includes(id)).length, 0, `no wake for it (${wakesBefore} before)`);
+    } finally {
+      release(w);
+      cleanup(w.dir);
+    }
+  });
+
+  it('only checks a commit out on the machine once a branch of origin has it (git branch -r --contains), and refuses otherwise', () => {
+    const want = 'c'.repeat(40);
+    const w = world({ satSha: 'd'.repeat(40), env: { AMIGO_CODE_SHA: want, FAKE_HC_NO_SHA: '1' } });
+    try {
+      const refused = cli(w.env, ['spawn', '--project', 'repo'], BRIEF);
+      assert.notEqual(refused.code, 0);
+      assert.match(refused.err, /is not on origin, so fake-mac cannot run it/);
+      const git = hcCalls(w).filter((c) => c.argv[0] === 'git').map((c) => c.argv.slice(3).join(' '));
+      assert.ok(git.some((g) => g.startsWith(`branch -r --contains ${want}`)));
+      assert.ok(!git.some((g) => g.startsWith('checkout')), 'never checked out');
+    } finally {
+      cleanup(w.dir);
+    }
   });
 });
 

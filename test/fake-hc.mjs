@@ -37,7 +37,7 @@ for (let i = 0; i < head.length; i++) {
   else if (head[i] === '-i' || head[i] === '--stdin') stdin = true;
 }
 const input = stdin ? readFileSync(0, 'utf8') : undefined;
-if (process.env.FAKE_HC_LOG) appendFileSync(process.env.FAKE_HC_LOG, `${JSON.stringify({ on, argv, ...(input !== undefined ? { input } : {}) })}\n`);
+if (process.env.FAKE_HC_LOG) appendFileSync(process.env.FAKE_HC_LOG, `${JSON.stringify({ on, argv, timeout, ...(input !== undefined ? { input } : {}) })}\n`);
 if (on !== machine) fail('machine_unknown', `unknown machine "${on}"`);
 if (process.env.FAKE_HC_DOWN && existsSync(process.env.FAKE_HC_DOWN)) fail('machine_unreachable', `machine "${machine}" is not connected`, 1);
 
@@ -68,6 +68,8 @@ if (argv[0] === 'git' && argv[1] === '-C' && argv[2] === root) {
   const verb = argv[3];
   if (verb === 'rev-parse' && sha) send(0, `${sha}\n`, '');
   if (verb === 'fetch') send(0, '', '');
+  // `git branch -r --contains <sha>`: a branch of origin has it, unless FAKE_HC_NO_SHA says nothing there does.
+  if (verb === 'branch') send(process.env.FAKE_HC_NO_SHA ? 129 : 0, process.env.FAKE_HC_NO_SHA ? '' : '  origin/main\n', process.env.FAKE_HC_NO_SHA ? 'error: no such commit\n' : '');
   if (verb === 'cat-file') send(process.env.FAKE_HC_NO_SHA ? 1 : 0, '', process.env.FAKE_HC_NO_SHA ? 'fatal: Not a valid object name\n' : '');
   if (verb === 'checkout') {
     writeFileSync(shaFile, argv[argv.length - 1]);

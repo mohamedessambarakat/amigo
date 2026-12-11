@@ -17,7 +17,7 @@ export type ControlVerb = (typeof CONTROL_VERBS)[number];
 
 export function controlTask(id: string, verb: string, opts: { note?: string } = {}, env: NodeJS.ProcessEnv = process.env, runner?: Runner): string[] {
   if (!(CONTROL_VERBS as readonly string[]).includes(verb)) throw new Error(`Unknown control verb "${verb}": use ${CONTROL_VERBS.join(', ')}`);
-  syncRemote(env);
+  syncRemote(env, Date.now(), id);
   const t = requireTask(id, env);
   if (t.status === 'closed' || t.status === 'closing') throw new Error(`Task ${id} is ${t.status}`);
   if (verb === 'interrupt') {
@@ -36,7 +36,8 @@ export function controlTask(id: string, verb: string, opts: { note?: string } = 
     if (before.endpoint?.backend === 't3') return [`Marked ${id} stopped; its worktree is kept. T3 has no command-line stop: if its thread is still working, call the t3_thread_interrupt tool with threadId "${before.endpoint.terminal}".`];
     // A remote crew member's process is on its machine: that machine stops it, and no pid of this machine is ever signalled for it.
     if (before.remote) {
-      const stopped = remoteStop(before, env);
+      // The machine records the same stop, so its dying session does not turn it into a failure there (and then here).
+      const stopped = remoteStop(before, env, before.summary);
       return [stopped ? `Stopped ${id}'s agent on ${before.machine}. Its worktree and changes are kept.` : `${id}'s agent was not running on ${before.machine} (already stopped). Marked it stopped; its worktree is kept.`];
     }
     if (before.pid && runnerAlive(id, env)) {

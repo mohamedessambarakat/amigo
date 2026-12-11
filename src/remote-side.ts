@@ -9,7 +9,7 @@ import { cliPath, codeRoot, configPath, home, projectsPath, taskDataDir, taskDir
 import { takeNotices } from './notices.ts';
 import { killTree } from './proc.ts';
 import { EXIT_VERSION, codeSha, signature, type RemoteTaskState } from './remote.ts';
-import { beginRun, buildBrief, memberRun, tabEnvArgs } from './squad.ts';
+import { beginRun, buildBrief, failLostTab, memberRun, tabEnvArgs } from './squad.ts';
 import { appendStatus, formatStatusLine, statusFile } from './status.ts';
 import { inboxDir, pendingMessages, writeInbox } from './steer.ts';
 import { tabShellLine, writeTabScript } from './terminal.ts';
@@ -143,6 +143,10 @@ export async function remoteCommand(argv: string[], env: NodeJS.ProcessEnv = pro
     }
     case 'stop': {
       requireId(id);
+      const { summary } = json<{ summary?: string }>();
+      failLostTab(id, env);
+      // The PC's control exit: this machine records the same stop before the session dies, so its end is not read as a crash.
+      if (summary) mutateTask(id, (cur) => (cur.status === 'closing' || cur.status === 'closed' ? null : { status: 'blocked', seen: true, summary }), env);
       const t = requireTask(id, env);
       const running = Boolean(t.pid) && runnerAlive(id, env);
       if (running) killTree(t.pid as number);
@@ -152,6 +156,8 @@ export async function remoteCommand(argv: string[], env: NodeJS.ProcessEnv = pro
     case 'landed': {
       requireId(id);
       const { merge, prHead } = json<{ merge: MergeRecord | null; prHead: string | null }>();
+      // A record still "running" whose tab is gone is failed first (nothing on this machine would do it): close then judges the work.
+      failLostTab(id, env);
       const t = mutateTask(id, () => ({ ...(merge ? { merge } : {}), ...(prHead ? { prHead } : {}) }), env);
       out(landedWork(t));
       return 0;
@@ -164,6 +170,7 @@ export async function remoteCommand(argv: string[], env: NodeJS.ProcessEnv = pro
         out({ lines: [`${id} was already closed on this machine.`], ...(t.committed ? { committed: t.committed } : {}) });
         return 0;
       }
+      failLostTab(id, env);
       mutateTask(id, () => ({ ...(merge ? { merge } : {}), ...(prHead ? { prHead } : {}) }), env);
       const lines = closeMember(id, { force: Boolean(values.force) }, env);
       const closed = requireTask(id, env);

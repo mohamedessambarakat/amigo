@@ -53,8 +53,6 @@ export interface RemoteInfo {
   sig?: string;
   /** Inbox messages the machine's crew member has not acknowledged yet. */
   pending?: number;
-  /** A prHead this machine reported that this machine's clone could not find on origin: not imported again until it reports another. */
-  rejectedHead?: string;
 }
 
 export interface Task {

@@ -58,6 +58,8 @@ interface Health {
   /** When the machine first failed to answer in the present silence. */
   downSince?: number;
   lastError?: string;
+  /** Scans in a row that got no answer from the machine in the present outage. */
+  failedScans?: number;
 }
 
 const healthFile = (machine: string, env: NodeJS.ProcessEnv): string => join(stateDir(env), 'remote', `${machine}.json`);
@@ -67,7 +69,7 @@ const writeHealth = (machine: string, h: Health, env: NodeJS.ProcessEnv): void =
 function noteAnswered(machine: string, env: NodeJS.ProcessEnv, now = Date.now()): void {
   const h = readHealth(machine, env);
   if (h.downSince === undefined && h.lastOkAt !== undefined && now - h.lastOkAt < 5_000) return;
-  const { downSince: _s, lastError: _e, ...rest } = h;
+  const { downSince: _s, lastError: _e, failedScans: _f, ...rest } = h;
   writeHealth(machine, { ...rest, lastOkAt: now }, env);
 }
 
@@ -76,11 +78,25 @@ function noteSilent(machine: string, why: string, env: NodeJS.ProcessEnv, now = 
   writeHealth(machine, { ...h, downSince: h.downSince ?? now, lastError: why }, env);
 }
 
-/** How long the machine has been silent: ms since it last answered (or first failed, when it never has), or 0 while it answers. */
+/**
+ * How long the present outage has lasted: ms since the machine first failed to answer after its last answer (0 while it answers). Not
+ * since it last answered: a PC that slept for an hour finds the machine "silent for an hour" on waking, which it is not.
+ */
 export function silentFor(machine: string, env: NodeJS.ProcessEnv, now = Date.now()): number {
   const h = readHealth(machine, env);
   if (h.downSince === undefined) return 0;
-  return now - (h.lastOkAt ?? h.downSince);
+  return now - h.downSince;
+}
+
+/** Failed scans in a row (each a whole round of questions that got no answer) before a silent machine fails its crew members. */
+export const REMOTE_FAILED_SCANS = 3;
+
+/** One more scan that got no answer; returns how many in a row. */
+function noteFailedScan(machine: string, env: NodeJS.ProcessEnv): number {
+  const h = readHealth(machine, env);
+  const failedScans = (h.failedScans ?? 0) + 1;
+  writeHealth(machine, { ...h, failedScans }, env);
+  return failedScans;
 }
 
 // ---------- hc exec ----------
@@ -116,7 +132,7 @@ export function hcExec(machine: string, argv: string[], opts: { input?: string; 
   const { file, pre } = hcInvocation(env);
   const args = [...pre, 'exec', '--json', '--on', machine, '--timeout', String(secs), ...(opts.input !== undefined ? ['-i'] : []), '--', ...argv];
   // env goes to hc as well as to the lookup above: AMIGO_HC's own settings (the tests' fake hc) travel in it.
-  const r = run(file, args, { timeoutMs: (secs + 20) * 1000, env, unset: HC_ROUTING_ENV, ...(opts.input !== undefined ? { input: opts.input } : {}) });
+  const r = run(file, args, { timeoutMs: (secs + 10) * 1000, env, unset: HC_ROUTING_ENV, ...(opts.input !== undefined ? { input: opts.input } : {}) });
   if (r.error) {
     const why = `hc could not be run: ${r.error.message}`;
     noteSilent(machine, why, env);
@@ -134,7 +150,12 @@ export function hcExec(machine: string, argv: string[], opts: { input?: string; 
     throw new RemoteError(why, true);
   }
   noteAnswered(machine, env);
-  if (body.timed_out === true) throw new RemoteError(`${argv.slice(0, 4).join(' ')} on ${machine} did not finish within ${secs}s`, false);
+  if (body.timed_out === true) {
+    // A machine that took the connection and then did not answer in time is as silent as one that is down.
+    const why = `${argv.slice(0, 4).join(' ')} on ${machine} did not finish within ${secs}s`;
+    noteSilent(machine, why, env);
+    throw new RemoteError(why, true);
+  }
   return { code: body.code, stdout: decode(body.stdout), stderr: decode(body.stderr) };
 }
 
@@ -155,10 +176,11 @@ const firstLine = (s: string): string => s.trim().split(/\r?\n/).filter(Boolean)
 
 /** Bring the machine's amigo folder to this machine's commit. A commit that is not on origin cannot be fetched: that is said plainly. */
 function matchVersion(machine: string, root: string, want: string, env: NodeJS.ProcessEnv): void {
-  const fetched = hcExec(machine, ['git', '-C', root, 'fetch', '-q', 'origin'], { timeoutSecs: 180 }, env);
+  const fetched = hcExec(machine, ['git', '-C', root, 'fetch', '-q', '--prune', 'origin'], { timeoutSecs: 180 }, env);
   if (fetched.code !== 0) throw new RemoteError(`${machine} could not fetch amigo into ${root}: ${firstLine(fetched.stderr) || `exit ${fetched.code}`}`, false);
-  const has = hcExec(machine, ['git', '-C', root, 'cat-file', '-e', `${want}^{commit}`], {}, env);
-  if (has.code !== 0) {
+  // On origin means a branch of origin has it: an object that is merely in the folder (a local commit, a stash) is not a commit the machine may run.
+  const has = hcExec(machine, ['git', '-C', root, 'branch', '-r', '--contains', want], {}, env);
+  if (has.code !== 0 || !has.stdout.trim()) {
     throw new RemoteError(`amigo's commit ${want.slice(0, 12)} on this machine is not on origin, so ${machine} cannot run it. Push it (git push), then try again.`, false);
   }
   const moved = hcExec(machine, ['git', '-C', root, 'checkout', '-q', '--detach', want], { timeoutSecs: 60 }, env);
@@ -179,7 +201,7 @@ export function remoteCall<T = Record<string, unknown>>(machine: string, command
   const sha = codeSha(env);
   if (sha && !checked.has(`${machine} ${sha}`)) {
     const root = dirname(dirname(info.cli));
-    const there = hcExec(machine, ['git', '-C', root, 'rev-parse', 'HEAD'], {}, env);
+    const there = hcExec(machine, ['git', '-C', root, 'rev-parse', 'HEAD'], { ...(opts.timeoutSecs ? { timeoutSecs: opts.timeoutSecs } : {}) }, env);
     // A folder that is not there, or not a repository, is the "amigo is not installed" answer below.
     if (there.code === 0 && there.stdout.trim() !== sha) matchVersion(machine, root, sha, env);
     checked.add(`${machine} ${sha}`);
@@ -275,8 +297,9 @@ export function remoteInboxPut(t: Task, message: string, resolveKeys: string[], 
 }
 
 /** End the crew member's agent on its machine (its worktree and changes stay). False when it was not running. */
-export function remoteStop(t: Task, env: NodeJS.ProcessEnv = process.env): boolean {
-  return remoteCall<{ stopped: boolean }>(t.machine as string, 'stop', [t.id], {}, env).stopped;
+export function remoteStop(t: Task, env: NodeJS.ProcessEnv = process.env, summary?: string): boolean {
+  // With a summary the machine records the stop first (blocked, that summary), so the session ending is not read as a crash there.
+  return remoteCall<{ stopped: boolean }>(t.machine as string, 'stop', [t.id], { input: JSON.stringify(summary ? { summary } : {}) }, env).stopped;
 }
 
 /** The landed-work test, run where the worktree is: the same one a local close applies. */
@@ -358,7 +381,9 @@ export function importTask(id: string, s: RemoteTaskState, env: NodeJS.ProcessEn
   const revive = before.status === 'failed' && (before.summary === REMOTE_TAB_LOST || /^machine \S+ unreachable/.test(before.summary ?? '')) && s.alive && sat.status === 'running';
   if (atWork(before) && (before.remote.sig !== sig || revive) && IMPORTABLE.includes(sat.status)) {
     // The check reads the network: before the record is locked.
-    const newHead = sat.prHead && sat.prHead !== before.prHead && sat.prHead !== before.remote.rejectedHead ? sat.prHead : null;
+    // Every changed record is checked again, the same head included: a head refused before (a fetch that failed, a push not yet there)
+    // may be on origin now. An unchanged record never gets here.
+    const newHead = sat.prHead && sat.prHead !== before.prHead ? sat.prHead : null;
     const problem = newHead ? headProblem(before, newHead, env) : null;
     mutateTask(
       id,
@@ -378,7 +403,7 @@ export function importTask(id: string, s: RemoteTaskState, env: NodeJS.ProcessEn
           ...(newHead && !problem ? { pr: sat.pr, prHead: sat.prHead } : {}),
           ...(sat.pr && !newHead && !cur.pr ? { pr: sat.pr } : {}),
           ...(finished && (changed || refused) ? { seen: false } : {}),
-          remote: { ...cur.remote, sig, pending: s.pending, ...(newHead && problem ? { rejectedHead: newHead } : {}) },
+          remote: { ...cur.remote, sig, pending: s.pending },
         };
       },
       env,
@@ -388,6 +413,18 @@ export function importTask(id: string, s: RemoteTaskState, env: NodeJS.ProcessEn
   }
   // The crew member's tab is alive on its machine: this machine's heartbeat for it says so (runnerAlive, the watcher's stale rules).
   if (s.alive) beat(id, env);
+}
+
+/** How long one export call may take. */
+export const EXPORT_TIMEOUT_SECS = 6;
+
+let lastThrottled = 0;
+
+/** syncRemote for a loop (wait): the machines are asked at most once per minMs in this process. */
+export function syncRemoteThrottled(env: NodeJS.ProcessEnv, minMs: number, now: number = Date.now()): SyncReport[] {
+  if (now - lastThrottled < minMs) return [];
+  lastThrottled = now;
+  return syncRemote(env, now);
 }
 
 export interface SyncReport {
@@ -404,20 +441,25 @@ export interface SyncReport {
  * member whose tab on a reachable machine is gone fails the way a local one does (squad.ts refresh). Never throws: a watcher
  * cycle and a status read go on with what is recorded.
  */
-export function syncRemote(env: NodeJS.ProcessEnv = process.env, now: number = Date.now()): SyncReport[] {
-  const tasks = listTasks(env).filter((t) => t.remote && t.machine && t.status !== 'closed');
+export function syncRemote(env: NodeJS.ProcessEnv = process.env, now: number = Date.now(), onlyId?: string): SyncReport[] {
+  // A command about one task asks only that task's machine, and nobody when the task is not remote: local work never waits on a machine.
+  const tasks = listTasks(env).filter((t) => t.remote && t.machine && t.status !== 'closed' && (onlyId === undefined || t.id === onlyId));
   const machines = [...new Set(tasks.map((t) => t.machine as string))];
   return machines.map((machine): SyncReport => {
     const mine = tasks.filter((t) => t.machine === machine);
     const failed: string[] = [];
     let exported: { now: number; tasks: (RemoteTaskState & { id: string })[] };
     try {
-      exported = remoteCall(machine, 'export', [], {}, env);
+      // Short: a machine that is slow to answer must not hold up a command about something else.
+      exported = remoteCall(machine, 'export', [], { timeoutSecs: EXPORT_TIMEOUT_SECS }, env);
     } catch (err) {
       const message = (err as Error).message;
       if (err instanceof RemoteError && err.unreachable) {
+        // Silence counts from the start of this outage, and over several scans in a row: one scan that finds the network not up yet
+        // (a PC just woken from sleep) never fails anyone.
+        const scans = noteFailedScan(machine, env);
         const silent = silentFor(machine, env, now);
-        if (silent >= REMOTE_UNREACHABLE_MS) {
+        if (silent >= REMOTE_UNREACHABLE_MS && scans >= REMOTE_FAILED_SCANS) {
           for (const t of mine.filter((x) => x.status === 'running' || x.status === 'verifying')) {
             mutateTask(
               t.id,
