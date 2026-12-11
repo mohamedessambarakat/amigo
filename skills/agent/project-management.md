@@ -12,6 +12,8 @@ The registry holds the Boss's standing posture, never one task's answer:
 - `direct-PR` pushes and opens a PR without the pipeline.
 - `local-only` needs no remote or PR and lands only through the guarded local fast-forward. A project with no remote is `local-only`.
 
+A direct-PR project can run its builds on another machine that hc reaches (`amigo add ... --machine <hc machine>`, or `amigo spawn --on <machine>` for one task): the Boss names the machine; never pick one yourself. It is refused for `local-only`, `no-mistakes`, surveys, reviews, scratch and `--after`, and a machine that does not answer fails its running crew members after 10 minutes.
+
 `yolo` changes merge authority only, never the mode. It is off for every project unless the Boss explicitly turns it on. `--live <folder>` marks a folder he runs the project from, fast-forwarded after every confirmed merge. State the resolved default for each choice while confirming, instead of asking him to choose from scratch.
 
 ## Add

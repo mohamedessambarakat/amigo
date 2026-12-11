@@ -7,9 +7,10 @@ import { killTree } from './proc.ts';
 import { holderAlive, processStarted } from './session.ts';
 import { drain } from './squad.ts';
 import { terminalBackend } from './terminal.ts';
-import { listTasks, mutateTask, requireTask, runnerAlive, type Task } from './tasks.ts';
+import { clearBeat, listTasks, mutateTask, requireTask, runnerAlive, type Task } from './tasks.ts';
 import { listChecks, removeCheck } from './watch.ts';
 import { returnWorktree } from './worktree.ts';
+import { remoteLanded, remoteReturn, syncRemote } from './remote.ts';
 import { closeItem, findItem, replayPendingCloses, reportLink } from './backlog.ts';
 import { discardSurveyBranch, reportWritten, surveyCloseProblem } from './survey.ts';
 
@@ -59,6 +60,8 @@ export interface CloseOptions {
  * moment it goes back to the pool, since the pool may lease it to another task at once; what follows is cleanup that warns.
  */
 export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.ProcessEnv = process.env): string[] {
+  // A remote crew member's latest word (a push, a done) is on its machine until this reads it.
+  syncRemote(env, Date.now(), id);
   const reviewers = listTasks(env).filter((r) => r.reviewOf === id && r.status !== 'closed');
   if (reviewers.length) throw new Error(`Close the review first: ${reviewers.map((r) => r.id).join(', ')}`);
   const first = requireTask(id, env);
@@ -70,6 +73,11 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
   // (A task a dead close left closing is judged after the claim instead: its worktree may no longer be its own, see below.)
   if (!opts.force && first.kind !== 'survey' && first.status !== 'closing' && first.worktree && first.repo) {
     const landed = landedWork(first);
+    if (!landed.landed) throw refuse(landed.why);
+  }
+  // A remote crew member's worktree is on its machine: the same landed-work test runs there.
+  if (!opts.force && first.remote && first.kind !== 'survey' && first.status !== 'closing' && first.repo) {
+    const landed = remoteLanded(first, env);
     if (!landed.landed) throw refuse(landed.why);
   }
   // A home that keeps a backlog needs a working tasks-axi before anything is cleaned up, so the transition cannot be skipped.
@@ -129,8 +137,18 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
       } catch (err) {
         throw new Error(`${id} was not torn down: its terminal could not be closed (${(err as Error).message}). Close it by hand, then run amigo close ${id} again.`);
       }
-    } else if (t.pid && runnerAlive(id, env)) killTree(t.pid);
-    if (t.repo && t.branch && (worktree || returnedFrom)) {
+    } else if (!t.remote && t.pid && runnerAlive(id, env)) killTree(t.pid);
+    if (t.remote && t.repo && t.branch) {
+      // The worktree is on the machine: its landed-work test runs again there once the tab is closed, then the worktree goes back to
+      // that machine's pool, and the branch it made is cleaned up there. Nothing of it is on this machine.
+      const gone = remoteReturn(t, Boolean(opts.force), env);
+      out.push(...gone.lines.filter((l) => !/^Closed /.test(l)).map((l) => `${t.machine}: ${l}`));
+      if (gone.committed) committed = gone.committed;
+      returned = true;
+      // Its tab is closed and its record closed on the machine: this machine's mirror of its heartbeat goes too, so status no longer says a session is open.
+      clearBeat(id, env);
+      mutateTask(id, () => ({ returnedWorktree: t.remote!.worktree, ...(committed ? { committed } : {}) }), env);
+    } else if (t.repo && t.branch && (worktree || returnedFrom)) {
       // The commit the landed test judged (null: the worktree went back in an earlier attempt, so only the branch tip is judged).
       let tested: string | null = null;
       if (worktree && !opts.force && t.kind !== 'survey') {

@@ -1,6 +1,6 @@
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { DELIVERY_MODES, DEFAULT_MODE, findProject, loadProjects, nameFromSource, sameSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
+import { DELIVERY_MODES, DEFAULT_MODE, MACHINE_RE, findProject, loadProjects, nameFromSource, remoteDeliveryProblem, sameSource, saveProjects, validProjectName, type DeliveryMode, type Project } from './config.ts';
 import { withLock } from './fsx.ts';
 import { liveProblem } from './git.ts';
 import { clonePath, lockPath, taskDir } from './paths.ts';
@@ -15,6 +15,8 @@ export interface ProjectFields {
   noCi?: boolean;
   /** The Boss confirmed the project's own Claude hooks (see Project.trustHooks). */
   trustHooks?: boolean;
+  /** An hc machine new builds run on (see remote.ts); "" clears it. */
+  machine?: string;
   /** A folder path; "" clears it. */
   live?: string;
   notes?: string;
@@ -107,9 +109,13 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
   if (!validProjectName(name)) throw new Error(`"${name}" is not a valid project name (letters, digits, . _ -); pick one with --name`);
   const mode = checkMode(opts.mode);
   const live = checkLive(opts.live);
+  if (opts.machine && !MACHINE_RE.test(opts.machine)) throw new Error(`--machine "${opts.machine}" is not a machine name (see hc machine ls); --machine "" clears it`);
   const projects = loadProjects(env);
   const old = projects.find((p) => p.name === name);
   if (old && !sameSource(old.source, src)) throw new Error(`A project named "${name}" already exists, cloned from ${old.source}; pick another name with --name`);
+  const machine = opts.machine === '' ? undefined : (opts.machine ?? old?.machine);
+  const remoteProblem = machine ? remoteDeliveryProblem({ name, mode: mode ?? old?.mode ?? DEFAULT_MODE, source: src }, machine) : null;
+  if (remoteProblem) throw new Error(`--machine ${machine}: ${remoteProblem}`);
   const dest = clonePath(name, env);
   let cloned = false;
   if (!old || !existsSync(dest)) {
@@ -129,6 +135,7 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     yolo: opts.yolo ?? old?.yolo ?? false,
     ...((opts.noCi ?? old?.noCi) ? { noCi: true } : {}),
     ...((opts.trustHooks ?? old?.trustHooks) ? { trustHooks: true } : {}),
+    ...(machine ? { machine } : {}),
     addedAt: old?.addedAt ?? new Date().toISOString().slice(0, 10),
     ...(live === '' ? {} : (live ?? old?.live) ? { live: live ?? old?.live } : {}),
     ...((opts.notes ?? old?.notes) ? { notes: opts.notes ?? old?.notes } : {}),

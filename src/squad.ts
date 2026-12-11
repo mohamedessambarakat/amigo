@@ -19,7 +19,7 @@ import {
   trustFolder,
 } from './claude.ts';
 import { buildLaunch, describeLaunch, type Launch } from './command.ts';
-import { findProject, loadConfig, loadProjects, pickAgent, type Config, type Project } from './config.ts';
+import { MACHINE_RE, findProject, isSatellite, loadConfig, loadProjects, pickAgent, remoteDeliveryProblem, type Config, type Project } from './config.ts';
 import { parseBriefInput, renderBrief, reportCommand } from './delivery.ts';
 import { sleep, withLock, writeJsonAtomic } from './fsx.ts';
 import { BRANCH_TYPES, branchName, changedFiles, freeBranch } from './git.ts';
@@ -61,6 +61,7 @@ import {
   type Task,
 } from './tasks.ts';
 import { leaseWorktree } from './worktree.ts';
+import { assertMachine, remoteLease, remoteStart, remoteStop, syncRemote, syncRemoteThrottled, syncWarnings } from './remote.ts';
 import { addItem, backlogActive, findItem, listItems, notDispatchable, removeItem, replayPendingCloses, startItem } from './backlog.ts';
 import { checkCapacityFiles, laneAdmission, projectCapacityProblem, readVitals, type Vitals } from './capacity.ts';
 import { checkDispatch, claudeProfileArgs } from './dispatch.ts';
@@ -151,7 +152,7 @@ function memberLaunch(t: Task, config: Config, prompt: string, env: NodeJS.Proce
 }
 
 /** A build's brief: the scaffold (delivery.ts) around the two sections amigo wrote, in the project's registered delivery mode. */
-function buildBrief(t: Task, text: string, issueData: string | null, env: NodeJS.ProcessEnv): string {
+export function buildBrief(t: Task, text: string, issueData: string | null, env: NodeJS.ProcessEnv): string {
   const project = findProject(loadProjects(env), t.project);
   const input = parseBriefInput(text);
   return renderBrief({
@@ -193,6 +194,8 @@ export interface SpawnInput {
   effort?: string;
   /** The Boss asked for max effort on this task. */
   bossMax?: boolean;
+  /** Run this build on another machine (an hc machine, see remote.ts); else the project's machine, else here. */
+  on?: string;
 }
 
 /** "Title: Fix the footer" on the brief's first line, else the first line itself. */
@@ -269,6 +272,13 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   // Dispatching an existing backlog item: it must be dispatchable now, and it names the task.
   const item = input.task ? backlogItemToDispatch(input, env) : null;
   if (item) input = { ...input, kind: input.kind ?? ((item.kind === 'survey' ? 'survey' : 'build') as TaskKind), title: input.title ?? item.title, ...(item.repo && item.repo !== 'scratch' && !input.scratch && !input.project ? { project: item.repo } : {}), ...(item.repo === 'scratch' && !input.project ? { scratch: true } : {}) };
+  if (input.on !== undefined) {
+    if (!MACHINE_RE.test(input.on)) throw new Error(`--on takes the name of a machine (see hc machine ls), not "${input.on}"`);
+    if (input.scratch) throw new Error('--on and --scratch cannot go together: a scratch crew member works in a folder under this machine\'s home, which no other machine can reach');
+    if (input.review) throw new Error('--on and --review cannot go together: a reviewer reads the folder of a task here, and the work of a task on another machine is not in a folder here');
+    if (input.kind === 'survey') throw new Error('--on and --survey cannot go together: a survey writes its report under this machine\'s data/<id>/ and never pushes, so there is nothing a remote machine could deliver');
+    if (input.after) throw new Error('--on and --after cannot go together yet: a task that follows another starts from a commit this machine has, and a remote machine would need to fetch it');
+  }
   let dependency: Task | undefined;
   if (input.scratch && (input.project || input.review || input.after || input.issue !== undefined)) throw new Error('--scratch stands alone: it works in a folder of its own, so it takes no --project, --review, --after or --issue');
   if (input.after) {
@@ -310,8 +320,19 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   // crew member being set up or an existing branch holds gets -2, -3...
   let project: Project | null = null;
   let branch: string | null = null;
+  let machine: string | null = null;
   if (!input.review && !input.scratch) {
     project = registeredProject(input.project as string, env);
+    // A build goes where --on says, else where its project says (amigo add --machine); a survey stays here.
+    machine = isBuild ? (input.on ?? project.machine ?? null) : null;
+    if (machine) {
+      const why = remoteDeliveryProblem(project, machine);
+      if (why) throw new Error(`Cannot run ${project.name} on ${machine}: ${why}`);
+      if (backendName === 't3') throw new Error(`Cannot run ${project.name} on ${machine}: a remote crew member opens a herdr-app tab on its machine, and this session is in T3 Code`);
+      if (!isClaude(memberTemplate({ agent }, config))) throw new Error(`Cannot run ${project.name} on ${machine}: remote crew members run Claude Code, and "${agent}" is not`);
+      // Fails early, before any folder is made, when the machine does not answer or has no amigo.
+      if (!opts.dryRun) assertMachine(machine, env);
+    }
     // A dry run only shows the branch; a real spawn settles it again under the queue lock (see claimMember).
     if (opts.dryRun) branch = freeBranchFor(project, input, title, env);
   }
@@ -329,7 +350,8 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   try {
     const now = new Date().toISOString();
     // A T3 crew member reports through amigo report and the watcher: messaging between T3 threads is not relied on.
-    const amigoAddress = backendName === 't3' ? undefined : sessionAddress(env);
+    // A crew member on another machine cannot message this session: it reports through amigo report, and the PC reads it.
+    const amigoAddress = backendName === 't3' || machine ? undefined : sessionAddress(env);
     const base = { id, title, agent, status: 'queued' as const, createdAt: now, updatedAt: now, runs: 0, followUps: [], seen: true, ...(amigoAddress ? { amigoAddress } : {}) };
 
     if (input.review) {
@@ -340,7 +362,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
       task = { ...base, project: 'scratch', scratch: true, ...(input.briefing ? { briefing: true } : {}), cwd: scratchDir(id, env), repo: null, worktree: null, branch: null, baseSha: null };
     } else if (project) {
       // The worktree is leased from treehouse's pool when the task starts (spawn, or once the task it follows is closed).
-      task = { ...base, project: project.name, mode: project.mode, cwd: '', repo: project.path, worktree: null, branch, baseSha: null, leased: true, ...(dependency ? { after: dependency.id } : {}) };
+      task = { ...base, project: project.name, mode: project.mode, cwd: '', repo: project.path, worktree: null, branch, baseSha: null, leased: true, ...(machine ? { machine } : {}), ...(dependency ? { after: dependency.id } : {}) };
     } else {
       throw new Error('unreachable: a task is a review, a scratch task or a project task');
     }
@@ -356,10 +378,11 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     if (input.model) task.model = input.model;
     if (input.effort) task.effort = input.effort;
     const brief = task.mode ? buildBrief(task, input.brief, issue ? issueBlock(issue) : null, env) : input.brief;
-    const launch = memberLaunch(task, config, memberPrompt(task, brief, notesFor(task, env), undefined, env), env);
+    // A remote crew member's command is the machine's: its prompt and launch are built there.
+    const launch = machine ? null : memberLaunch(task, config, memberPrompt(task, brief, notesFor(task, env), undefined, env), env);
     if (issue) task.issue = { number: issue.number, url: issue.url, title: issue.title };
     const where = task.leased
-      ? `a worktree of ${task.repo} leased from treehouse, on new branch ${task.branch} (from ${task.after ? `${task.after}'s commit, once it is closed with one` : "origin's tip"})`
+      ? `a worktree of ${machine ? `${project?.name} leased on ${machine}` : `${task.repo} leased from treehouse`}, on new branch ${task.branch} (from ${task.after ? `${task.after}'s commit, once it is closed with one` : "origin's tip"})`
       : `${task.cwd} (${task.scratch && !task.reviewOf ? 'scratch folder, not git' : 'in place'}${task.reviewOf ? `, reviewing ${task.reviewOf}` : ''})`;
     const profile = [task.model ? `model ${task.model}` : '', task.effort ? `effort ${task.effort}` : ''].filter(Boolean).join(', ');
     const shape = task.kind === 'survey' ? [`kind:    survey: writes ${task.report}, never pushes`] : [];
@@ -369,7 +392,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
       `folder:  ${where}`,
       ...(task.mode ? [`deliver: ${task.mode} (brief: ${briefFile(id, env)})`] : []),
       `agent:   ${agent}${profile ? ` (${profile}${isClaude(memberTemplate(task, config)) ? '' : ': recorded only, this agent gets no such flags'})` : ''} (${backendName === 't3' ? `in a new T3 Code thread, provider ${T3_PROVIDER}` : `in a new tab, as ${memberName(id)}`})`,
-      ...(backendName === 't3' ? [] : [`command: ${describeLaunch(launch)}`]),
+      ...(machine ? [`machine: ${machine} (its tab opens there and runs amigo's own crew command)`] : backendName === 't3' ? [] : [`command: ${describeLaunch(launch as Launch)}`]),
     ].join('\n');
     if (opts.dryRun) return { task, text: `DRY RUN, nothing was started.\n${text}` };
     // A build's pipeline needs the shared daemon: take the first look now, so a down one is confirmed and started (detached, by
@@ -384,7 +407,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
 
     if (task.scratch && !task.reviewOf) mkdirSync(task.cwd, { recursive: true });
     mkdirSync(taskDataDir(id, env), { recursive: true });
-    writeFileSync(briefFile(id, env), brief.trim() + '\n');
+    if (!machine) writeFileSync(briefFile(id, env), brief.trim() + '\n');
     let addedItem = false;
     if (item) {
       task.backlogItem = true;
@@ -403,8 +426,15 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     // A task that follows another gets its worktree from the other's commit, when it starts (see startMember).
     if (task.leased && task.repo && task.branch && !task.after) {
       try {
-        const made = leaseWorktree(task.repo, id, task.branch, env);
-        Object.assign(task, { worktree: made.worktree, cwd: made.worktree, baseSha: made.baseSha, gitDir: made.gitDir });
+        if (machine && project) {
+          // The worktree is leased on the machine, which also writes the brief (its own paths and report command into it).
+          const leased = remoteLease(machine, project, { id, title, agent, branch: task.branch, kind: 'build', ...(task.model ? { model: task.model } : {}), ...(task.effort ? { effort: task.effort } : {}) }, input.brief, issue ? issueBlock(issue) : null, env);
+          Object.assign(task, { remote: leased.remote, baseSha: leased.baseSha });
+          writeFileSync(briefFile(id, env), leased.brief.trim() + '\n');
+        } else {
+          const made = leaseWorktree(task.repo, id, task.branch, env);
+          Object.assign(task, { worktree: made.worktree, cwd: made.worktree, baseSha: made.baseSha, gitDir: made.gitDir });
+        }
       } catch (err) {
         rmSync(taskDir(id, env), { recursive: true, force: true });
         rmSync(taskDataDir(id, env), { recursive: true, force: true });
@@ -465,18 +495,28 @@ const TAB_LOST = 'The crew member stopped without reporting: its tab closed or n
  * is kept: a tab that was only asleep beats again and puts its task back to running (see runTab).
  */
 export function refresh(env: NodeJS.ProcessEnv = process.env): void {
+  // A satellite never judges its crew members on its own: the PC asks (remote-side.ts), and decides from what its export says (remote.ts).
+  if (isSatellite(env)) return;
   for (const t of listTasks(env)) {
-    if ((t.status !== 'running' && t.status !== 'verifying') || runnerAlive(t.id, env)) continue;
-    if (Date.now() - Date.parse(t.startedAt ?? t.updatedAt) < STARTUP_MS) continue; // the tab may still be opening
-    mutateTask(
-      t.id,
-      (cur) =>
-        (cur.status === 'running' || cur.status === 'verifying') && !runnerAlive(cur.id, env)
-          ? { status: 'failed', seen: false, summary: TAB_LOST }
-          : null,
-      env,
-    );
+    // A remote crew member's tab beats on its machine: syncRemote judges it (remote.ts), this machine's heartbeat only mirrors that.
+    if (t.remote) continue;
+    failLostTab(t.id, env);
   }
+}
+
+/** Fail one task whose tab is gone in the middle of a turn (what refresh does for each). A satellite runs this for a task the PC is about to land, stop or close. */
+export function failLostTab(id: string, env: NodeJS.ProcessEnv = process.env): void {
+  const t = requireTask(id, env);
+  if ((t.status !== 'running' && t.status !== 'verifying') || runnerAlive(t.id, env)) return;
+  if (Date.now() - Date.parse(t.startedAt ?? t.updatedAt) < STARTUP_MS) return; // the tab may still be opening
+  mutateTask(
+    t.id,
+    (cur) =>
+      (cur.status === 'running' || cur.status === 'verifying') && !runnerAlive(cur.id, env)
+        ? { status: 'failed', seen: false, summary: TAB_LOST }
+        : null,
+    env,
+  );
 }
 
 export const isActive = (t: Task): boolean => t.status === 'running' || t.status === 'verifying';
@@ -496,15 +536,19 @@ function dependencyState(t: Task, all: Task[]): { state: 'wait' } | { state: 'go
  * from amigo), except that a reviewer may read a finished crew member's folder. A task whose old tab is still open waits for it.
  */
 export function drain(env: NodeJS.ProcessEnv = process.env): string[] {
+  // A satellite home never starts a crew member on its own: the PC starts it (remote-side.ts start).
+  if (isSatellite(env)) return [];
   return withLock(lockPath('queue', env), () => {
     refresh(env);
     const config = loadConfig(env);
     const tasks = listTasks(env);
-    const running = tasks.filter(isActive);
+    // A remote crew member uses its machine's memory, not this one's.
+    const running = tasks.filter((t) => isActive(t) && !t.remote);
     const busy = new Set(running.map((t) => t.cwd));
     const open = new Set(tasks.filter((t) => t.status !== 'closed' && runnerAlive(t.id, env)).map((t) => t.cwd));
     let starting = running.filter((t) => t.startedAt && Date.now() - Date.parse(t.startedAt) < STARTUP_MS).length;
     let free: number | null = null;
+    let startedLocal = 0;
     const started: string[] = [];
     const startedProjects: string[] = [];
     const startedIn = (project: string): string[] => started.filter((_, i) => startedProjects[i] === project);
@@ -521,19 +565,24 @@ export function drain(env: NodeJS.ProcessEnv = process.env): string[] {
       if ((t.cwd && busy.has(t.cwd)) || (!inThread && ((t.cwd && open.has(t.cwd) && !t.reviewOf) || runnerAlive(t.id, env)))) continue;
       // Project capacity: a project at its declared limit keeps its task queued; other projects' tasks may still start.
       if (!t.scratch && !t.reviewOf && projectCapacityProblem(t.project, tasks, env, startedIn(t.project))) continue;
-      // Lane capacity, once lane-capacity declares admit-spawns, replaces the memory check.
-      const lanes = laneAdmission(tasks, env, started.length, () => (vitals ??= readVitals(env)));
-      if (lanes.gating) {
-        if (!lanes.admit) break;
-      } else {
-        free ??= freeMemMb(env);
-        if ((running.length > 0 || started.length > 0) && !ramAllows(free, config.memberMb, config.reserveMb, starting)) break;
+      // Lane capacity, once lane-capacity declares admit-spawns, replaces the memory check. Neither limits a remote crew member.
+      if (!t.remote) {
+        const lanes = laneAdmission(tasks, env, started.length, () => (vitals ??= readVitals(env)));
+        if (lanes.gating) {
+          if (!lanes.admit) break;
+        } else {
+          free ??= freeMemMb(env);
+          if ((running.length > 0 || startedLocal > 0) && !ramAllows(free, config.memberMb, config.reserveMb, starting)) break;
+        }
       }
       if (startMember(t, config, env)) {
         startedProjects.push(t.project);
         started.push(t.id);
         busy.add(requireTask(t.id, env).cwd);
-        starting++;
+        if (!t.remote) {
+          starting++;
+          startedLocal++;
+        }
       }
     }
     return started;
@@ -554,7 +603,7 @@ export function tabEnvArgs(env: NodeJS.ProcessEnv): string[] {
 export function herdrPlacement(t: Task, env: NodeJS.ProcessEnv, amigoSpace: string | null): Placement {
   const reviewed = t.reviewOf ? listTasks(env).find((x) => x.id === t.reviewOf)?.endpoint?.space : null;
   const spaces = [reviewed, amigoSpace].filter((w, i, all): w is string => Boolean(w) && all.indexOf(w) === i);
-  return { label: herdrLabel(t.id, t.title), ownSpace: Boolean(t.worktree), spaces };
+  return { label: herdrLabel(t.id, t.title), ownSpace: Boolean(t.worktree || t.remote), spaces };
 }
 
 /**
@@ -572,6 +621,49 @@ function trustMemberFolder(t: Task, env: NodeJS.ProcessEnv): boolean {
   return false;
 }
 
+/**
+ * The part of starting a crew member that does not depend on where its tab opens: write its prompt (the whole brief, or for a
+ * session that can be resumed only the follow-ups it has not had), and for Claude Code its hook settings and folder trust, then
+ * record the run. A remote crew member's machine does exactly this for itself (remote-side.ts start). Returns the task as recorded.
+ */
+export function beginRun(t: Task, run: MemberRun, env: NodeJS.ProcessEnv): Task {
+  const claude = run === 'claude';
+  const resume = claude && t.sessionStarted === true && hasTranscript(t, env);
+  // A started session with no transcript is started afresh: a new session id, the brief and every follow-up.
+  const fresh = claude && t.sessionStarted === true && !resume;
+  if (fresh) appendLog(t.id, `amigo: session ${t.sessionId} left no transcript to resume, so run ${t.runs + 1} starts a new session from the brief and every follow-up
+`, env);
+  if (resume) {
+    writeFileSync(promptFile(t.id, env), followUpPrompt(t));
+  } else {
+    const brief = readFileSync(briefFile(t.id, env), 'utf8');
+    const sessionNotes = claude ? claudeMemberNotes(t.id, t.amigoAddress) : run === 'interactive' ? interactiveMemberNotes() : undefined;
+    writeFileSync(promptFile(t.id, env), memberPrompt(t, brief, notesFor(t, env), sessionNotes, env));
+  }
+  let trustAdded = false;
+  if (claude) {
+    writeJsonAtomic(settingsFile(t.id, env), memberSettings());
+    trustAdded = trustMemberFolder(t, env);
+  }
+  return mutateTask(
+    t.id,
+    (cur) => ({
+      status: 'running',
+      pid: null,
+      runs: cur.runs + 1,
+      seen: true,
+      exitCode: null,
+      startedAt: new Date().toISOString(),
+      sessionId: claude ? (fresh || !cur.sessionId ? randomUUID() : cur.sessionId) : null,
+      ...(fresh ? { sessionStarted: false, transcriptPath: null } : {}),
+      // Another agent's session is set started again once its process runs (runInteractiveMember).
+      ...(claude ? {} : { sessionStarted: false }),
+      trustAdded: cur.trustAdded || trustAdded,
+    }),
+    env,
+  );
+}
+
 /** Start one queued crew member: write its prompt, mark it running, open its tab. Exported with a runner so tests need no real terminal. */
 export function startMember(t: Task, config: Config, env: NodeJS.ProcessEnv, runner?: Runner, t3Runner?: T3Runner): boolean {
   try {
@@ -585,43 +677,10 @@ export function startMember(t: Task, config: Config, env: NodeJS.ProcessEnv, run
     // The crew member starts now: its backlog item moves In flight first, or it does not start.
     if (t.backlogItem && findItem(t.id, env)?.state !== 'in_flight') startItem(t.id, env);
     const run = memberRun(t, config);
-    const claude = run === 'claude';
+    if (t.remote) return startRemoteMember(t, run, config, env, runner);
     const backend = terminalBackend(env, { ...(runner ? { runner } : {}), ...(t3Runner ? { t3Runner } : {}) });
     if (backend.name === 't3') return startT3Member(t, run, backend, env);
-    const resume = claude && t.sessionStarted === true && hasTranscript(t, env);
-    // A started session with no transcript is started afresh: a new session id, the brief and every follow-up.
-    const fresh = claude && t.sessionStarted === true && !resume;
-    if (fresh) appendLog(t.id, `amigo: session ${t.sessionId} left no transcript to resume, so run ${t.runs + 1} starts a new session from the brief and every follow-up
-`, env);
-    if (resume) {
-      writeFileSync(promptFile(t.id, env), followUpPrompt(t));
-    } else {
-      const brief = readFileSync(briefFile(t.id, env), 'utf8');
-      const sessionNotes = claude ? claudeMemberNotes(t.id, t.amigoAddress) : run === 'interactive' ? interactiveMemberNotes() : undefined;
-      writeFileSync(promptFile(t.id, env), memberPrompt(t, brief, notesFor(t, env), sessionNotes, env));
-    }
-    let trustAdded = false;
-    if (claude) {
-      writeJsonAtomic(settingsFile(t.id, env), memberSettings());
-      trustAdded = trustMemberFolder(t, env);
-    }
-    const now = mutateTask(
-      t.id,
-      (cur) => ({
-        status: 'running',
-        pid: null,
-        runs: cur.runs + 1,
-        seen: true,
-        exitCode: null,
-        startedAt: new Date().toISOString(),
-        sessionId: claude ? (fresh || !cur.sessionId ? randomUUID() : cur.sessionId) : null,
-        ...(fresh ? { sessionStarted: false, transcriptPath: null } : {}),
-        // Another agent's session is set started again once its process runs (runInteractiveMember).
-        ...(claude ? {} : { sessionStarted: false }),
-        trustAdded: cur.trustAdded || trustAdded,
-      }),
-      env,
-    );
+    const now = beginRun(t, run, env);
     const amigoSpace = backend.amigoSpace();
     const endpoint = backend.open({
       task: t.id,
@@ -638,6 +697,44 @@ export function startMember(t: Task, config: Config, env: NodeJS.ProcessEnv, run
     mutateTask(t.id, (cur) => (cur.status === 'running' || cur.status === 'queued' ? { status: 'failed', seen: false, summary: `Could not start: ${(err as Error).message}` } : null), env);
     return false;
   }
+}
+
+/**
+ * Start a remote crew member (see remote.ts): its machine writes the prompt and settings, trusts the folder and records the run, then
+ * a tab opens there (a herdr-app space on that machine) and its shell is given the command the machine named.
+ */
+function startRemoteMember(t: Task, run: MemberRun, config: Config, env: NodeJS.ProcessEnv, runner?: Runner): boolean {
+  if (run !== 'claude') throw new Error(`remote crew members run Claude Code, and "${t.agent}" is not`);
+  const backend = terminalBackend(env, runner ? { runner } : {});
+  if (backend.name === 't3') throw new Error(`a remote crew member opens a herdr-app tab on ${t.machine}, and this session is in T3 Code`);
+  const started = remoteStart(t, findProject(loadProjects(env), t.project), config, env);
+  for (const n of started.notices) finishNotice(beginNotice(n.title, env), n.text, env);
+  mutateTask(
+    t.id,
+    (cur) => ({
+      status: 'running',
+      pid: null,
+      runs: started.runs,
+      seen: true,
+      exitCode: null,
+      startedAt: new Date().toISOString(),
+      ...(cur.remote ? { remote: { ...cur.remote, sig: started.sig } } : {}),
+    }),
+    env,
+  );
+  const endpoint = backend.open({
+    task: t.id,
+    cwd: started.dir,
+    argv: started.argv,
+    dir: started.dir,
+    env: { ...env, AMIGO_HOME: home(env) },
+    placement: { label: herdrLabel(t.id, t.title), ownSpace: true, spaces: [] },
+    machine: t.machine as string,
+    remoteLine: started.line,
+    remoteArgv: started.argv,
+  });
+  mutateTask(t.id, () => ({ endpoint }), env);
+  return true;
 }
 
 const t3ClaudeOnly = (agent: string): string => `In T3 Code amigo starts Claude Code crew members only (T3 provider ${T3_PROVIDER}); "${agent}" is not Claude Code. Spawn with --agent claude, or run amigo in herdr-app for other agents.`;
@@ -760,14 +857,23 @@ export async function runTab(id: string, env: NodeJS.ProcessEnv = process.env, r
   } catch (err) {
     process.stderr.write(`amigo: ${(err as Error).message}\n`);
     appendFileSync(logFile(id, env), `amigo: ${(err as Error).message}\n`);
-    mutateTask(id, (cur) => (cur.status === 'running' ? { status: 'failed', pid: null, seen: false, summary: (err as Error).message } : null), env);
+    mutateTask(id, (cur) => (cur.status === 'running' && cur.runs === t.runs ? { status: 'failed', pid: null, seen: false, summary: (err as Error).message } : null), env);
   } finally {
     clearInterval(heartbeat);
-    clearBeat(id, env);
+    // The heartbeat is the task's, not the tab's: a newer run's tab beats into the same file, so an older tab leaves it alone.
+    if (getTaskRuns(id, env) === t.runs) clearBeat(id, env);
   }
   drain(env);
   return code;
 }
+
+const getTaskRuns = (id: string, env: NodeJS.ProcessEnv): number | null => {
+  try {
+    return requireTask(id, env).runs;
+  } catch {
+    return null;
+  }
+};
 
 function appendLog(id: string, text: string | Buffer, env: NodeJS.ProcessEnv): void {
   try {
@@ -834,6 +940,8 @@ async function runInTerminal(t: Task, launch: Launch, childEnv: NodeJS.ProcessEn
   const after = mutateTask(
     t.id,
     (cur) => {
+      // A newer run began (a follow-up stopped this session and started another before this exit was recorded): the exit is not the new run's.
+      if (cur.runs !== t.runs) return null;
       if (isActive(cur)) return { status: 'failed', pid: null, exitCode: exit, seen: false, summary: `The session ended in the middle of a turn (exit ${exit})${why ? `: ${why}` : '.'}` };
       return { pid: null, exitCode: exit };
     },
@@ -953,6 +1061,8 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
 /** Give a finished crew member a follow-up. A Claude crew member resumes its session in a new tab; other agents run again with it. */
 export function sendFollowUp(id: string, message: string, env: NodeJS.ProcessEnv = process.env): Task {
   if (!message.trim()) throw new Error('The message is empty');
+  // What a remote crew member reported since the last look decides whether it has finished its turn.
+  syncRemote(env, Date.now(), id);
   const reviewers = listTasks(env).filter((r) => r.reviewOf === id && r.status !== 'closed');
   if (reviewers.length) throw new Error(`Task ${id} is under review (${reviewers.map((r) => r.id).join(', ')}): changing its work now would void the review. Close the reviewer first.`);
   const t = mutateTask(
@@ -963,8 +1073,12 @@ export function sendFollowUp(id: string, message: string, env: NodeJS.ProcessEnv
     },
     env,
   );
-  // The old tab ends first; its exit starts the queue again, which reopens the crew member.
-  if (t.pid && runnerAlive(id, env)) killTree(t.pid);
+  // The old tab ends first; its exit starts the queue again, which reopens the crew member. A remote crew member's process is on
+  // its machine: that machine ends it (its pid is never recorded here).
+  if (t.remote) {
+    remoteStop(t, env);
+    clearBeat(id, env);
+  } else if (t.pid && runnerAlive(id, env)) killTree(t.pid);
   drain(env);
   return requireTask(id, env);
 }
@@ -987,6 +1101,7 @@ const describeNotice = (n: Notice): string => `${n.title}\n${n.text.split(/\r?\n
 
 /** Crew members that finished a turn since amigo last looked, and finished background results (the briefing's live checks); marks them seen. */
 export function inbox(env: NodeJS.ProcessEnv = process.env): string {
+  syncRemote(env);
   drain(env); // amigo runs inbox often: queued crew members also start here as memory frees up
   const fresh = takeFresh([], env);
   const notices = takeNotices(env);
@@ -998,6 +1113,8 @@ export function inbox(env: NodeJS.ProcessEnv = process.env): string {
 export async function waitForMembers(ids: string[], timeoutMs: number, env: NodeJS.ProcessEnv = process.env, pollMs = 2000): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    // The loop runs every 2 s; the machines are asked at most every 15 s.
+    syncRemoteThrottled(env, 15_000);
     drain(env);
     const fresh = takeFresh(ids, env);
     const notices = ids.length ? [] : takeNotices(env);
@@ -1050,7 +1167,7 @@ export function stations(tasks: Task[]): Stations {
 }
 
 export function stationText(s: Stations, all: Task[]): string {
-  const row = (t: Task, extra = '') => `  ${t.id}  [${t.project}] ${t.title}  (${age(t.updatedAt)})${extra}`;
+  const row = (t: Task, extra = '') => `  ${t.id}  [${t.project}${t.machine ? ` @${t.machine}` : ''}] ${t.title}  (${age(t.updatedAt)})${extra}`;
   const group = (name: string, tasks: Task[], line: (t: Task) => string): string[] => (tasks.length ? [`${name} (${tasks.length})`, ...tasks.map(line)] : []);
   const waitingRow = (t: Task) => `${row(t, ` - ${t.status}${t.pr ? `, ${t.pr}` : ''}`)}${t.summary ? `\n      ${t.summary}` : ''}`;
   return [
@@ -1073,21 +1190,28 @@ function deliveryLines(t: Task, env: NodeJS.ProcessEnv): string[] {
   if (said) lines.push(`said:    ${said}`);
   const wait = declaredWait(events);
   if (wait?.until) lines.push(`waits until ${new Date(wait.until).toISOString()}`);
-  const pending = pendingMessages(t.id, env);
+  const pending = t.remote ? [] : pendingMessages(t.id, env);
   if (pending.length) lines.push(`inbox:   ${pending.length} message${pending.length === 1 ? '' : 's'} not acknowledged (oldest ${pending[0]!.name})`);
+  if (t.remote?.pending) lines.push(`inbox:   ${t.remote.pending} message${t.remote.pending === 1 ? '' : 's'} not acknowledged (on ${t.machine})`);
   if (t.pr) lines.push(`pr:      ${t.pr}${t.prHead ? `   head ${t.prHead.slice(0, 12)}` : ''}`);
   if (t.merge) lines.push(`merged:  ${t.merge.url ?? t.merge.how} at ${t.merge.at} (authority: ${t.merge.authority})`);
   return lines;
 }
 
 export function statusText(id: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
+  const silent = syncWarnings(syncRemote(env, Date.now(), id), env);
   drain(env);
+  const warn = silent.length ? `${silent.join('\n')}\n` : '';
+  return warn + statusBody(id, env);
+}
+
+function statusBody(id: string | undefined, env: NodeJS.ProcessEnv): string {
   if (id) {
     const t = requireTask(id, env);
     const lines = [
       `${t.id}  ${t.status}  [${t.project}] ${t.title}`,
       `agent:   ${t.agent}   runs: ${t.runs}   updated ${age(t.updatedAt)} ago${runnerAlive(t.id, env) ? `   session open: ${memberName(t.id)}` : ''}`,
-      `folder:  ${t.cwd}${t.branch ? `   branch: ${t.branch}` : ''}${t.reviewOf ? `   reviewing: ${t.reviewOf}` : ''}`,
+      `folder:  ${t.remote ? `${t.remote.cwd} on ${t.machine}` : t.cwd}${t.branch ? `   branch: ${t.branch}` : ''}${t.reviewOf ? `   reviewing: ${t.reviewOf}` : ''}`,
     ];
     if (t.after) lines.push(`after:   ${t.after}${t.status === 'queued' ? ' (waits until it is closed with a commit)' : ''}`);
     if (t.issue) lines.push(`issue:   #${t.issue.number} ${t.issue.url}`);
