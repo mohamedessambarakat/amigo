@@ -275,7 +275,7 @@ describe('end to end with a fake agent', () => {
     const win = process.platform === 'win32';
     const shim = join(dir, win ? 'claude.cmd' : 'claude');
     writeFileSync(shim, win ? `@echo off\r\n"${process.execPath}" "${fakeClaude}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${fakeClaude}" "$@"\n`, { mode: 0o755 });
-    writeFileSync(join(home(env), 'config', 'config.json'), JSON.stringify({ agents: { claude: { member: [shim, '{prompt}'] } } }));
+    writeFileSync(join(home(env), 'config', 'config.json'), JSON.stringify({ agents: { claude: { member: [shim, '{prompt}'] } }, memberContextTokens: 250_000 }));
     try {
       cli(env, ['add', makeRepo(join(dir, 'p'))]);
       // spawn runs in amigo's shell, which carries amigo session's variables.
@@ -286,6 +286,8 @@ describe('end to end with a fake agent', () => {
       const log = readFileSync(join(home(env), 'state', 'tasks', id, 'output.log'), 'utf8');
       assert.match(log, /No conversation found with session ID/);
       assert.doesNotMatch(log, /inherited/, 'the crew member does not inherit amigo session');
+      const settings = JSON.parse(readFileSync(join(home(env), 'state', 'tasks', id, 'claude-settings.json'), 'utf8'));
+      assert.equal(settings.autoCompactWindow, 250_000, "its context window is config.json's memberContextTokens");
     } finally {
       cleanup(dir);
     }

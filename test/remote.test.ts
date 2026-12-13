@@ -217,11 +217,15 @@ describe('remote crew members: a build on the machine, end to end', () => {
   it('runs on the machine, reports to the PC (status, PR, head, wake), takes steering through its inbox, and closes only once landed', async () => {
     const w = world();
     try {
+      const pcConfig = join(w.env.AMIGO_HOME as string, 'config', 'config.json');
+      writeFileSync(pcConfig, JSON.stringify({ ...JSON.parse(readFileSync(pcConfig, 'utf8')), memberContextTokens: 250_000 }));
       const spawned = cli(w.env, ['spawn', '--project', 'repo'], BRIEF);
       assert.equal(spawned.code, 0, spawned.err);
       const id = idFrom(spawned.out);
       const first = getTask(id, w.env)!;
       assert.equal(first.machine, 'fake-mac');
+      const settings = JSON.parse(readFileSync(join(w.satHome, 'state', 'tasks', id, 'claude-settings.json'), 'utf8'));
+      assert.equal(settings.autoCompactWindow, 250_000, "the PC's crew context size, not the machine's own");
       assert.equal(first.worktree, null, 'no worktree path of the machine is recorded as a local one');
       assert.equal(first.cwd, '');
       assert.ok(first.remote!.worktree.startsWith(w.satHome), `its worktree is in the Mac's pool (${first.remote!.worktree}), not the PC's`);
