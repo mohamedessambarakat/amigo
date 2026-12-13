@@ -82,7 +82,7 @@ describe('context rotation', () => {
     const { dir, env: base } = makeHome();
     const env = asSession(fast(base));
     try {
-      assert.equal(rotateAt(env), 500_000, 'the default');
+      assert.equal(rotateAt(env), 300_000, 'the default');
       rotateAtConfig(env, 120_000);
       acquireSessionLock(env, identity(env));
       assert.equal((await turnEndGuard({ session_id: 's1', transcript_path: transcript(dir, 119_000) }, env)).code, 0, 'below the point');

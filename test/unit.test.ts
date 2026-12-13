@@ -16,9 +16,9 @@ const tmp = tmpDir();
 after(() => cleanup(tmp));
 
 describe('config', () => {
-  it('accepts a valid config and fills in the memory gate', () => {
+  it('accepts a valid config and fills in the memory gate and the context sizes', () => {
     const c = validateConfig({ agents: { a: { amigo: ['a', '{prompt}'], member: ['a', '-p', '{prompt}'] } } });
-    assert.deepEqual([c.memberMb, c.reserveMb, c.rotateAtTokens], [600, 2048, 500_000]);
+    assert.deepEqual([c.memberMb, c.reserveMb, c.rotateAtTokens, c.memberContextTokens], [600, 2048, 300_000, 300_000]);
     assert.equal(pickAgent(c, undefined), 'a');
   });
 
@@ -31,6 +31,9 @@ describe('config', () => {
     assert.throws(() => validateConfig({ rotateAtTokens: -1 }), /rotateAtTokens/);
     assert.throws(() => validateConfig({ rotateAtTokens: '500K' }), /rotateAtTokens/);
     assert.equal(validateConfig({ rotateAtTokens: 0 }).rotateAtTokens, 0);
+    for (const bad of [-1, 99_999, 250_000.5, '300K']) assert.throws(() => validateConfig({ memberContextTokens: bad }), /memberContextTokens/, String(bad));
+    assert.equal(validateConfig({ memberContextTokens: 100_000 }).memberContextTokens, 100_000, "Claude Code's own minimum");
+    assert.equal(validateConfig({ memberContextTokens: 0 }).memberContextTokens, 0);
     assert.throws(() => validateConfig({ agents: {}, defaultAgent: 'x' }), /defaultAgent/);
   });
 
