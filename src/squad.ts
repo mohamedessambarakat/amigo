@@ -620,7 +620,7 @@ function trustMemberFolder(t: Task, env: NodeJS.ProcessEnv): boolean {
  * session that can be resumed only the follow-ups it has not had), and for Claude Code its hook settings and folder trust, then
  * record the run. A remote crew member's machine does exactly this for itself (remote-side.ts start). Returns the task as recorded.
  */
-export function beginRun(t: Task, run: MemberRun, env: NodeJS.ProcessEnv): Task {
+export function beginRun(t: Task, run: MemberRun, contextTokens: number, env: NodeJS.ProcessEnv): Task {
   const claude = run === 'claude';
   const resume = claude && t.sessionStarted === true && hasTranscript(t, env);
   // A started session with no transcript is started afresh: a new session id, the brief and every follow-up.
@@ -636,7 +636,7 @@ export function beginRun(t: Task, run: MemberRun, env: NodeJS.ProcessEnv): Task 
   }
   let trustAdded = false;
   if (claude) {
-    writeJsonAtomic(settingsFile(t.id, env), memberSettings());
+    writeJsonAtomic(settingsFile(t.id, env), memberSettings(contextTokens));
     trustAdded = trustMemberFolder(t, env);
   }
   return mutateTask(
@@ -673,7 +673,7 @@ export function startMember(t: Task, config: Config, env: NodeJS.ProcessEnv, run
     const run = memberRun(t, config);
     if (t.remote) return startRemoteMember(t, run, config, env, runner);
     const backend = terminalBackend(env, runner ? { runner } : {});
-    const now = beginRun(t, run, env);
+    const now = beginRun(t, run, config.memberContextTokens, env);
     const amigoSpace = backend.amigoSpace();
     const endpoint = backend.open({
       task: t.id,

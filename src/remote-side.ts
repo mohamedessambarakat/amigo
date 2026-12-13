@@ -108,14 +108,14 @@ export async function remoteCommand(argv: string[], env: NodeJS.ProcessEnv = pro
     }
     case 'start': {
       requireId(id);
-      const p = json<{ project: { name: string; source: string; mode: string; trustHooks?: boolean; notes?: string }; agent: string; template: string[]; followUps: string[]; model?: string; effort?: string }>();
+      const p = json<{ project: { name: string; source: string; mode: string; trustHooks?: boolean; notes?: string }; agent: string; template: string[]; followUps: string[]; contextTokens: number; model?: string; effort?: string }>();
       const t = requireTask(id, env);
       if (t.status === 'closing' || t.status === 'closed') throw new Error(`${id} is ${t.status} here`);
       addProject(p.project.source, { name: p.project.name, mode: p.project.mode, trustHooks: Boolean(p.project.trustHooks), notes: p.project.notes ?? '' }, env);
       setAgentTemplate(p.agent, p.template, env);
       const prepared = mutateTask(id, () => ({ agent: p.agent, followUps: p.followUps, ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}) }), env);
       if (memberRun(prepared, loadConfig(env)) !== 'claude') throw new Error(`remote crew members run Claude Code only, and "${p.agent}" is not`);
-      const now = beginRun(prepared, 'claude', env);
+      const now = beginRun(prepared, 'claude', p.contextTokens, env);
       const tab = [process.execPath, cliPath, '_tab', id, '--run', String(now.runs), '--home', home(env), ...tabEnvArgs(env)];
       const script = writeTabScript(taskDir(id, env), tab, process.platform);
       out({ runs: now.runs, line: tabShellLine(script, process.platform), argv: tab, dir: taskDir(id, env), sig: signature(now), notices: takeNotices(env).map((n) => ({ title: n.title, text: n.text })) });

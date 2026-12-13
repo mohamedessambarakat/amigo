@@ -719,9 +719,11 @@ describe('Claude Code crew members', () => {
     assert.deepEqual(claudeMemberTemplate(['claude', '{prompt}'], { id: 'x-1', sessionId: 'S', resume: true, settingsFile: '/s.json' }).slice(3, 5), ['--resume', 'S']);
     assert.deepEqual(claudeAmigoTemplate(['claude', '{prompt}'], '/h.json', '/p.md'), ['claude', '--name', 'amigo', '--settings', '/h.json', '--append-system-prompt-file', '/p.md', 'Brief me.']);
     assert.deepEqual(claudeAmigoTemplate(['claude', '--model', 'opus', '{prompt}'], '/h.json', '/p.md'), ['claude', '--name', 'amigo', '--settings', '/h.json', '--append-system-prompt-file', '/p.md', '--model', 'opus', 'Brief me.']);
-    const hooks = (memberSettings() as { hooks: Record<string, [{ hooks: [{ command: string }] }]> }).hooks;
+    const hooks = (memberSettings(300_000) as { hooks: Record<string, [{ hooks: [{ command: string }] }]> }).hooks;
     assert.match(hooks.Stop![0].hooks[0].command, /^node "[^"\\]+cli\.ts" _hook stop$/);
     assert.match(hooks.UserPromptSubmit![0].hooks[0].command, / _hook prompt$/);
+    assert.equal(memberSettings(300_000).autoCompactWindow, 300_000, 'a crew member compacts at its own window, whatever the user set for his own sessions');
+    assert.ok(!('autoCompactWindow' in memberSettings(0)), "0 leaves the user's own setting");
     assert.deepEqual(amigoSettings(), { crossSessionInbound: 'accept', hooks: amigoHooks() }, 'amigo accepts messages and runs the supervision hooks: no status line of its own');
   });
 

@@ -185,7 +185,8 @@ Data lives in $AMIGO_HOME (default ~/.amigo): config/, data/, state/ and project
   },
   "memberMb": 600,
   "reserveMb": 2048,
-  "rotateAtTokens": 500000
+  "rotateAtTokens": 300000,
+  "memberContextTokens": 300000
 }
 ```
 
@@ -202,7 +203,8 @@ Flags come from each tool's documentation; check them against your installed ver
 - **Permissions are yours to choose.** Crew members work without anyone approving each step, so a crew member can only do what its flags allow, and whatever you allow applies to every crew member. Claude Code's `auto` mode lets a classifier approve safe actions and blocks risky ones; Codex works in a sandbox limited to the crew member's folder; Gemini CLI approves edits only; Grok's `--always-approve` approves everything your Grok deny rules allow; Antigravity approves edits and safe commands only with `--mode auto`, which the default template leaves out (see the interactive example below). Flags that skip all checks belong only inside a container or VM.
 - Crew members use the same agent as amigo unless a dispatch profile or amigo picks another (`--agent`). `"defaultAgent": "<name>"` in `config.json` sets which configured agent is used when none is asked for; without it, the first agent in `agents` is.
 - A crew member starts only while free memory, minus `memberMb`, stays at or above `reserveMb`; other tasks wait in a queue. Only one crew member runs in a folder at a time.
-- amigo's own session rotates once its context passes `rotateAtTokens` (default 500000; `0` turns it off): amigo saves what only that session knows with `/remember`, and the `amigo` command restarts it fresh in the same tab with the full digest.
+- amigo's own session rotates once its context passes `rotateAtTokens` (default 300000; `0` turns it off): amigo saves what only that session knows with `/remember`, and the `amigo` command restarts it fresh in the same tab with the full digest.
+- A Claude Code crew member works in a context window of `memberContextTokens` (default 300000, at least 100000; `0` leaves your own Claude Code setting): it compacts about 33,000 tokens before that and carries on. It applies to that session only, over the `autoCompactWindow` in your `~/.claude/settings.json`, on this machine or a remote one, from the crew member's next start. Other agents manage their own context.
 - **Interactive crew members of other agents.** Set `"interactive": true` on an agent whose `member` template starts an interactive session, such as Antigravity's:
 
   ```json

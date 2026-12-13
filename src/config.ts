@@ -30,7 +30,15 @@ export interface Config {
   reserveMb: number;
   /** The context size, in tokens, at which amigo's own session rotates to a fresh one (rotate.ts); 0 never rotates. */
   rotateAtTokens: number;
+  /**
+   * A Claude Code crew member's context window, in tokens: it compacts its conversation shortly before this (Claude Code keeps about
+   * 33K back), so a long task does not re-read an ever larger context on every call. 0 leaves the user's own setting.
+   */
+  memberContextTokens: number;
 }
+
+/** The smallest autoCompactWindow Claude Code takes. */
+const MIN_CONTEXT_TOKENS = 100_000;
 
 /** How a project's work is delivered. */
 export type DeliveryMode = 'no-mistakes' | 'direct-PR' | 'local-only';
@@ -68,7 +76,7 @@ export interface Project {
   watch?: string[];
 }
 
-const STARTER_CONFIG: Config = { agents: {}, memberMb: 600, reserveMb: 2048, rotateAtTokens: 500_000 };
+const STARTER_CONFIG: Config = { agents: {}, memberMb: 600, reserveMb: 2048, rotateAtTokens: 300_000, memberContextTokens: 300_000 };
 
 /**
  * A satellite home belongs to a PC's amigo (remote-side.ts): it holds the crew members that run on this machine, and never drains,
@@ -117,8 +125,10 @@ export function validateConfig(raw: unknown, where = 'config.json'): Config {
   const reserveMb = mb('reserveMb');
   const rotateAtTokens = o.rotateAtTokens ?? STARTER_CONFIG.rotateAtTokens;
   if (typeof rotateAtTokens !== 'number' || !Number.isInteger(rotateAtTokens) || rotateAtTokens < 0) throw new Error(`${where}: "rotateAtTokens" must be a whole number of tokens, 0 or more (0 never rotates)`);
+  const memberContextTokens = o.memberContextTokens ?? STARTER_CONFIG.memberContextTokens;
+  if (typeof memberContextTokens !== 'number' || !Number.isInteger(memberContextTokens) || (memberContextTokens !== 0 && memberContextTokens < MIN_CONTEXT_TOKENS)) throw new Error(`${where}: "memberContextTokens" must be a whole number of tokens, ${MIN_CONTEXT_TOKENS} or more, or 0 (the user's own setting)`);
   if (o.defaultAgent !== undefined && !(o.defaultAgent in agents)) throw new Error(`${where}: defaultAgent "${o.defaultAgent}" is not in "agents"`);
-  return { agents, memberMb, reserveMb, rotateAtTokens, ...(o.defaultAgent ? { defaultAgent: o.defaultAgent } : {}) };
+  return { agents, memberMb, reserveMb, rotateAtTokens, memberContextTokens, ...(o.defaultAgent ? { defaultAgent: o.defaultAgent } : {}) };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
