@@ -93,9 +93,10 @@ export function amigoSettings(): Record<string, unknown> {
  * Hook commands run in whatever shell Claude Code uses, so they start with a bare `node` (on PATH wherever amigo
  * runs) and a quoted script path with forward slashes, which bash, cmd.exe and PowerShell all read the same way.
  */
-export function memberSettings(stopTimeoutSeconds = 15): Record<string, unknown> {
+export function memberSettings(contextTokens: number, stopTimeoutSeconds = 15): Record<string, unknown> {
   const hook = (name: string, timeout = 15) => [{ hooks: [{ type: 'command', command: `node "${cliPath.replace(/\\/g, '/')}" _hook ${name}`, timeout }] }];
-  return { crossSessionInbound: 'accept', hooks: { UserPromptSubmit: hook('prompt'), Stop: hook('stop', Math.max(15, stopTimeoutSeconds)), StopFailure: hook('stop-failure') } };
+  // A --settings file wins over ~/.claude/settings.json, so the crew's window holds whatever the user set for his own sessions.
+  return { crossSessionInbound: 'accept', ...(contextTokens ? { autoCompactWindow: contextTokens } : {}), hooks: { UserPromptSubmit: hook('prompt'), Stop: hook('stop', Math.max(15, stopTimeoutSeconds)), StopFailure: hook('stop-failure') } };
 }
 
 /** The crew member part only Claude crew members get. */
