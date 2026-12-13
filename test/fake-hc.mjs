@@ -43,7 +43,7 @@ if (process.env.FAKE_HC_DOWN && existsSync(process.env.FAKE_HC_DOWN)) fail('mach
 
 const macHome = process.env.FAKE_HC_MAC_HOME;
 mkdirSync(macHome, { recursive: true });
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(AMIGO_|TREEHOUSE_|FAKE_HC_|GIT_|T3CODE_)/i.test(k)));
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(AMIGO_|TREEHOUSE_|FAKE_HC_|GIT_)/i.test(k)));
 Object.assign(env, { HOME: macHome, USERPROFILE: macHome, AMIGO_HOME: join(macHome, '.amigo'), AMIGO_REMOTE_CLI: process.env.FAKE_HC_CLI, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL ?? '' }, JSON.parse(process.env.FAKE_HC_ENV ?? '{}'));
 const shaFile = join(macHome, 'code-sha');
 const sha = existsSync(shaFile) ? readFileSync(shaFile, 'utf8').trim() : process.env.FAKE_HC_SAT_SHA;
