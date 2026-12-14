@@ -238,24 +238,23 @@ Coming from `crew-dispatch.json`, `lane-capacity` or `project-capacity`? They ar
 | Claude Code | `/amigo` | `["claude", "{prompt}"]` | `["claude", "--permission-mode", "auto", "{prompt}"]` |
 | Codex | none | none | `["codex", "exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "{prompt}"]` |
 | Gemini CLI | none | none | `["gemini", "--approval-mode", "auto_edit", "-p", "{prompt}"]` |
-| Antigravity | none | none | `["agy", "-p", "{prompt}"]` |
 | Grok | none | none | `["grok", "-p", "--always-approve", "{prompt}"]` |
 
 Flags come from each tool's documentation; check them against your installed version.
 
-- **Permissions are yours to choose.** Crew members work without anyone approving each step, so a crew member can only do what its flags allow, and whatever you allow applies to every crew member. Claude Code's `auto` mode lets a classifier approve safe actions and blocks risky ones; Codex works in a sandbox limited to the crew member's folder; Gemini CLI approves edits only; Grok's `--always-approve` approves everything your Grok deny rules allow; Antigravity approves edits and safe commands only with `--mode auto`, which the default template leaves out (see the interactive example below). Flags that skip all checks belong only inside a container or VM.
+- **Permissions are yours to choose.** Crew members work without anyone approving each step, so a crew member can only do what its flags allow, and whatever you allow applies to every crew member. Claude Code's `auto` mode lets a classifier approve safe actions and blocks risky ones; Codex works in a sandbox limited to the crew member's folder; Gemini CLI approves edits only; Grok's `--always-approve` approves everything your Grok deny rules allow. Flags that skip all checks belong only inside a container or VM.
 - Crew members use the same agent as amigo unless a category or amigo picks another (`--agent`). `"defaultAgent": "<name>"` in `config.json` sets which configured agent is used when none is asked for; without it, the first agent in `agents` is.
 - A crew member starts only while free memory, minus `memberMb`, stays at or above `reserveMb`; other tasks wait in a queue. Only one crew member runs in a folder at a time.
 - amigo's own session rotates once its context passes `rotateAtTokens` (default 300000; `0` turns it off): amigo saves what only that session knows with `/remember`, and the `amigo` command restarts it fresh in the same tab with the full digest.
 - A Claude Code crew member works in a context window of `memberContextTokens` (default 300000, at least 100000; `0` leaves your own Claude Code setting): it compacts about 33,000 tokens before that and carries on. It applies to that session only, over the `autoCompactWindow` in your `~/.claude/settings.json`, on this machine or a remote one, from the crew member's next start. A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` environment variable wins over it. Other agents manage their own context.
-- **Interactive crew members of other agents.** Set `"interactive": true` on an agent whose `member` template starts an interactive session, such as Antigravity's:
+- **Interactive crew members of other agents.** Set `"interactive": true` on an agent whose `member` template starts an interactive session:
 
   ```json
-  "member": ["agy", "--mode", "auto", "--settings", "{\"trustedWorkspaces\":[\"{cwd}\"]}", "-i", "{prompt}"],
+  "member": ["my-agent", "--interactive", "--trust-folder", "{cwd}", "{prompt}"],
   "interactive": true
   ```
 
-  Its crew member then gets its tab's terminal, so you can watch it work and type into it, and its session stays open after each turn. It reports with `amigo report`, and `amigo send`, `amigo control` and `amigo close` work as for Claude Code; `output.log` keeps only its stderr. Nobody answers a dialog in an unattended tab, so the template must not stop to ask: here `--mode auto` approves edits and safe commands, and `--settings` trusts the crew member's folder for this session only, which skips Antigravity's folder-trust question without changing its saved settings. Without the field, the template runs one task and exits, and its output is kept in `output.log`.
+  Its crew member then gets its tab's terminal, so you can watch it work and type into it, and its session stays open after each turn. It reports with `amigo report`, and `amigo send`, `amigo control` and `amigo close` work as for Claude Code; `output.log` keeps only its stderr. Nobody answers a dialog in an unattended tab, so the template must not stop to ask: give it the agent's own flags for approving safe actions and for trusting the crew member's folder (`{cwd}`). Without the field, the template runs one task and exits, and its output is kept in `output.log`.
 - **Claude Code crew members** are interactive sessions named `amigo-<id>` that you can type into in their tab. Hooks record each turn's report, and a turn that ends without one is sent back once. Before one starts, amigo marks its folder trusted in `~/.claude.json` and removes that entry when the worktree is closed.
 - On Windows, agents installed by npm are `.cmd` files that cannot carry a multi-line prompt, so they get one line: "Read the file <path> and follow the instructions in it exactly." The same happens for any prompt longer than 24,000 characters.
 
@@ -267,7 +266,7 @@ Give your agent the link to this repository and ask it to set up amigo. Agent, d
 
 1. Check `node --version` (24.3 or newer) and `git --version`. If one is missing, stop and tell the user.
 2. Clone the repository into a folder the user will keep, and run `npm install -g .` inside it. Check: `amigo help` prints the command list.
-3. Run `amigo install-skill <your agent>` (claude, codex, gemini, antigravity or grok). **Ask the user** whether the crew member permission flags are right for them; never switch to flags that skip all checks on your own.
+3. Run `amigo install-skill <your agent>` (claude, codex, gemini or grok). **Ask the user** whether the crew member permission flags are right for them; never switch to flags that skip all checks on your own.
 4. **Ask the user** which projects to add, their delivery mode and whether any may be yolo, then run `amigo add <git url or path> [--mode ...] [--notes "..."]` for each. Check: `amigo projects` lists them.
 5. Check the template: `amigo spawn --project <name> --type docs --dry-run --brief-file README.md` must print a command, not an error.
 6. Tell the user to run `amigo` in a herdr-app terminal. Do not start it yourself.

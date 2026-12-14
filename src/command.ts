@@ -73,8 +73,8 @@ export const pointerLine = (promptFile: string): string => `Read the file ${prom
 
 /**
  * Turn an agent template plus a prompt into something child_process.spawn can run on this platform. `{cwd}` becomes the crew
- * member's folder with forward slashes, which every OS reads and which needs no escaping inside a JSON argument (as agy's
- * `--settings '{"trustedWorkspaces":["{cwd}"]}'`); without a folder yet (a dry run before its worktree is leased) it stays as it is.
+ * member's folder with forward slashes, which every OS reads and which needs no escaping inside a JSON argument;
+ * without a folder yet (a dry run before its worktree is leased) it stays as it is.
  */
 export function buildLaunch(
   template: string[],

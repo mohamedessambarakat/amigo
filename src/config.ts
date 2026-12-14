@@ -14,7 +14,7 @@ export interface AgentTemplate {
    */
   member: string[];
   /**
-   * The member template starts an interactive session (as `agy -i {prompt}`): it gets its tab's terminal, to draw its screen and
+   * The member template starts an interactive session: it gets its tab's terminal, to draw its screen and
    * take input, and stays open after each turn. Left out or false: it runs one task and exits, its output kept in output.log.
    * Claude Code crew members are always interactive.
    */
