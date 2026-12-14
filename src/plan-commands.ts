@@ -3,12 +3,13 @@ import { resolve } from 'node:path';
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
 import { decodeOutput, runAxi } from './backlog.ts';
 import { capacityReport } from './capacity.ts';
+import { loadConfig } from './config.ts';
 import { dispatchText } from './dispatch.ts';
 import { answerBoss, completeSurvey, holdForBoss } from './holds.ts';
 import { controlRefusal } from './session.ts';
 import { crewMember, listTasks, resolveId } from './tasks.ts';
 
-/** The planning commands: the backlog, Boss holds, a survey's completion gate, dispatch profiles and capacity. */
+/** The planning commands: the backlog, Boss holds, a survey's completion gate, dispatch categories and capacity. */
 export async function planCommand(cmd: string, rest: string[], env: NodeJS.ProcessEnv, out: (s: string) => void): Promise<number> {
   // A crew member by its variable (set, even empty) or by the folder it runs in (see crewMember); `member` is its id when known.
   const crew = crewMember(env);
@@ -53,7 +54,9 @@ export async function planCommand(cmd: string, rest: string[], env: NodeJS.Proce
       const { values, positionals } = parse({ reason: { type: 'string' }, until: { type: 'string' }, title: { type: 'string' }, project: { type: 'string' }, origin: { type: 'string' } });
       if (!positionals[0]) throw new Error('hold needs a backlog item id: amigo hold <id> --reason "<question and options>"');
       const origin = values.origin === undefined ? undefined : resolveId(values.origin as string, env);
-      for (const line of holdForBoss(positionals[0], { reason: (values.reason as string | undefined) ?? '', until: values.until as string | undefined, title: values.title as string | undefined, project: values.project as string | undefined, origin }, env)) out(line);
+      const lines = holdForBoss(positionals[0], { reason: (values.reason as string | undefined) ?? '', until: values.until as string | undefined, title: values.title as string | undefined, project: values.project as string | undefined, origin }, env);
+      for (const line of lines) out(line);
+      if (values.until === undefined && loadConfig(env).ENABLE_NOTIFICATIONS) out('His phone is not told by this: run amigo notify decision "<one line>" once, when you put the question to him.');
       return 0;
     }
 
@@ -84,16 +87,15 @@ export async function planCommand(cmd: string, rest: string[], env: NodeJS.Proce
     }
 
     case 'dispatch': {
-      const { positionals } = parse({});
-      out(dispatchText(positionals[0], env));
+      parse({});
+      out(dispatchText(env));
       return 0;
     }
 
     case 'capacity': {
       parse({});
-      const report = capacityReport(listTasks(env), env);
-      out(report.text);
-      return report.ok ? 0 : 1;
+      out(capacityReport(listTasks(env), env));
+      return 0;
     }
 
     default:

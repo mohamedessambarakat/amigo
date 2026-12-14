@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, it } from 'node:test';
 import { decodeReason, encodeReason, listItems, notDispatchable, parseList, toonCells, versionAtLeast, type BacklogItem } from '../src/backlog.ts';
-import { laneVerdict, parseLaneCapacity, parseProjectCapacity, type Vitals } from '../src/capacity.ts';
-import { checkDispatch, resolveProfiles, validateDispatch } from '../src/dispatch.ts';
+import { laneVerdict, type Vitals } from '../src/capacity.ts';
+import { validateConfig } from '../src/config.ts';
+import { resolveDispatch } from '../src/dispatch.ts';
+import { notify } from '../src/notify.ts';
+import { scan } from '../src/watch.ts';
+import { validateLaneCapacity, validateProjectCapacity } from '../src/settings.ts';
 import { answerBoss, holdForBoss } from '../src/holds.ts';
 import { resolveExecutable } from '../src/command.ts';
 import { getTask, type Task } from '../src/tasks.ts';
@@ -67,97 +73,205 @@ describe('backlog plumbing', () => {
   });
 });
 
-describe('capacity files', () => {
-  it('parses lane-capacity strictly', () => {
-    assert.deepEqual(parseLaneCapacity('12  # the cap\nmin-avail-gb 5\nadmit-spawns\n'), { cap: 12, minAvailGb: 5, reserveFlags: [], admitSpawns: true });
-    assert.equal(parseLaneCapacity('auto\nmax-lanes 16').maxLanes, 16);
-    assert.throws(() => parseLaneCapacity(''), /first line must be the cap/);
-    assert.throws(() => parseLaneCapacity('many'), /line 1: the cap must be a whole number or auto/);
-    assert.throws(() => parseLaneCapacity('4\nmax-lanes 3'), /line 2: "max-lanes" only goes with auto/);
-    assert.throws(() => parseLaneCapacity('4\nmin-disk-gb 1\nmin-disk-gb 2'), /line 3: "min-disk-gb" is given twice/);
-    assert.throws(() => parseLaneCapacity('4\npressure-file x'), /unknown key "pressure-file"/);
-    assert.throws(() => parseLaneCapacity('4\nreserve-flag relative/path'), /absolute or ~\/ path/);
+/** Change config.json in the home. */
+const setConfig = (env: NodeJS.ProcessEnv, change: Record<string, unknown>): void => {
+  const file = join(home(env), 'config', 'config.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), ...change }));
+};
+
+describe('capacity settings', () => {
+  const lanes = (v: unknown) => validateLaneCapacity(v, 'laneCapacity');
+
+  it('validates laneCapacity strictly', () => {
+    assert.deepEqual(lanes({ cap: 12, minAvailGb: 5, admitSpawns: true }), { cap: 12, minAvailGb: 5, reserveFlags: [], admitSpawns: true });
+    assert.equal(lanes({ cap: 'auto', maxLanes: 16 }).maxLanes, 16);
+    assert.throws(() => lanes({}), /laneCapacity\.cap must be a whole number or "auto"/);
+    assert.throws(() => lanes({ cap: 4, maxLanes: 3 }), /maxLanes only goes with "cap": "auto"/);
+    assert.throws(() => lanes({ cap: 4, minDiskGb: '1' }), /minDiskGb must be a number/);
+    assert.throws(() => lanes({ cap: 4, pressureFile: 'x' }), /unknown field "pressureFile"/);
+    assert.throws(() => lanes({ cap: 4, reserveFlags: [{ path: 'relative/path' }] }), /absolute or ~\/ path/);
   });
 
-  it('parses project-capacity, comments included', () => {
-    const caps = parseProjectCapacity('# heavy suite\nmy project 2\n#repo 3\n#\n# 4\n');
-    assert.deepEqual([...caps], [['my project', 2], ['#repo', 3]]);
-    assert.throws(() => parseProjectCapacity('repo two'), /line 1: expected/);
-    assert.throws(() => parseProjectCapacity('repo 0'), /positive whole number/);
-    assert.throws(() => parseProjectCapacity('repo 1\nrepo 2'), /named twice/);
+  it('validates projectCapacity', () => {
+    assert.deepEqual(validateProjectCapacity({ 'my project': 2 }, 'projectCapacity'), { 'my project': 2 });
+    assert.throws(() => validateProjectCapacity({ repo: 0 }, 'projectCapacity'), /projectCapacity\.repo must be a whole number, 1 or more/);
   });
 
   it('judges a fixed cap and an auto budget', () => {
     const v: Vitals = { availMb: 32_000, totalMb: 64_000, cores: 8, load1: 1, load5: 1, diskFreeMb: 200_000 };
     const lane = (status: Task['status'], startedAt?: string) => ({ status, startedAt }) as Task;
-    const fixed = parseLaneCapacity('2');
+    const fixed = validateLaneCapacity({ cap: 2 }, 'x');
     assert.deepEqual(laneVerdict(fixed, [lane('running')], v), { admit: true, freeLanes: 1, reasons: [] });
     assert.match(laneVerdict(fixed, [lane('running'), lane('done'), lane('queued')], v).reasons.join(), /full: 2 of 2/);
     assert.match(laneVerdict(fixed, [], { ...v, load1: 9 }).reasons.join(), /cpu/);
     assert.match(laneVerdict(fixed, [], { ...v, diskFreeMb: 1000 }).reasons.join(), /disk/);
 
-    const auto = parseLaneCapacity('auto');
+    const auto = validateLaneCapacity({ cap: 'auto' }, 'x');
     // memory: (32000 - 6400 kept) / 2048 = 12; cpu: 8 * 0.85 - 1 = 5; disk: (200000 - 10240) / 3072 = 61 -> 5 open
     assert.deepEqual(laneVerdict(auto, [], v), { admit: true, freeLanes: 5, reasons: [] });
     const now = Date.now();
     assert.equal(laneVerdict(auto, [lane('running', new Date(now - 1000).toISOString())], v, now).freeLanes, 4, 'a young lane reserves a full lane');
     assert.match(laneVerdict(auto, [], { ...v, availMb: 7000 }).reasons.join(), /memory: no room/);
-    assert.equal(laneVerdict(parseLaneCapacity('auto\nmax-lanes 1'), [lane('running')], v).admit, false);
+    assert.equal(laneVerdict(validateLaneCapacity({ cap: 'auto', maxLanes: 1 }, 'x'), [lane('running')], v).admit, false);
     assert.match(laneVerdict(auto, [], { ...v, availMb: null }).reasons.join(), /memory: unmeasurable/);
   });
 });
 
-describe('dispatch profiles', () => {
-  const file = {
-    shared_quota: true,
-    rules: [{ when: 'design work', use: [{ agent: 'codex', effort: 'high' }, { agent: 'fake', model: 'big', effort: 'xhigh' }], why: 'thinking' }],
-    default: { agent: 'fake' },
-  };
+const agents = { fake: { member: ['x', '{prompt}'] }, codex: { member: ['codex', '{prompt}'] } };
 
-  it('validates the file and resolves profiles in declared order', () => {
-    const d = validateDispatch(file);
-    const r = resolveProfiles(d, 0, ['fake']);
-    assert.deepEqual(r.candidates.map((c) => c.eligible), [false, true]);
-    assert.match(r.candidates[0]?.why ?? '', /agent "codex" is not configured/);
-    assert.deepEqual(r.pick, { agent: 'fake', model: 'big', effort: 'xhigh' });
-    assert.deepEqual(resolveProfiles(d, 0, ['fake', 'codex']).pick, { agent: 'codex', effort: 'high' });
-    assert.throws(() => validateDispatch({ rules: [{ when: 'x', use: [] }] }), /empty profile list/);
-    assert.throws(() => validateDispatch({ rules: [{ when: 'x', use: { agent: 'a', effort: 'huge' } }] }), /"effort" must be one of/);
-    assert.throws(() => validateDispatch({ shared_quota: 'yes' }), /"shared_quota" must be true or false/);
-    assert.throws(() => validateDispatch({ rules: [{ use: { agent: 'a' } }] }), /"when" is required/);
+/** Four categories on the fake agent, and codex as a second choice for hard work. */
+const categories = {
+  simple: { when: 'mechanical work', use: [{ agent: 'fake', model: 'small', effort: 'low' }] },
+  normal: { when: 'a specified build', use: [{ agent: 'fake', model: 'mid', effort: 'medium', bestFor: 'most builds' }] },
+  hard: { when: 'an unknown cause', use: [{ agent: 'codex', model: 'sol', effort: 'high' }, { agent: 'fake', model: 'big', effort: 'xhigh' }] },
+  premium: { when: 'the hardest work', use: [{ agent: 'fake', model: 'top', effort: 'max' }] },
+};
+
+describe('config.json settings', () => {
+  it('refuses what it does not know or cannot use, naming the field', () => {
+    const c = validateConfig({ agents, ENABLE_NOTIFICATIONS: true, ntfyTopic: 'my-topic', amigo: { agent: 'fake', model: 'opus', effort: 'medium' }, categories });
+    assert.deepEqual([c.ENABLE_NOTIFICATIONS, c.ntfyTopic, c.amigo, c.categories], [true, 'my-topic', { agent: 'fake', model: 'opus', effort: 'medium' }, categories]);
+    assert.deepEqual(validateConfig(c), c, 'what is read can be saved and read again unchanged');
+    assert.equal(validateConfig({ agents }).ENABLE_NOTIFICATIONS, false, 'off unless it is turned on');
+    assert.throws(() => validateConfig({ agents, enable_notifications: true }), /unknown setting "enable_notifications"/);
+    assert.throws(() => validateConfig({ agents, ENABLE_NOTIFICATIONS: 'true' }), /"ENABLE_NOTIFICATIONS" must be true or false/);
+    assert.doesNotThrow(() => validateConfig({ agents, checkTimeoutMin: 10 }), 'an older amigo wrote this one itself');
+    assert.throws(() => validateConfig({ agents: { fake: agents.fake }, categories }), /categories\.hard\.use\[0\]\.agent "codex" is not in "agents"/);
+    assert.throws(() => validateConfig({ agents, amigo: { agent: 'nope' } }), /amigo\.agent "nope" is not in "agents"/);
+    assert.throws(() => validateConfig({ agents, categories: { simple: categories.simple } }), /categories\.normal is missing/);
+    assert.throws(() => validateConfig({ agents, categories: { ...categories, hard: { when: 'x', use: [] } } }), /categories\.hard\.use must be a list with at least one model/);
+    assert.throws(() => validateConfig({ agents, categories: { ...categories, hard: { when: 'x', use: [{ agent: 'a', effort: 'huge' }] } } }), /categories\.hard\.use\[0\]\.effort must be one of/);
+    assert.throws(() => validateConfig({ agents, ntfyTopic: 'https://ntfy.sh/secret-name' }), (e: Error) => /ntfyTopic must be an ntfy topic name/.test(e.message) && !e.message.includes('secret-name'));
   });
 
-  it('makes every spawn name its agent while the file exists, and keeps max for the Boss', () => {
+  it('a broken file refuses a command before it acts, wakes amigo once, and never shows the topic', async () => {
     const { dir, env } = makeHome();
     try {
-      assert.doesNotThrow(() => checkDispatch({}, env), 'no file: nothing required');
-      assert.throws(() => checkDispatch({ agent: 'fake', effort: 'max' }, env), /--effort max needs the Boss/);
-      assert.doesNotThrow(() => checkDispatch({ agent: 'fake', effort: 'max', bossMax: true }, env));
-      writeFileSync(join(home(env), 'config', 'crew-dispatch.json'), JSON.stringify(file));
-      const refused = cli(env, ['spawn', '--scratch'], 'do it');
-      assert.equal(refused.code, 1);
-      assert.match(refused.err, /pass the resolved profile's --agent \(see amigo dispatch\)/);
-      const listed = cli(env, ['dispatch']);
-      assert.match(listed.out, /1\. when design work\n {5}use codex effort=high \| fake:big effort=xhigh/);
-      const one = cli(env, ['dispatch', '1']);
-      assert.match(one.out, /candidate: codex effort=high -> not eligible/);
-      assert.match(one.out, /profile: --agent fake --model big --effort xhigh/);
-      assert.match(cli(env, ['dispatch', 'default']).out, /profile: --agent fake\n.*Effort, when neither/);
-      const dry = cli(env, ['spawn', '--scratch', '--agent', 'fake', '--model', 'big', '--effort', 'xhigh', '--dry-run'], 'do it');
-      assert.equal(dry.code, 0, dry.err);
-      assert.match(dry.out, /agent: {3}fake \(model big, effort xhigh: recorded only, this agent gets no such flags\)/);
-      // A Claude Code crew member gets the profile as flags, right after the command.
-      const claude = join(dir, process.platform === 'win32' ? 'claude.cmd' : 'claude');
-      writeFileSync(claude, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n', { mode: 0o755 });
-      const config = JSON.parse(readFileSync(join(home(env), 'config', 'config.json'), 'utf8'));
-      config.agents.claude = { member: [claude, '{prompt}'] };
-      writeFileSync(join(home(env), 'config', 'config.json'), JSON.stringify(config));
-      const claudeDry = cli(env, ['spawn', '--scratch', '--agent', 'claude', '--model', 'opus', '--effort', 'low', '--dry-run'], 'do it');
-      assert.equal(claudeDry.code, 0, claudeDry.err);
-      assert.match(claudeDry.out, /claude(\.cmd)?"? --model opus --effort low --name amigo-/);
-      writeFileSync(join(home(env), 'config', 'crew-dispatch.json'), '{ broken');
-      assert.match(cli(env, ['spawn', '--scratch', '--agent', 'fake'], 'x').err, /crew-dispatch\.json/);
+      const id = idFrom(cli(env, ['spawn', '--scratch'], 'note').out);
+      await waitFor(id, env, ['done']);
+      writeFileSync(join(home(env), 'config', 'config.json'), '{ "ntfyTopic": SECRETTOPIC }');
+      const closed = cli(env, ['close', id]);
+      assert.equal(closed.code, 1);
+      assert.match(closed.err, /config\.json is not valid JSON/);
+      assert.doesNotMatch(closed.err, /SECRET/);
+      assert.equal(getTask(id, env)?.status, 'done', 'nothing was closed');
+      assert.equal(cli(env, ['help']).code, 0);
+      const about = () => scan(env).filter((w) => w.key === 'config').length;
+      assert.deepEqual([about(), about()], [1, 0]);
     } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('reports a settings file that config.json replaced instead of ignoring it', () => {
+    const { dir, env } = makeHome();
+    try {
+      writeFileSync(join(home(env), 'config', 'crew-dispatch.json'), '{}');
+      assert.match(cli(env, ['spawn', '--scratch'], 'x').err, /crew-dispatch\.json is no longer read: move its settings to "categories"/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('dispatch categories', () => {
+  const config = validateConfig({ agents, categories });
+
+  it('resolves a category to its first available model, and lets explicit flags win', () => {
+    assert.deepEqual(resolveDispatch({ category: 'simple' }, config), { category: 'simple', agent: 'fake', model: 'small', effort: 'low' });
+    assert.equal(resolveDispatch({ category: 'hard' }, config).agent, 'codex');
+    assert.equal(resolveDispatch({ category: 'hard', model: 'big' }, config).agent, 'fake', 'a model name alone is enough');
+    assert.deepEqual(resolveDispatch({ category: 'hard', agent: 'fake' }, config), { category: 'hard', agent: 'fake', model: 'big', effort: 'xhigh' });
+    assert.equal(resolveDispatch({ category: 'simple', effort: 'high' }, config).effort, 'high');
+    assert.deepEqual(resolveDispatch({ category: 'simple', agent: 'fake', model: 'other' }, config), { category: 'simple', agent: 'fake', model: 'other' });
+    assert.throws(() => resolveDispatch({ category: 'simple', agent: 'codex' }, config), /Category "simple" has no codex model/);
+    const two = validateConfig({ agents, categories: { ...categories, hard: { when: 'x', use: [{ agent: 'fake', model: 'opus' }, { agent: 'fake', model: 'sonnet' }] } } });
+    assert.equal(resolveDispatch({ category: 'hard', model: 'sonnet' }, two).model, 'sonnet');
+    assert.throws(() => resolveDispatch({ category: 'hard', agent: 'fake' }, two), /has several of those: fake:opus \| fake:sonnet/, 'never quietly the first');
+    assert.throws(() => resolveDispatch({ category: 'huge' }, config), /Unknown category "huge"/);
+  });
+
+  it('keeps max for the Boss: his word, or a category that declares it', () => {
+    assert.equal(resolveDispatch({ category: 'premium' }, config).effort, 'max');
+    assert.throws(() => resolveDispatch({ category: 'simple', effort: 'max' }, config), /--effort max needs the Boss/);
+    assert.throws(() => resolveDispatch({ agent: 'fake', effort: 'max' }, config), /--effort max needs the Boss/);
+    assert.equal(resolveDispatch({ agent: 'fake', effort: 'max', bossMax: true }, config).effort, 'max');
+  });
+
+  it('an edited model changes the next launch, for crew members and for amigo itself', () => {
+    const { dir, env } = makeHome();
+    try {
+      const claude = join(dir, process.platform === 'win32' ? 'claude.cmd' : 'claude');
+      const agents = { claude: { amigo: [claude, '{prompt}'], member: [claude, '{prompt}'] } };
+      const on = (model: string, effort: string) => Object.fromEntries(Object.entries(categories).map(([k, c]) => [k, { when: c.when, use: [{ agent: 'claude', model, effort }] }]));
+      setConfig(env, { agents, categories: on('haiku', 'medium'), amigo: { model: 'opus', effort: 'medium' } });
+      const spawn = () => cli(env, ['spawn', '--scratch', '--category', 'simple', '--dry-run'], 'do it').out;
+      assert.match(spawn(), /--model haiku --effort medium --name amigo-/);
+      assert.match(cli(env, ['--dry-run']).out, /--model opus --effort medium --name amigo /);
+      setConfig(env, { categories: on('sonnet', 'high'), amigo: { model: 'fable' } });
+      assert.match(spawn(), /--model sonnet --effort high --name amigo-/);
+      assert.match(cli(env, ['--dry-run']).out, /--model fable --name amigo /);
+      assert.match(cli(env, ['spawn', '--scratch'], 'do it').err, /Name the task's category/);
+      const listed = cli(env, ['dispatch']).out;
+      assert.match(listed, /simple: mechanical work\n {4}- claude:sonnet effort=high/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('a task records its category and status shows it', async () => {
+    const { dir, env } = makeHome();
+    try {
+      setConfig(env, { agents: { ...JSON.parse(readFileSync(join(home(env), 'config', 'config.json'), 'utf8')).agents, codex: agents.codex }, categories });
+      const id = idFrom(cli(env, ['spawn', '--scratch', '--category', 'normal'], 'note').out);
+      await waitFor(id, env, ['done']);
+      assert.equal(getTask(id, env)?.category, 'normal');
+      assert.match(cli(env, ['status', id]).out, /agent: {3}fake normal mid medium/);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('phone notifications', () => {
+  it('sends only while the switch is on, and never shows the topic', async () => {
+    const { dir, env: base } = makeHome();
+    const got: { url?: string; title?: string; body: string }[] = [];
+    let answer = 200;
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => (body += d));
+      req.on('end', () => {
+        got.push({ url: req.url, title: req.headers.title as string, body });
+        res.writeHead(answer).end();
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const env = { ...base, AMIGO_NTFY_SERVER: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, NTFY_TOPIC: 'from-env' };
+    try {
+      assert.match(await notify('failed', 'x', env), /Notifications are off/);
+      assert.equal(got.length, 0);
+      setConfig(env, { ENABLE_NOTIFICATIONS: true });
+      await notify('failed', 'The footer fix failed', env);
+      setConfig(env, { ntfyTopic: 'secret-topic' });
+      const said = await notify('pr', 'Footer fix waits:\n https://example.com/pull/1', env);
+      assert.deepEqual(got, [
+        { url: '/from-env', title: 'amigo: failed or stuck', body: 'The footer fix failed' },
+        { url: '/secret-topic', title: 'amigo: PR waiting for your yes', body: 'Footer fix waits: https://example.com/pull/1' },
+      ]);
+      assert.doesNotMatch(said, /secret-topic/);
+      await assert.rejects(notify('gossip', 'x', env), /notify needs a kind: decision, failed, pr/);
+      await assert.rejects(notify('pr', ' ', env), /needs a message/);
+      answer = 500;
+      await assert.rejects(notify('pr', 'x', env), (e: Error) => /was not sent: .* answered 500/.test(e.message) && !e.message.includes('secret-topic'));
+      setConfig(env, { ntfyTopic: '' });
+      await assert.rejects(notify('pr', 'x', { ...env, NTFY_TOPIC: '' }), /no topic/);
+      const crew = cli({ ...env, AMIGO_TASK: '1-x' }, ['notify', 'pr', 'x']);
+      assert.equal(crew.code, 1);
+      assert.match(crew.err, /only amigo can notify/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
       cleanup(dir);
     }
   });
@@ -377,7 +491,7 @@ describe('capacity holds spawns back', () => {
     const { dir, env } = makeHome();
     try {
       project(dir, env);
-      writeFileSync(join(home(env), 'config', 'project-capacity'), '# one at a time\nrepo 1\n');
+      setConfig(env, { projectCapacity: { repo: 1 } });
       const a = idFrom(cli(env, ['spawn', '--project', 'repo'], 'MODE:hold MODE:nocommit').out);
       await waitFor(a, env, ['running']);
       const second = cli(env, ['spawn', '--project', 'repo'], 'MODE:nocommit b');
@@ -389,8 +503,8 @@ describe('capacity holds spawns back', () => {
       assert.equal(getTask(b, env)?.status, 'queued', 'a finished task still holds its place until it is closed');
       assert.equal(cli(env, ['close', a, '--force']).code, 0);
       await waitFor(b, env, ['done']);
-      writeFileSync(join(home(env), 'config', 'project-capacity'), 'repo many\n');
-      assert.match(cli(env, ['spawn', '--project', 'repo'], 'x').err, /Fix the project capacity before spawning/);
+      setConfig(env, { projectCapacity: { repo: 'many' } });
+      assert.match(cli(env, ['spawn', '--project', 'repo'], 'x').err, /projectCapacity\.repo must be a whole number/);
       assert.equal(cli(env, ['capacity']).code, 1);
     } finally {
       cleanup(dir);
@@ -401,7 +515,7 @@ describe('capacity holds spawns back', () => {
     const { dir, env: base } = makeHome();
     const env = { ...base, AMIGO_LOAD1: '0', AMIGO_CORES: '8', AMIGO_DISK_FREE_MB: '500000', AMIGO_FREE_MB: '60000' };
     try {
-      writeFileSync(join(home(env), 'config', 'lane-capacity'), '1\nadmit-spawns\n');
+      setConfig(env, { laneCapacity: { cap: 1, admitSpawns: true } });
       const a = idFrom(cli(env, ['spawn', '--scratch'], 'MODE:hold').out);
       await waitFor(a, env, ['running']);
       const second = cli(env, ['spawn', '--scratch'], 'b');
@@ -411,8 +525,8 @@ describe('capacity holds spawns back', () => {
       await waitFor(a, env, ['done']);
       assert.equal(cli(env, ['close', a]).code, 0);
       await waitFor(idFrom(second.out), env, ['done']);
-      writeFileSync(join(home(env), 'config', 'lane-capacity'), '1\nbogus\n');
-      assert.match(cli(env, ['spawn', '--scratch'], 'x').err, /Fix the lane capacity before spawning: .*unknown key "bogus"/);
+      setConfig(env, { laneCapacity: { cap: 1, bogus: 1 } });
+      assert.match(cli(env, ['spawn', '--scratch'], 'x').err, /laneCapacity: unknown field "bogus"/);
     } finally {
       cleanup(dir);
     }

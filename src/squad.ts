@@ -62,8 +62,8 @@ import {
 import { leaseWorktree } from './worktree.ts';
 import { assertMachine, remoteLease, remoteStart, remoteStop, syncRemote, syncRemoteThrottled, syncWarnings } from './remote.ts';
 import { addItem, backlogActive, findItem, listItems, notDispatchable, removeItem, replayPendingCloses, startItem } from './backlog.ts';
-import { checkCapacityFiles, laneAdmission, projectCapacityProblem, readVitals, type Vitals } from './capacity.ts';
-import { checkDispatch, claudeProfileArgs } from './dispatch.ts';
+import { laneAdmission, projectCapacityProblem, readVitals, type Vitals } from './capacity.ts';
+import { claudeProfileArgs, resolveDispatch } from './dispatch.ts';
 import { tendDaemon } from './nmdaemon.ts';
 import { kindOf, reportPath, surveyContract, surveyGitEnv, TASK_KINDS } from './survey.ts';
 import type { TaskKind } from './tasks.ts';
@@ -145,7 +145,7 @@ function memberLaunch(t: Task, config: Config, prompt: string, env: NodeJS.Proce
   const template = memberTemplate(t, config);
   const resume = resumesSession(t);
   const claudeFull = isClaude(template) ? claudeMemberTemplate(template, { id: t.id, sessionId: t.sessionId ?? '<new session id>', resume, settingsFile: settingsFile(t.id, env) }) : null;
-  // The dispatch profile's model and effort reach a Claude Code crew member as flags; other agents only record them.
+  // The task's model and effort reach a Claude Code crew member as flags; other agents only record them.
   const full = claudeFull ? [claudeFull[0] as string, ...claudeProfileArgs(t), ...claudeFull.slice(1)] : template;
   return buildLaunch(full, { prompt, promptFile: promptFile(t.id, env), cwd: t.cwd }, env);
 }
@@ -188,7 +188,9 @@ export interface SpawnInput {
   type?: string;
   /** Dispatch this existing backlog item: the task takes its id, title, kind and project. */
   task?: string;
-  /** The dispatch profile's model and effort (see dispatch.ts). */
+  /** simple, normal, hard or premium: config.json says which agent, model and effort that is (see dispatch.ts). */
+  category?: string;
+  /** The Boss's own choice of model and effort, over the category's. */
   model?: string;
   effort?: string;
   /** The Boss asked for max effort on this task. */
@@ -265,8 +267,8 @@ function claimMember(itemId: string | undefined, title: string, planned: Project
 export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: NodeJS.ProcessEnv = process.env): { task: Task; text: string } {
   if (input.kind !== undefined && !TASK_KINDS.includes(input.kind)) throw new Error(`Unknown task kind "${input.kind}": build or survey`);
   if (input.review && (input.kind || input.task)) throw new Error('--review is a reviewer of another task: it takes no --survey or --task');
-  checkDispatch({ agent: input.agent, effort: input.effort, model: input.model, bossMax: input.bossMax }, env);
-  checkCapacityFiles(env);
+  const config = loadConfig(env);
+  const dispatched = resolveDispatch(input, config);
   if (!opts.dryRun) replayPendingCloses(env);
   // Dispatching an existing backlog item: it must be dispatchable now, and it names the task.
   const item = input.task ? backlogItemToDispatch(input, env) : null;
@@ -302,8 +304,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   const isBuild = Boolean(input.project) && !input.review && !input.scratch && input.kind !== 'survey';
   if (isBuild && !BRANCH_TYPES.includes(input.type ?? '')) throw new Error(`A build needs --type ${BRANCH_TYPES.join('|')}: its branch is named <type>/<title>, as fix/sidebar-alignment`);
   if (!isBuild && input.type !== undefined) throw new Error('--type names a build\'s branch; a review, scratch task or survey has none');
-  const config = loadConfig(env);
-  const agent = pickAgent(config, input.agent, env);
+  const agent = pickAgent(config, dispatched.agent, env);
   // Fails early, before any folder is made, outside herdr-app.
   terminalBackend(env);
   // A build's brief is checked before anything is made: both sections, and a delivery contract (if it names one) that matches the registry.
@@ -371,8 +372,9 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
         delete task.mode;
       }
     }
-    if (input.model) task.model = input.model;
-    if (input.effort) task.effort = input.effort;
+    if (dispatched.category) task.category = dispatched.category;
+    if (dispatched.model) task.model = dispatched.model;
+    if (dispatched.effort) task.effort = dispatched.effort;
     const brief = task.mode ? buildBrief(task, input.brief, issue ? issueBlock(issue) : null, env) : input.brief;
     // A remote crew member's command is the machine's: its prompt and launch are built there.
     const launch = machine ? null : memberLaunch(task, config, memberPrompt(task, brief, notesFor(task, env), undefined, env), env);
@@ -380,14 +382,14 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     const where = task.leased
       ? `a worktree of ${machine ? `${project?.name} leased on ${machine}` : `${task.repo} leased from treehouse`}, on new branch ${task.branch} (from ${task.after ? `${task.after}'s commit, once it is closed with one` : "origin's tip"})`
       : `${task.cwd} (${task.scratch && !task.reviewOf ? 'scratch folder, not git' : 'in place'}${task.reviewOf ? `, reviewing ${task.reviewOf}` : ''})`;
-    const profile = [task.model ? `model ${task.model}` : '', task.effort ? `effort ${task.effort}` : ''].filter(Boolean).join(', ');
+    const profile = [task.category ?? '', task.model ? `model ${task.model}` : '', task.effort ? `effort ${task.effort}` : ''].filter(Boolean).join(', ');
     const shape = task.kind === 'survey' ? [`kind:    survey: writes ${task.report}, never pushes`] : [];
     text = [
       `task:    ${id}  "${title}"`,
       ...shape,
       `folder:  ${where}`,
       ...(task.mode ? [`deliver: ${task.mode} (brief: ${briefFile(id, env)})`] : []),
-      `agent:   ${agent}${profile ? ` (${profile}${isClaude(memberTemplate(task, config)) ? '' : ': recorded only, this agent gets no such flags'})` : ''} (in a new tab, as ${memberName(id)})`,
+      `agent:   ${agent}${profile ? ` (${profile}${isClaude(memberTemplate(task, config)) || !(task.model || task.effort) ? '' : ': recorded only, this agent gets no such flags'})` : ''} (in a new tab, as ${memberName(id)})`,
       ...(machine ? [`machine: ${machine} (its tab opens there and runs amigo's own crew command)`] : [`command: ${describeLaunch(launch as Launch)}`]),
     ].join('\n');
     if (opts.dryRun) return { task, text: `DRY RUN, nothing was started.\n${text}` };
@@ -475,12 +477,13 @@ function backlogItemToDispatch(input: SpawnInput, env: NodeJS.ProcessEnv) {
 
 /** Why a queued task is held back by capacity right now, or null. */
 function capacityHold(t: Task, env: NodeJS.ProcessEnv): string | null {
+  const config = loadConfig(env);
   const tasks = listTasks(env);
   if (!t.scratch && !t.reviewOf) {
-    const project = projectCapacityProblem(t.project, tasks, env);
+    const project = projectCapacityProblem(config, t.project, tasks);
     if (project) return project;
   }
-  const lanes = laneAdmission(tasks, env);
+  const lanes = laneAdmission(config, tasks, env);
   return lanes.gating && !lanes.admit ? `lane capacity: ${lanes.reasons.join('; ') || 'no open lane'}` : null;
 }
 
@@ -558,10 +561,10 @@ export function drain(env: NodeJS.ProcessEnv = process.env): string[] {
       }
       if ((t.cwd && busy.has(t.cwd)) || (t.cwd && open.has(t.cwd) && !t.reviewOf) || runnerAlive(t.id, env)) continue;
       // Project capacity: a project at its declared limit keeps its task queued; other projects' tasks may still start.
-      if (!t.scratch && !t.reviewOf && projectCapacityProblem(t.project, tasks, env, startedIn(t.project))) continue;
-      // Lane capacity, once lane-capacity declares admit-spawns, replaces the memory check. Neither limits a remote crew member.
+      if (!t.scratch && !t.reviewOf && projectCapacityProblem(config, t.project, tasks, startedIn(t.project))) continue;
+      // Lane capacity, once laneCapacity sets admitSpawns, replaces the memory check. Neither limits a remote crew member.
       if (!t.remote) {
-        const lanes = laneAdmission(tasks, env, started.length, () => (vitals ??= readVitals(env)));
+        const lanes = laneAdmission(config, tasks, env, started.length, () => (vitals ??= readVitals(env)));
         if (lanes.gating) {
           if (!lanes.admit) break;
         } else {
@@ -1129,7 +1132,7 @@ function statusBody(id: string | undefined, env: NodeJS.ProcessEnv): string {
     const t = requireTask(id, env);
     const lines = [
       `${t.id}  ${t.status}  [${t.project}] ${t.title}`,
-      `agent:   ${t.agent}   runs: ${t.runs}   updated ${age(t.updatedAt)} ago${runnerAlive(t.id, env) ? `   session open: ${memberName(t.id)}` : ''}`,
+      `agent:   ${[t.agent, t.category, t.model, t.effort].filter(Boolean).join(' ')}   runs: ${t.runs}   updated ${age(t.updatedAt)} ago${runnerAlive(t.id, env) ? `   session open: ${memberName(t.id)}` : ''}`,
       `folder:  ${t.remote ? `${t.remote.cwd} on ${t.machine}` : t.cwd}${t.branch ? `   branch: ${t.branch}` : ''}${t.reviewOf ? `   reviewing: ${t.reviewOf}` : ''}`,
     ];
     if (t.after) lines.push(`after:   ${t.after}${t.status === 'queued' ? ' (waits until it is closed with a commit)' : ''}`);
@@ -1167,12 +1170,12 @@ export const LEAD_MARKER = 'AMIGO_LEAD_SESSION';
 const leadOnly = (agent: string): string =>
   `amigo runs as the lead only on Claude Code: its Stop hook arms the watcher and the turn-end guard. "${agent}" has no Claude Code "amigo" template. It can still run crew members: amigo spawn --agent ${agent}.`;
 
-/** The agent amigo itself runs on: the one named (it must be Claude Code), else the default when it is Claude Code, else the first Claude Code agent. */
+/** The agent amigo itself runs on: the one named, else config.json's amigo.agent (either must be Claude Code), else the default when it is Claude Code, else the first Claude Code agent. */
 export function leadAgent(config: Config, wanted: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
   const lead = (a: string): boolean => isClaude(config.agents[a]?.amigo ?? []);
-  const picked = pickAgent(config, wanted, env);
+  const picked = pickAgent(config, wanted ?? config.amigo?.agent, env);
   if (lead(picked)) return picked;
-  if (wanted) throw new Error(leadOnly(wanted));
+  if (wanted ?? config.amigo?.agent) throw new Error(leadOnly(picked));
   const claude = Object.keys(config.agents).find(lead);
   if (!claude) throw new Error(leadOnly(picked));
   return claude;
@@ -1199,7 +1202,7 @@ export function amigoPrompt(agent: string, env: NodeJS.ProcessEnv = process.env,
   const drafts = draftsDir(env);
   return [
     readPrompt('amigo.md'),
-    `## Your setup\n\n- You run as the "${agent}" agent. Pass \`--agent ${agent}\` to every spawn so crew members use the same agent${others.length ? `, unless a task is better suited to another configured agent: ${others.join(', ')}` : ''}.\n- Write briefs and messages to new files in ${drafts} (create the folder if needed) and pass them with \`--brief-file\` or \`--file\`.\n- amigo's code folder is ${codeRoot.replaceAll('\\', '/')}: \`skills/agent/\`, \`prompts/\` and \`src/\` above are relative to it. Your home is ${home(env).replaceAll('\\', '/')}.`,
+    `## Your setup\n\n- You run as the "${agent}" agent. ${config.categories ? 'Every spawn names its `--category` (section 4).' : `Pass \`--agent ${agent}\` to every spawn so crew members use the same agent${others.length ? `, unless a task is better suited to another configured agent: ${others.join(', ')}` : ''}.`}\n- Write briefs and messages to new files in ${drafts} (create the folder if needed) and pass them with \`--brief-file\` or \`--file\`.\n- amigo's code folder is ${codeRoot.replaceAll('\\', '/')}: \`skills/agent/\`, \`prompts/\` and \`src/\` above are relative to it. Your home is ${home(env).replaceAll('\\', '/')}.`,
     CLAUDE_AMIGO,
     `## Briefing\n\n${RESTART_RULE}${opts.live ? ' Live checks are running in the background: their result arrives in `amigo inbox`; mention it when it arrives.' : ''}\n\n${briefing.trim() || '(no briefing)'}`,
   ].join('\n\n') + '\n';
@@ -1222,7 +1225,8 @@ export async function runAmigo(agentName: string | undefined, opts: { dryRun?: b
   const file = join(stateDir(env), 'amigo-prompt.md');
   const prompt = amigoPrompt(agent, env, opts.briefing, { live: opts.live });
   const amigoSettingsFile = join(stateDir(env), 'amigo-settings.json');
-  const launch = buildLaunch(claudeAmigoTemplate(template, amigoSettingsFile, file), { prompt, promptFile: file }, env);
+  const [cmd, ...args] = claudeAmigoTemplate(template, amigoSettingsFile, file) as [string, ...string[]];
+  const launch = buildLaunch([cmd, ...claudeProfileArgs(config.amigo ?? {}), ...args], { prompt, promptFile: file }, env);
   if (opts.dryRun) {
     process.stdout.write(`DRY RUN: would start amigo (${agent}) in ${home(env)}:\n${describeLaunch(launch)}\n`);
     return 0;

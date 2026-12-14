@@ -96,7 +96,7 @@ amigo spawn --project app --on my-mac --type fix < brief.md                  # o
 
 **Merge and after.** `amigo merge <id>` reads the pull request live and merges only when it belongs to the task (its repository is the project's origin, its head branch the task's branch), is open, not a draft, mergeable and green on every required check at its current head (with at least one check reported, unless the project is `--no-ci`), and that head is the one the crew member's done was accepted at (a push after that needs a new done; `--expected-head` names another), with the head pinned (`gh pr merge --match-head-commit`), and counts it only once GitHub reads back merged. A local-only build lands by a guarded fast-forward. amigo never merges or lands work that adds or changes a secret-looking file (`.env`, `.env.local`, `.envrc`, `prod.env` but not `.env.example`, `.env.sample` or `.env.template`; private keys and certificates; `credentials.json`, `*-key.json`, `serviceAccountKey.json`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `*.tfvars`, `kubeconfig`) in its final files or any of its commits, nor work whose added lines hold a private key header or a token of a well-known format (AWS, GitHub, Slack, Stripe live, Google, Anthropic, OpenAI keys; the message names the file and kind, never the secret; only the branch's own changes are read, including the conflict resolutions of its merge commits and files GitHub sends no patch for, which the clone reads itself; what cannot be read refuses), not even with `--boss`; remove the file (and rotate the secret if it was real), or merge by hand on GitHub. Without `--boss` (you said "merge it") only a yolo project's work is merged, and a red or missing check is waived only on your explicit word. On a `no-mistakes` yolo project the merge also needs `no-mistakes axi status` (read in the task's worktree) to list a run of the task's branch whose `head_sha` is the head being merged, for that PR (the newest such run counts, so a newer failed run at the same head blocks), with a status that is not failed or cancelled, a clean outcome (`passed`, `checks-passed` or `handed-off`, not an override or a skip; a run still going has none yet), no failed step, the `review`, `push` and `pr` steps completed, and the `ci` step completed, running or skipped (the only CI signal a `--no-ci` project has). amigo refuses the self-merge when the status is unreadable, does not list that run (a worktree on no branch lists only the newest runs of all branches), or lacks its status line, steps table or outcome, and you can still say "merge it" (`--boss`, which skips this check); while you are away, waivers and local-only landings wait for your return. After a merge amigo refreshes the clone, fast-forwards the `--live` folder (skipped and reported when it is dirty or diverged) and cleans up only after the landed-work test. `close` applies the same test; `--force` discards work only on your explicit word.
 
-**Backlog, dispatch and capacity.** Once `~/.amigo/data/backlog.md` exists, tasks-axi keeps the work queue: spawn and close move items, and a decision is an item held for you (`amigo hold`, `--until <date>` when you say "later"; `amigo answer` records your exact words). An optional `config/crew-dispatch.json` maps kinds of work to agent, model and effort profiles in declared order (`amigo dispatch`). `config/lane-capacity` and `config/project-capacity` cap how many crew members run at once; a spawn beyond them stays queued and starts by itself.
+**Backlog, dispatch and capacity.** Once `~/.amigo/data/backlog.md` exists, tasks-axi keeps the work queue: spawn and close move items, and a decision is an item held for you (`amigo hold`, `--until <date>` when you say "later"; `amigo answer` records your exact words). `categories`, `laneCapacity` and `projectCapacity` in `config.json` choose the model for each kind of work and cap how many crew members run at once (see [Configuration](#configuration)); a spawn beyond a cap stays queued and starts by itself.
 
 You can use every command yourself too:
 
@@ -122,7 +122,8 @@ amigo: your right hand. Runs the crew.
                                                     brief is "## Boss's intent" and "## amigo spec"; amigo adds the rules and the definition of done.
                                                     A build needs --type feat|fix|refactor|docs|style|test|chore|perf|build|ci: its
                                                     branch is <type>/<title words>, as fix/sidebar-alignment
-            [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--boss-max]
+            [--category simple|normal|hard|premium] [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--boss-max]
+                                                    --category takes agent, model and effort from config.json (--agent or --model picks another of its models);
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
   amigo status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
@@ -160,7 +161,8 @@ amigo: your right hand. Runs the crew.
                                                     record the Boss's exact answer: closes the call, or --release lets the held work go on
   amigo complete <survey id> (--none | <held item id>...)
                                                     attest a survey's open Boss calls (or none), so close may tear it down
-  amigo dispatch [<rule number> | default]          the dispatch profiles, or one rule resolved to spawn flags
+  amigo dispatch                                    the categories (simple, normal, hard, premium) and the models config.json gives each
+  amigo notify (decision | failed | pr) <text>      one line to the Boss's phone through ntfy; sends nothing while ENABLE_NOTIFICATIONS is not true
   amigo capacity                                    lanes in use, open lanes and host headroom, and project caps
   amigo away (afk | quiet) [--words-file <file> | --words <text>] [--expected-return <time>] | away (return | off | status)
                                                     record the Boss's /afk or /quiet posture and his words verbatim; return (or off) archives it
@@ -171,12 +173,33 @@ amigo: your right hand. Runs the crew.
 Data lives in $AMIGO_HOME (default ~/.amigo): config/, data/, state/ and projects/.
 ```
 
-## Agents
+## Configuration
 
-`~/.amigo/config/config.json` holds one entry per agent. `amigo` starts the session you talk to, and only Claude Code has one: the Stop hook supervision and the user commands are Claude Code's, so `amigo` refuses another agent as the lead. `member` starts a crew member: Claude Code runs it as an interactive session; other agents run one task and exit, unless the agent sets `"interactive": true`. `{prompt}` is replaced by the instructions, and `{cwd}` by the crew member's folder with forward slashes. `install-skill` fills this in for you; edit it to change flags.
+Everything you can tune is in one file, `~/.amigo/config/config.json`. It is read on every command, so an edit counts from the next crew member (and, for `amigo`, the next start). A misspelled or invalid setting is reported by name and nothing starts until it is fixed. Your projects are not in it: amigo keeps those itself (`amigo add`).
 
 ```json
 {
+  "ENABLE_NOTIFICATIONS": false,
+  "ntfyTopic": "",
+  "amigo": { "agent": "claude", "model": "opus", "effort": "medium" },
+  "categories": {
+    "simple": {
+      "when": "mechanical work with no judgment: a rename, a typo, rewording a doc, running a command and reporting its output",
+      "use": [{ "agent": "claude", "model": "haiku", "effort": "medium", "bestFor": "quick, high-volume work" }]
+    },
+    "normal": {
+      "when": "a well-specified build: the change, the area and how it is checked are all known",
+      "use": [{ "agent": "claude", "model": "sonnet", "effort": "medium", "bestFor": "most builds" }]
+    },
+    "hard": {
+      "when": "an unknown cause, a change across several modules, risky areas (auth, payments, data), or design work that needs taste",
+      "use": [{ "agent": "claude", "model": "opus", "effort": "medium", "bestFor": "long agentic coding" }]
+    },
+    "premium": {
+      "when": "the hardest work: architecture with open questions, or a problem a hard attempt did not solve",
+      "use": [{ "agent": "claude", "model": "fable", "effort": "medium", "bestFor": "demanding reasoning over a long task" }]
+    }
+  },
   "agents": {
     "claude": {
       "amigo": ["claude", "{prompt}"],
@@ -190,6 +213,23 @@ Data lives in $AMIGO_HOME (default ~/.amigo): config/, data/, state/ and project
 }
 ```
 
+| Setting | What it does |
+|---|---|
+| `ENABLE_NOTIFICATIONS` | `true` sends a line to your phone when a decision needs you, work failed or got stuck, or a pull request waits for your yes. Anything else sends nothing. |
+| `ntfyTopic` | The [ntfy](https://ntfy.sh) topic they go to. Empty: the `NTFY_TOPIC` environment variable. Anyone who knows the name can read and send its messages, so pick one nobody can guess. |
+| `amigo` | Agent, model and effort of the session you talk to. Left out: your CLI's own defaults. Keep `--model` and `--effort` out of the agent's command in `agents`: they belong here and in `categories`. Only Claude Code can lead for now. |
+| `categories` | The models for `simple`, `normal`, `hard` and `premium` work. amigo picks the category from `when`, then a model from `bestFor`, the first one when unsure; say "do this as premium" to choose yourself. `agent` is a name in `agents`; `effort` is `low`, `medium`, `high`, `xhigh` or `max`. Left out: every crew member uses the default agent. |
+| `agents`, `defaultAgent` | How each agent CLI is started: see [Agents](#agents). |
+| `memberMb`, `reserveMb`, `rotateAtTokens`, `memberContextTokens` | Memory and context limits: see [Agents](#agents). |
+| `laneCapacity` | How many crew members run at once: `{ "cap": 4, "admitSpawns": true }`, or `"cap": "auto"` to measure memory, CPU and disk (with `maxLanes` as a ceiling). Also `minAvailGb`, `minDiskGb`, `maxLoad1` and `reserveFlags` (`[{ "path": "~/busy", "label": "rendering" }]`: nothing starts while that file exists). Without `admitSpawns` it only reports (`amigo capacity`). |
+| `projectCapacity` | At most this many crew members of a project at once: `{ "my-app": 1 }`. |
+
+Coming from `crew-dispatch.json`, `lane-capacity` or `project-capacity`? They are no longer read: move their settings here and delete them.
+
+## Agents
+
+`agents` in `config.json` holds one entry per agent. `amigo` starts the session you talk to, and only Claude Code has one: the Stop hook supervision and the user commands are Claude Code's, so `amigo` refuses another agent as the lead. `member` starts a crew member: Claude Code runs it as an interactive session; other agents run one task and exit, unless the agent sets `"interactive": true`. `{prompt}` is replaced by the instructions, and `{cwd}` by the crew member's folder with forward slashes. `install-skill` fills this in for you; edit it to change flags.
+
 | Agent | Slash command | `amigo` | `member` |
 |---|---|---|---|
 | Claude Code | `/amigo` | `["claude", "{prompt}"]` | `["claude", "--permission-mode", "auto", "{prompt}"]` |
@@ -201,7 +241,7 @@ Data lives in $AMIGO_HOME (default ~/.amigo): config/, data/, state/ and project
 Flags come from each tool's documentation; check them against your installed version.
 
 - **Permissions are yours to choose.** Crew members work without anyone approving each step, so a crew member can only do what its flags allow, and whatever you allow applies to every crew member. Claude Code's `auto` mode lets a classifier approve safe actions and blocks risky ones; Codex works in a sandbox limited to the crew member's folder; Gemini CLI approves edits only; Grok's `--always-approve` approves everything your Grok deny rules allow; Antigravity approves edits and safe commands only with `--mode auto`, which the default template leaves out (see the interactive example below). Flags that skip all checks belong only inside a container or VM.
-- Crew members use the same agent as amigo unless a dispatch profile or amigo picks another (`--agent`). `"defaultAgent": "<name>"` in `config.json` sets which configured agent is used when none is asked for; without it, the first agent in `agents` is.
+- Crew members use the same agent as amigo unless a category or amigo picks another (`--agent`). `"defaultAgent": "<name>"` in `config.json` sets which configured agent is used when none is asked for; without it, the first agent in `agents` is.
 - A crew member starts only while free memory, minus `memberMb`, stays at or above `reserveMb`; other tasks wait in a queue. Only one crew member runs in a folder at a time.
 - amigo's own session rotates once its context passes `rotateAtTokens` (default 300000; `0` turns it off): amigo saves what only that session knows with `/remember`, and the `amigo` command restarts it fresh in the same tab with the full digest.
 - A Claude Code crew member works in a context window of `memberContextTokens` (default 300000, at least 100000; `0` leaves your own Claude Code setting): it compacts about 33,000 tokens before that and carries on. It applies to that session only, over the `autoCompactWindow` in your `~/.claude/settings.json`, on this machine or a remote one, from the crew member's next start. A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` environment variable wins over it. Other agents manage their own context.
