@@ -13,7 +13,7 @@ import { destroyWorktree, idleWorktrees, treehousePath } from './worktree.ts';
 /**
  * `amigo clear`: what finished work leaves on disk, in groups the Boss picks from. Only leftovers are ever listed: settings, projects,
  * the backlog, boss.md, learnings.md, open tasks and whatever they use are not, and treehouse itself refuses a worktree that is leased,
- * in use, dirty or unmerged. Every item is judged again at the moment it is removed.
+ * in use, dirty or unmerged. What a task could still need is judged again at the moment it is removed.
  */
 export const GROUPS = ['tasks', 'worktrees', 'scratch', 'chats', 'reports', 'unknown'] as const;
 export type GroupName = (typeof GROUPS)[number];
@@ -299,18 +299,30 @@ export interface Picked {
 
 const listedPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'clear-listed.json');
 
+/** A listing counts for this long, and for one clear. */
+const LISTED_MS = 24 * 60 * 60_000;
+/** An item as it was shown: one that has changed since (a chat added to its folder, a draft rewritten) is no longer what the Boss saw. */
+const shown = (group: GroupName, i: Item): string => `${group}:${i.label}:${i.bytes}:${Math.round(i.at)}`;
+
 /** Remember what a listing showed: `--yes` deletes nothing the Boss has not seen. */
-export function rememberListed(groups: Group[], env: NodeJS.ProcessEnv): void {
-  writeJsonAtomic(listedPath(env), { items: groups.flatMap((g) => g.items.map((i) => `${g.name}:${i.label}`)) });
+export function rememberListed(items: Picked[], env: NodeJS.ProcessEnv): void {
+  writeJsonAtomic(listedPath(env), { at: Date.now(), items: items.map((p) => shown(p.group, p.item)) });
 }
 
-/** The groups less whatever turned up after the last listing. Throws when nothing was listed yet. */
-export function onlyListed(groups: Group[], env: NodeJS.ProcessEnv): Group[] {
-  const listed = readJson<{ items: string[] } | null>(listedPath(env), null);
-  if (!listed) throw new Error('List first: amigo clear --dry-run. --yes deletes only what the last listing showed.');
-  const seen = new Set(listed.items);
-  return groups.map((g) => ({ ...g, items: g.items.filter((i) => seen.has(`${g.name}:${i.label}`)) }));
+/** The listing is used up: the next clear needs its own. */
+export const forgetListed = (env: NodeJS.ProcessEnv): void => rmSync(listedPath(env), { force: true });
+
+/** The picked items, split by whether the last listing showed them as they are now. Throws when there is no recent listing. */
+export function onlyListed(picked: Picked[], env: NodeJS.ProcessEnv): { listed: Picked[]; changed: Picked[] } {
+  const last = readJson<{ at: number; items: string[] } | null>(listedPath(env), null);
+  if (!last || Date.now() - last.at > LISTED_MS) throw new Error('List first: amigo clear --dry-run. --yes deletes only what the last listing showed.');
+  const seen = new Set(last.items);
+  const listed = picked.filter((p) => seen.has(shown(p.group, p.item)));
+  return { listed, changed: picked.filter((p) => !listed.includes(p)) };
 }
+
+/** Every item of the groups. */
+export const allItems = (groups: Group[]): Picked[] => groups.flatMap((g) => g.items.map((item) => ({ group: g.name, item })));
 
 /** The items of the named groups, less the kept ones. An unknown name throws: nothing is deleted on a typo. */
 export function pickItems(groups: Group[], names: string[], keep: string[]): Picked[] {

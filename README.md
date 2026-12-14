@@ -148,7 +148,7 @@ amigo: your right hand. Runs the crew.
   amigo close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the Boss said discard it)
   amigo clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
                                                     delete what finished work left on disk. In a terminal it shows a checklist and asks once;
-                                                    --dry-run only lists, and --yes deletes nothing that listing did not show. Open tasks, unmerged work, settings and your own sessions are never offered
+                                                    --dry-run only lists, and --yes deletes nothing that listing did not show. Open tasks, unmerged work, settings and sessions outside the crew's folders are never offered
   amigo digest [--again]                            the session-start digest: take the session lock, drain wakes, show the fleet (once per session)
   amigo rotate                                      (amigo itself) restart amigo's session fresh at this turn end, to free context
   amigo wake (drain | ack --through <seq> --generation <n> | status)
