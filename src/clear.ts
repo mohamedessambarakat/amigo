@@ -1,12 +1,13 @@
-import { existsSync, lstatSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync, rmdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { backlogActive, listItems } from './backlog.ts';
 import { claudeProjectsDir, transcriptFolder } from './claude.ts';
 import { loadProjects } from './config.ts';
-import { withLock } from './fsx.ts';
+import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
+import { insidePath } from './git.ts';
 import { dataDir, draftsDir, home, lockPath, scratchDir, stateDir, taskDataDir, taskDir, worktreePoolDir } from './paths.ts';
-import { keepMemberNumber, listTasks, runnerAlive, type Task } from './tasks.ts';
+import { crewNow, keepMemberNumber, runnerAlive, type Task } from './tasks.ts';
 import { destroyWorktree, idleWorktrees, treehousePath } from './worktree.ts';
 
 /**
@@ -78,25 +79,49 @@ function dropIfEmpty(dir: string): void {
   if (isDir(dir) && !readdirSync(dir).length) rmdirSync(dir);
 }
 
-/** The tasks, split by whether anything still needs their files: not closed, its tab still open, or named by a task that is. */
-function splitTasks(env: NodeJS.ProcessEnv): { finished: Map<string, Task>; needed: Map<string, Task> } {
-  const all = listTasks(env);
-  const open = all.filter((t) => t.status !== 'closed' || runnerAlive(t.id, env));
-  const ids = new Set(open.flatMap((t) => [t.id, t.after, t.reviewOf]));
+let backlog: { home: string; at: number; ids: string[] } | null = null;
+/** The backlog items not done. Reading them starts tasks-axi, so one answer serves a burst of removals. */
+function openBacklogIds(env: NodeJS.ProcessEnv): string[] {
+  if (!backlogActive(env)) return [];
+  if (backlog?.home !== home(env) || Date.now() - backlog.at > 15_000) backlog = { home: home(env), at: Date.now(), ids: listItems(env).filter((i) => i.state !== 'done').map((i) => i.id) };
+  return backlog.ids;
+}
+
+interface Split {
+  finished: Map<string, Task>;
+  /** Every id something still needs, whether or not it has a record yet. */
+  needed: Set<string>;
+  /** The records among them. */
+  open: Task[];
+}
+
+/**
+ * The tasks, split by whether anything still needs their files: not closed, its tab still open, being set up right now, its backlog
+ * item not done, or named by such a task.
+ */
+function splitTasks(env: NodeJS.ProcessEnv): Split {
+  const { claims, tasks } = crewNow(env);
+  const needed = new Set<string>();
+  for (const c of claims) for (const id of [c.id, c.after]) if (id) needed.add(id);
+  for (const t of tasks.filter((x) => x.status !== 'closed' || runnerAlive(x.id, env))) for (const id of [t.id, t.after, t.reviewOf]) if (id) needed.add(id);
   // A close whose backlog move is still pending needs its record.
-  for (const f of entries(join(stateDir(env), 'backlog-close'))) ids.add(f.replace(/\.json$/, ''));
-  return { finished: new Map(all.filter((t) => !ids.has(t.id)).map((t) => [t.id, t])), needed: new Map(all.filter((t) => ids.has(t.id)).map((t) => [t.id, t])) };
+  for (const f of entries(join(stateDir(env), 'backlog-close'))) needed.add(f.replace(/\.json$/, ''));
+  for (const id of openBacklogIds(env)) needed.add(id);
+  return { finished: new Map(tasks.filter((t) => !needed.has(t.id)).map((t) => [t.id, t])), needed, open: tasks.filter((t) => needed.has(t.id)) };
 }
 
 /** Everything that can be cleared now, and what could not be looked at. */
 export function leftovers(env: NodeJS.ProcessEnv = process.env): { groups: Group[]; notes: string[] } {
   const notes: string[] = [];
   const { finished, needed } = splitTasks(env);
-  const known = new Set([...finished.keys(), ...needed.keys()]);
-  const stillFinished = (id: string): void => {
-    if (!splitTasks(env).finished.has(id)) throw new Error('it is in use again');
-  };
-  const fresh = (at: number): boolean => Date.now() - at < FRESH_MS;
+  // Judged and deleted under the lock a spawn claims its id and folder under, so neither can slip in between.
+  const unlessNeeded = (id: string, remove: () => void) => (): void =>
+    withLock(lockPath('queue', env), () => {
+      if (splitTasks(env).needed.has(id)) throw new Error('it is in use again');
+      remove();
+    });
+  // An empty folder has no change time: it may have been made a moment ago, so its own counts.
+  const fresh = (at: number, dir: string): boolean => Date.now() - (at || (lstatSync(dir, { throwIfNoEntry: false })?.mtimeMs ?? 0)) < FRESH_MS;
 
   const tasks = [...finished.keys()].map((id): Item => {
     // The report is an item of its own; the record goes last, so a half-removed task is offered again.
@@ -104,45 +129,40 @@ export function leftovers(env: NodeJS.ProcessEnv = process.env): { groups: Group
     return {
       label: id,
       ...total(paths()),
-      remove: () =>
-        withLock(lockPath('queue', env), () => {
-          stillFinished(id);
-          keepMemberNumber(id, env);
-          paths().forEach(del);
-          dropIfEmpty(taskDataDir(id, env));
-        }),
+      remove: unlessNeeded(id, () => {
+        keepMemberNumber(id, env);
+        paths().forEach(del);
+        dropIfEmpty(taskDataDir(id, env));
+      }),
     };
   });
 
   const reports: Item[] = [];
   const unknown: Item[] = [];
-  const waiting = new Set(backlogActive(env) ? listItems(env).filter((i) => i.state !== 'done').map((i) => i.id) : []);
   for (const name of entries(dataDir(env))) {
     const dir = join(dataDir(env), name);
-    if (!isDir(dir) || needed.has(name) || waiting.has(name)) continue;
+    if (!isDir(dir) || needed.has(name)) continue;
     const report = join(dir, 'report.md');
     if (existsSync(report)) {
       reports.push({
         label: name,
         ...measure(report),
-        remove: () => {
-          if (known.has(name) && existsSync(taskDir(name, env))) stillFinished(name);
+        remove: unlessNeeded(name, () => {
           del(report);
           dropIfEmpty(dir);
-        },
+        }),
       });
     }
-    if (known.has(name) || !readdirSync(dir).some((f) => f !== 'report.md')) continue;
+    if (finished.has(name) || !readdirSync(dir).some((f) => f !== 'report.md')) continue;
     const size = total(readdirSync(dir).filter((f) => f !== 'report.md').map((f) => join(dir, f)));
-    // A task being spawned right now has its folder before its record.
-    if (fresh(size.at)) continue;
+    if (fresh(size.at, dir)) continue;
     unknown.push({
       label: `data/${name}`,
       ...size,
-      remove: () => {
+      remove: unlessNeeded(name, () => {
         for (const f of readdirSync(dir)) if (f !== 'report.md') del(join(dir, f));
         dropIfEmpty(dir);
-      },
+      }),
     });
   }
 
@@ -151,13 +171,12 @@ export function leftovers(env: NodeJS.ProcessEnv = process.env): { groups: Group
     if (needed.has(name)) continue;
     const dir = scratchDir(name, env);
     const size = measure(dir);
-    if (finished.has(name)) scratch.push({ label: `scratch/${name}`, ...size, remove: () => (existsSync(taskDir(name, env)) && stillFinished(name), del(dir)) });
-    else if (!fresh(size.at)) unknown.push({ label: `scratch/${name}`, ...size, remove: () => del(dir) });
+    if (finished.has(name) || !fresh(size.at, dir)) (finished.has(name) ? scratch : unknown).push({ label: `scratch/${name}`, ...size, remove: unlessNeeded(name, () => del(dir)) });
   }
   for (const [from, dir] of [['drafts', draftsDir(env)], ['archive', join(home(env), 'archive')]] as const) {
     for (const name of entries(dir)) {
       const size = measure(join(dir, name));
-      if (!fresh(size.at)) scratch.push({ label: `${from}/${name}`, ...size, remove: () => del(join(dir, name)) });
+      if (!fresh(size.at, join(dir, name))) scratch.push({ label: `${from}/${name}`, ...size, remove: () => del(join(dir, name)) });
     }
   }
 
@@ -177,9 +196,9 @@ export function leftovers(env: NodeJS.ProcessEnv = process.env): { groups: Group
 
   const titles: Record<GroupName, [string, string, boolean, Item[]]> = {
     tasks: ['Finished tasks', 'records, briefs and logs', true, tasks],
-    worktrees: ['Idle worktrees', 'the next task there starts slower', true, worktrees],
-    scratch: ['Scratch, drafts, archive', 'files of finished one-off tasks', true, scratch],
-    chats: ["Workers' Claude chats", 'cannot be reopened afterwards', false, workerChats(finished, needed, env)],
+    worktrees: ['Idle worktrees', 'the next task there starts slower; ignored files such as .env go too', true, worktrees],
+    scratch: ['Scratch, drafts, archive', "finished one-off tasks' files, amigo's old drafts and archives", true, scratch],
+    chats: ["Workers' Claude chats", 'cannot be reopened afterwards', false, workerChats(finished, env)],
     reports: ['Survey reports', 'backlog items may link to them', false, reports],
     unknown: ['Folders with no task record', 'amigo cannot tell what they are for', false, unknown],
   };
@@ -193,15 +212,19 @@ export function leftovers(env: NodeJS.ProcessEnv = process.env): { groups: Group
 /**
  * Claude Code's transcripts of crew sessions, one item per folder: the sessions of finished tasks, and any other in a folder only crew
  * members work in (this home's scratch folders and worktrees, and those of its earlier layouts). amigo's own sessions run in the home
- * itself, and the Boss's anywhere else, so neither is ever listed; nor is a session an open task can resume.
+ * itself, and the Boss's anywhere else, so neither is ever listed; nor is a session an open task can resume. A folder name is only a
+ * hint (different paths can share one), so a session counts as a crew member's only when its transcript names such a place itself.
  */
-function workerChats(finished: Map<string, Task>, needed: Map<string, Task>, env: NodeJS.ProcessEnv): Item[] {
+function workerChats(finished: Map<string, Task>, env: NodeJS.ProcessEnv): Item[] {
   const root = claudeProjectsDir(env);
   const sessions = new Set([...finished.values()].flatMap((t) => (t.sessionId ? [t.sessionId] : [])));
-  const inUse = new Set([...needed.values()].flatMap((t) => (t.sessionId ? [t.sessionId] : [])));
+  const sessionOf = (path: string): string => path.split(/[\\/]/).at(-1)!.replace(/\.jsonl$/, '');
+  const inUse = (): Set<string> => new Set(splitTasks(env).open.flatMap((t) => [...(t.sessionId ? [t.sessionId] : []), ...(t.transcriptPath ? [sessionOf(t.transcriptPath)] : [])]));
+  const busy = inUse();
   const places = [scratchDir('', env), worktreePoolDir(env), join(home(env), 'worktrees'), join(home(env), 'scratch')];
-  // Before it was amigo, the default home was ~/.octomaxxing.
-  if (home(env) === join(os.homedir(), '.amigo')) places.push(...['worktrees', 'scratch'].map((d) => join(os.homedir(), '.octomaxxing', d)));
+  // The default home's name before the rename.
+  const formerHome = join(os.homedir(), '.octomaxxing');
+  if (home(env) === join(os.homedir(), '.amigo')) places.push(join(formerHome, 'worktrees'), join(formerHome, 'scratch'));
   const prefixes = places.map((p) => `${transcriptFolder(p.replace(/[\\/]+$/, ''))}-`);
   const items: Item[] = [];
   for (const folder of entries(root)) {
@@ -209,20 +232,35 @@ function workerChats(finished: Map<string, Task>, needed: Map<string, Task>, env
     if (!isDir(dir)) continue;
     const crewOnly = prefixes.some((p) => folder.startsWith(p));
     // A session is <id>.jsonl, with a folder <id> beside it when it kept more than the transcript.
-    const ids = [...new Set(readdirSync(dir).map((f) => f.replace(/\.jsonl$/, '')))].filter((id) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) && !inUse.has(id) && (crewOnly || sessions.has(id)));
-    const old = ids.map((id) => ({ paths: [join(dir, `${id}.jsonl`), join(dir, id)], ...total([join(dir, `${id}.jsonl`), join(dir, id)]) })).filter((s) => Date.now() - s.at >= FRESH_MS);
+    const ids = [...new Set(readdirSync(dir).map((f) => f.replace(/\.jsonl$/, '')))].filter((id) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) && !busy.has(id) && (sessions.has(id) || (crewOnly && places.some((p) => insidePath(sessionFolder(join(dir, `${id}.jsonl`)) ?? root, p)))));
+    const old = ids.map((id) => ({ id, paths: [join(dir, `${id}.jsonl`), join(dir, id)], ...total([join(dir, `${id}.jsonl`), join(dir, id)]) })).filter((s) => Date.now() - s.at >= FRESH_MS);
     if (!old.length) continue;
     items.push({
       label: folder,
       bytes: old.reduce((n, s) => n + s.bytes, 0),
       at: Math.max(...old.map((s) => s.at)),
       remove: () => {
+        const now = inUse();
+        if (old.some((s) => now.has(s.id) || Date.now() - total(s.paths).at < FRESH_MS)) throw new Error('one of its sessions is in use again');
         old.flatMap((s) => s.paths).forEach(del);
         dropIfEmpty(dir);
       },
     });
   }
   return items;
+}
+
+/** The folder a transcript says its session ran in: the first `cwd` in its first lines. Null when there is none. */
+function sessionFolder(transcript: string): string | null {
+  if (!existsSync(transcript)) return null;
+  const fd = openSync(transcript, 'r');
+  try {
+    const buf = Buffer.alloc(256 * 1024);
+    const found = /"cwd":("(?:[^"\\]|\\.)*")/.exec(buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0)));
+    return found ? (JSON.parse(found[1] as string) as string) : null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function size(bytes: number): string {
@@ -257,6 +295,21 @@ export function leftoversText({ groups, notes }: ReturnType<typeof leftovers>): 
 export interface Picked {
   group: GroupName;
   item: Item;
+}
+
+const listedPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'clear-listed.json');
+
+/** Remember what a listing showed: `--yes` deletes nothing the Boss has not seen. */
+export function rememberListed(groups: Group[], env: NodeJS.ProcessEnv): void {
+  writeJsonAtomic(listedPath(env), { items: groups.flatMap((g) => g.items.map((i) => `${g.name}:${i.label}`)) });
+}
+
+/** The groups less whatever turned up after the last listing. Throws when nothing was listed yet. */
+export function onlyListed(groups: Group[], env: NodeJS.ProcessEnv): Group[] {
+  const listed = readJson<{ items: string[] } | null>(listedPath(env), null);
+  if (!listed) throw new Error('List first: amigo clear --dry-run. --yes deletes only what the last listing showed.');
+  const seen = new Set(listed.items);
+  return groups.map((g) => ({ ...g, items: g.items.filter((i) => seen.has(`${g.name}:${i.label}`)) }));
 }
 
 /** The items of the named groups, less the kept ones. An unknown name throws: nothing is deleted on a typo. */

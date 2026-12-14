@@ -89,8 +89,9 @@ if (args[0] === 'destroy') {
   const slot = s.slots.find((x) => existsSync(x.path) && norm(x.path) === norm(args[1]));
   const why = !slot ? 'not managed' : slot.lease_holder ? 'leased' : git(slot.path, 'status', '--porcelain').trim() ? 'dirty' : git(slot.path, 'for-each-ref', '--contains', 'HEAD', 'refs/remotes').trim() ? '' : 'unmerged';
   if (why) {
-    console.error(`fake treehouse: skipped ${args[1]}: ${why}`);
-    process.exit(1);
+    // The real one exits 0 on a dry run that skips, and 1 only with --yes.
+    console.log(`Dry run: nothing disposable to destroy.\nSkipped 1 worktree:\n  1     [${why}]  ${args[1]}`);
+    process.exit(args.includes('--yes') ? 1 : 0);
   }
   if (args.includes('--yes')) {
     git(slot.repo, 'worktree', 'remove', '--force', slot.path);

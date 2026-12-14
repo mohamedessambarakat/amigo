@@ -258,7 +258,7 @@ function claimMember(itemId: string | undefined, title: string, planned: Project
         id = newId(title, nextMemberNumber(env));
       }
     }
-    markSpawning(id, { project: project?.name ?? null, repo: project?.path ?? null, branch, started }, env);
+    markSpawning(id, { project: project?.name ?? null, repo: project?.path ?? null, branch, started, ...(input.after ? { after: input.after } : {}) }, env);
     return { id, branch };
   });
 }

@@ -5,8 +5,9 @@ import { describe, it } from 'node:test';
 import { newChecklist, picked, press, render, type Checklist } from '../src/checklist.ts';
 import { transcriptFolder } from '../src/claude.ts';
 import { clearItems, leftovers, pickItems, size, type Group } from '../src/clear.ts';
-import { nextMemberNumber, type Task } from '../src/tasks.ts';
-import { addOrigin, cleanup, cli, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
+import { holdForBoss } from '../src/holds.ts';
+import { markSpawning, nextMemberNumber, type Task } from '../src/tasks.ts';
+import { addOrigin, cleanup, cli, idFrom, makeHome, makeRepo, releaseHeld, startBacklog, waitFor } from './helpers.ts';
 
 const old = new Date(Date.now() - 3 * 86_400_000);
 const uuid = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -49,10 +50,12 @@ describe('amigo clear', () => {
       put(at('state', 'drafts', 'old.md'));
       writeFileSync(at('state', 'drafts', 'new.md'), 'being written');
       const scratchFolder = (id: string): string => join(claude, transcriptFolder(at('state', 'scratch', id)));
+      const ran = (cwd: string): string => `{"type":"user","cwd":${JSON.stringify(cwd)}}\n`;
       put(join(scratchFolder('1-old'), `${uuid(1)}.jsonl`));
       put(join(scratchFolder('1-old'), 'memory', 'keep.md'));
       put(join(scratchFolder('2-open'), `${uuid(2)}.jsonl`));
-      put(join(scratchFolder('gone-earlier'), `${uuid(5)}.jsonl`));
+      put(join(scratchFolder('gone-earlier'), `${uuid(5)}.jsonl`), ran(at('state', 'scratch', 'gone-earlier')));
+      put(join(claude, transcriptFolder(at('state', 'scratch', 'look-alike')), `${uuid(8)}.jsonl`), ran(at('state-scratch-look-alike'))); // another folder, same transcript name
       put(join(claude, transcriptFolder(at()), `${uuid(6)}.jsonl`)); // amigo's own session
       put(join(claude, 'C--my-project', `${uuid(7)}.jsonl`)); // the Boss's own
 
@@ -73,16 +76,19 @@ describe('amigo clear', () => {
       assert.match(cli({ ...env, AMIGO_TASK: '2-open' }, ['clear', 'tasks', '--yes']).err, /only amigo can clear/);
       assert.ok(existsSync(at('state', 'tasks', '1-old')), 'nothing was deleted so far');
 
+      task(at, '5-later', {});
       const done = cli(env, ['clear', 'tasks', 'scratch', 'chats', '--keep', 'scratch/4-survey', '--yes']);
       assert.equal(done.code, 0, done.err);
-      assert.deepEqual(readdirSync(at('state', 'tasks')).sort(), ['2-open', '3-base']);
+      assert.deepEqual(readdirSync(at('state', 'tasks')).sort(), ['2-open', '3-base', '5-later'], 'a task that finished after the listing was not on it');
       assert.deepEqual(readdirSync(at('data', '4-survey')), ['report.md'], 'a report outlives its task');
       assert.deepEqual(labels(leftovers(env).groups, 'reports'), ['4-survey'], 'and is still offered as a report');
       assert.ok(!existsSync(at('data', '1-old')) && existsSync(at('data', '2-open', 'brief.md')) && existsSync(at('data', 'boss.md')) && existsSync(at('config', 'config.json')));
-      assert.deepEqual(readdirSync(at('state', 'scratch')).sort(), ['2-open', '3-base', '4-survey']);
+      assert.deepEqual(readdirSync(at('state', 'scratch')).sort(), ['2-open', '3-base', '4-survey', '5-later']);
       assert.deepEqual(readdirSync(scratchFolder('1-old')), ['memory'], 'only sessions go');
       for (const f of [join(scratchFolder('2-open'), `${uuid(2)}.jsonl`), join(claude, 'C--my-project', `${uuid(7)}.jsonl`), join(claude, transcriptFolder(at()), `${uuid(6)}.jsonl`)]) assert.ok(existsSync(f), f);
-      assert.equal(nextMemberNumber(env), 5, 'numbers keep counting up after the highest was cleared');
+      assert.equal(cli(env, ['clear', '--dry-run']).code, 0);
+      assert.equal(cli(env, ['clear', 'tasks', '--yes']).code, 0);
+      assert.equal(nextMemberNumber(env), 6, 'numbers keep counting up after the highest was cleared');
     } finally {
       cleanup(dir);
     }
@@ -98,6 +104,30 @@ describe('amigo clear', () => {
       assert.equal(r.ok, false);
       assert.match(r.text, /1-old: it is in use again/);
       assert.ok(existsSync(at('data', '1-old', 'brief.md')));
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('leaves a crew member being set up, the task it follows, and a task whose backlog item is open', () => {
+    const { dir, env, at } = clearHome();
+    try {
+      task(at, '1-parent', {});
+      task(at, 'db-call', {});
+      put(at('data', '2-starting', 'brief.md'));
+      put(at('state', 'scratch', '2-starting', 'out.txt'));
+      mkdirSync(at('state', 'scratch', 'just-made'));
+      const before = leftovers(env).groups;
+      assert.deepEqual(labels(before, 'unknown'), ['data/2-starting', 'scratch/2-starting'], 'an empty new folder is not old');
+      mkdirSync(at('state', 'tasks', '2-starting'), { recursive: true });
+      markSpawning('2-starting', { project: null, repo: null, branch: null, started: null, after: '1-parent' }, env);
+      startBacklog(env);
+      holdForBoss('db-call', { reason: 'a or b?', title: 'db call' }, env);
+      const now = leftovers(env).groups;
+      assert.deepEqual([labels(now, 'tasks'), labels(now, 'unknown')], [[], []]);
+      const r = clearItems(before.flatMap((g) => g.items.map((item) => ({ group: g.name, item }))));
+      assert.match(r.text, /^Cleared 0 item\(s\)/, 'nor does an earlier listing get to delete them');
+      for (const p of [at('data', '2-starting', 'brief.md'), at('state', 'scratch', '2-starting', 'out.txt'), at('data', '1-parent', 'brief.md'), at('data', 'db-call', 'brief.md')]) assert.ok(existsSync(p), p);
     } finally {
       cleanup(dir);
     }
@@ -123,6 +153,8 @@ describe('amigo clear', () => {
       assert.match(clearItems(pickItems(found.groups, ['worktrees'], [])).text, /repo: treehouse did not remove it: .*dirty/, 'it turned dirty after it was listed');
       assert.ok(existsSync(path));
       rmSync(join(path, 'unsaved.txt'));
+      assert.match(cli(env, ['clear', 'worktrees', '--yes']).err, /List first/);
+      cli(env, ['clear', '--dry-run']);
       assert.match(cli(env, ['clear', 'worktrees', '--yes']).out, /Cleared 1 item\(s\), 1\.5 MB/);
       assert.ok(!existsSync(path));
       const again = idFrom(cli(env, ['spawn', '--project', 'repo'], 'MODE:nocommit').out);

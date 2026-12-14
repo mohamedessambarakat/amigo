@@ -29,7 +29,7 @@ import { planCommand } from './plan-commands.ts';
 import { describeTend, ensureDaemon, openPipelineBuilds } from './nmdaemon.ts';
 import { AWAY_MODES, describeAway, enterAway, leaveAway, readAway, type AwayMode } from './away.ts';
 import { clearInTerminal } from './checklist.ts';
-import { clearItems, itemLine, leftovers, leftoversText, pickItems } from './clear.ts';
+import { clearItems, itemLine, leftovers, leftoversText, onlyListed, pickItems, rememberListed } from './clear.ts';
 import { notify } from './notify.ts';
 import { updateAmigo } from './update.ts';
 
@@ -80,7 +80,7 @@ export const HELP = `amigo: your right hand. Runs the crew.
   amigo close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the Boss said discard it)
   amigo clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
                                                     delete what finished work left on disk. In a terminal it shows a checklist and asks once;
-                                                    --dry-run only lists. Open tasks, unmerged work, settings and your own sessions are never offered
+                                                    --dry-run only lists, and --yes deletes nothing that listing did not show. Open tasks, unmerged work, settings and your own sessions are never offered
   amigo digest [--again]                            the session-start digest: take the session lock, drain wakes, show the fleet (once per session)
   amigo rotate                                      (amigo itself) restart amigo's session fresh at this turn end, to free context
   amigo wake (drain | ack --through <seq> --generation <n> | status)
@@ -584,12 +584,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       if (!positionals.length && (values.yes || keep.length)) throw new Error('Name the groups to clear: amigo clear <group>... --yes (amigo clear --dry-run lists them)');
       if (positionals.length && !values.yes && !values['dry-run']) throw new Error('Deleting named groups needs --yes (or --dry-run to only list). In a terminal, a bare amigo clear asks first.');
       const found = leftovers(env);
-      const asked = positionals.length ? pickItems(found.groups, positionals, keep) : null;
+      const asked = positionals.length ? pickItems(values['dry-run'] ? found.groups : onlyListed(found.groups, env), positionals, keep) : null;
       if (asked && values['dry-run']) {
         out([...asked.map((p) => `${p.group}: ${itemLine(p.item)}`), `${asked.length} item(s) would be deleted. Nothing was.`].join('\n'));
         return 0;
       }
       if (!asked && (values['dry-run'] || !found.groups.length || !process.stdin.isTTY || !process.stdout.isTTY)) {
+        rememberListed(found.groups, env);
         out(leftoversText(found));
         return 0;
       }
