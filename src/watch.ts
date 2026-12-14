@@ -1,3 +1,4 @@
+import { configProblem } from './config.ts';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -118,11 +119,13 @@ interface Memory {
   gone: Record<string, string>;
   /** When the no-mistakes daemon was last read (its own state is in nmdaemon.ts). */
   daemon: { at: number };
+  /** The config.json problem last surfaced; null while it is fine. */
+  config: string | null;
 }
 
 const loadMemory = (env: NodeJS.ProcessEnv): Memory => {
   const m = readJson<Partial<Memory>>(memoryPath(env), {});
-  return { surfaced: m.surfaced ?? {}, stale: m.stale ?? {}, heartbeat: m.heartbeat ?? { at: 0, interval: 0, unread: '' }, checks: m.checks ?? {}, prs: m.prs ?? {}, gone: m.gone ?? {}, daemon: { at: m.daemon?.at ?? 0 } };
+  return { surfaced: m.surfaced ?? {}, stale: m.stale ?? {}, heartbeat: m.heartbeat ?? { at: 0, interval: 0, unread: '' }, checks: m.checks ?? {}, prs: m.prs ?? {}, gone: m.gone ?? {}, daemon: { at: m.daemon?.at ?? 0 }, config: m.config ?? null };
 };
 
 // ---------- registered checks ----------
@@ -306,6 +309,11 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
   const mem = loadMemory(env);
   const tasks = listTasks(env);
   const wakes: Wake[] = [];
+
+  // A broken config.json stops queued work and rotation, and the calls above swallow it: say so once per problem.
+  const broken = configProblem(env);
+  if (broken && broken !== mem.config) wakes.push({ kind: 'check', key: 'config', reason: `check: config.json cannot be used, so nothing queued starts: ${broken}` });
+  mem.config = broken;
 
   for (const t of tasks) {
     // A session gone while the crew member waits at rest (handoff, blocked, question): surfaced once per finished turn.

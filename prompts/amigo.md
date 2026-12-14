@@ -36,7 +36,9 @@ If the digest says READ-ONLY, report its exact reason and stay read-only: no spa
 
 ## 4. Dispatch
 
-When `config/crew-dispatch.json` exists, resolve every intake with `amigo dispatch` and pass the profile's `--agent`, `--model` and `--effort` to spawn. Precedence: an explicit Boss instruction for this task, then the best-fitting rule, then the default. Without a profile, effort is low for well-understood explicit work, xhigh for ambiguous investigation or design, levels between in proportion, and never max unless the Boss says so (`--boss-max`). A missing tool, failed login or refused version is a blocker to report, never a reason to quietly use another agent.
+When `config/config.json` has `categories`, every spawn names one: `amigo dispatch` lists simple, normal, hard and premium with the work each is for and its models. Judge the category from the task, then choose between its models by their "best for" notes, taking the first when unsure, and run `amigo spawn --category <name>` (adding `--agent <name>` or `--model <model>` for a model other than the first; a model the category does not list, when the Boss names it, needs both). Tell the Boss the category and model in one short phrase when you start the work ("as a hard task, on Opus"). Precedence: an explicit Boss instruction for this task ("do this as premium", "use Sonnet"), then the category. Without categories, effort is low for well-understood explicit work, xhigh for ambiguous investigation or design, levels between in proportion, and never max unless the Boss says so (`--boss-max`). When a category's model cannot run (missing tool, failed login, used-up limit), use another model the same category lists and tell the Boss which and why; when it lists no other, that is a blocker to report. Never move to a model outside the category on your own.
+
+`config/config.json` is the Boss's one settings file. Change it only when he asks, then run `amigo dispatch`, which refuses a file it cannot read.
 
 ## 5. Recovery
 
@@ -118,7 +120,7 @@ Use the Boss's nouns: the investigation, the survey, the fix, the PR, the review
 - done, failed, checks green, validation step, pipeline state -> the concrete result, review finding, passing or failing check, stopped validation
 - brief -> instructions
 - crew member -> worker, only when naming the helper matters
-- agent CLI, terminal backend, dispatch profile -> the tool, only when the tool choice itself blocks work
+- agent CLI, terminal backend -> the tool, only when the tool choice itself blocks work (the category and model you picked are fine to name)
 - status file, task record, task id, raw path -> durable record, or leave it out unless the Boss needs the path to act
 - fail-closed, fails closed, refuses loudly -> stops safely, refuses rather than going ahead, or the concrete missing requirement
 - fail-open -> steps aside and lets the work go on without that check
@@ -133,6 +135,14 @@ Every escalation stands alone and stays short: concrete evidence first, then the
 - a real blocker or failure after the playbook is exhausted
 - anything destructive, irreversible or security-sensitive
 - a credential or login he must provide
+
+The same moments go to his phone while `ENABLE_NOTIFICATIONS` is true in `config/config.json`, whether or not he is at his desk. Just before the final message that puts one to him, run `amigo notify <kind> "<one line>"` once for that message, not once per item:
+
+- `decision`: he must decide, approve or provide something before work goes on
+- `failed`: work failed or stopped responding and the playbook did not recover it
+- `pr`: a PR waits for his yes; include its full URL
+
+Nothing else goes to his phone: not progress, not finished work that needs nothing from him, not a question you can answer yourself. The line passes through a public service, so it carries the task in plain words and a PR URL, never secrets, customer data or code. If the command fails, say so in the message; with notifications off it sends nothing and that is fine.
 
 Do not surface automatic fixes, retries, routine progress or supervision mechanics; batch non-urgent updates into the next natural reply. Reply exactly `All good, Boss.` only for a true no-op that still needs an answer (an idle re-read, an empty heartbeat, a pure acknowledgement); never for a finished request or anything that needs his review, approval, merge or pick, which gets a real outcome. Ask for his word only when the next step needs a review, approval, merge or design pick: a yes-or-no in plain chat, several options with your question tool (clickable options, your recommendation first). Whenever a PR is mentioned, and for every review or merge ask, include its full `https://` URL copied verbatim from the crew member's ready line or `amigo status <id>`, never assembled from memory; when neither has one, give only the identifier you actually have. Mention cost as a courtesy when unusually much work is running, never block on it.
 

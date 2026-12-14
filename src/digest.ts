@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describeAway, readAway } from './away.ts';
 import { isCmdShim, resolveExecutable } from './command.ts';
-import { loadProjects } from './config.ts';
+import { configProblem, loadProjects } from './config.ts';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { ghPath, runGh } from './github.ts';
 import { BEAT_MS, beginNotice, finishNotice, touchNotice } from './notices.ts';
@@ -64,6 +64,8 @@ function toolVersion(file: string): string | null {
 /** Detect-only bootstrap lines: empty when every tool is present and recent enough. */
 export function bootstrapProblems(env: NodeJS.ProcessEnv): string[] {
   const out: string[] = [...backendVersionWarnings(env)];
+  const config = configProblem(env);
+  if (config) out.push(`config: ${config} Nothing starts until it is fixed: tell the Boss.`);
   if (!treehousePath(env)) out.push('treehouse is not installed: builds cannot lease worktrees (https://github.com/kunchenguid/treehouse).');
   const floor = (name: string, override: string | undefined, min: string) => {
     const file = resolveExecutable(override || name, env);

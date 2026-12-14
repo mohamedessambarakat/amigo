@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { delimiter, dirname } from 'node:path';
-import { loadProjects, type Project } from './config.ts';
+import { loadConfig, loadProjects, type Project } from './config.ts';
 import { isGitRepo } from './git.ts';
 import { ghPath } from './github.ts';
 import { BEAT_MS, beginNotice, finishNotice, touchNotice } from './notices.ts';
@@ -160,7 +160,7 @@ export function startBriefing(agent: string | undefined, env: NodeJS.ProcessEnv,
         notes.push(`The "${WATCH_TITLE}" crew member ${open.id} is still open (${open.status}); not starting another. Close it to run the watch items again.`);
       } else {
         try {
-          const { task } = spawnMember({ scratch: true, briefing: true, brief: watchBrief(watched), title: WATCH_TITLE, agent }, {}, env);
+          const { task } = spawnMember({ scratch: true, briefing: true, brief: watchBrief(watched), title: WATCH_TITLE, ...(loadConfig(env).categories ? { category: 'simple' } : { agent }) }, {}, env);
           notes.push(`Crew member ${task.id} ("${WATCH_TITLE}") is checking the watch items of: ${watched.map((p) => p.name).join(', ')}.`);
         } catch (err) {
           notes.push(`Could not start the "${WATCH_TITLE}" crew member: ${(err as Error).message}`);

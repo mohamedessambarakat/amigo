@@ -28,6 +28,7 @@ import { listChecks, registerCheck, removeCheck, supervisionNeed, watchCycle, wa
 import { planCommand } from './plan-commands.ts';
 import { describeTend, ensureDaemon, openPipelineBuilds } from './nmdaemon.ts';
 import { AWAY_MODES, describeAway, enterAway, leaveAway, readAway, type AwayMode } from './away.ts';
+import { notify } from './notify.ts';
 import { updateAmigo } from './update.ts';
 
 export const HELP = `amigo: your right hand. Runs the crew.
@@ -51,7 +52,8 @@ export const HELP = `amigo: your right hand. Runs the crew.
                                                     brief is "## Boss's intent" and "## amigo spec"; amigo adds the rules and the definition of done.
                                                     A build needs --type feat|fix|refactor|docs|style|test|chore|perf|build|ci: its
                                                     branch is <type>/<title words>, as fix/sidebar-alignment
-            [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--boss-max]
+            [--category simple|normal|hard|premium] [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--boss-max]
+                                                    --category takes agent, model and effort from config.json (--agent or --model picks another of its models);
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
   amigo status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
@@ -89,7 +91,8 @@ export const HELP = `amigo: your right hand. Runs the crew.
                                                     record the Boss's exact answer: closes the call, or --release lets the held work go on
   amigo complete <survey id> (--none | <held item id>...)
                                                     attest a survey's open Boss calls (or none), so close may tear it down
-  amigo dispatch [<rule number> | default]          the dispatch profiles, or one rule resolved to spawn flags
+  amigo dispatch                                    the categories (simple, normal, hard, premium) and the models config.json gives each
+  amigo notify (decision | failed | pr) <text>      one line to the Boss's phone through ntfy; sends nothing while ENABLE_NOTIFICATIONS is not true
   amigo capacity                                    lanes in use, open lanes and host headroom, and project caps
   amigo away (afk | quiet) [--words-file <file> | --words <text>] [--expected-return <time>] | away (return | off | status)
                                                     record the Boss's /afk or /quiet posture and his words verbatim; return (or off) archives it
@@ -100,7 +103,7 @@ export const HELP = `amigo: your right hand. Runs the crew.
 Data lives in ${'$'}AMIGO_HOME (default ~/.amigo): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'capacity', 'away', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'update', 'help'];
 
 function readStdin(what: string): string {
   if (process.stdin.isTTY) throw new Error(`Pass the ${what} on stdin or as a file (see amigo help)`);
@@ -118,9 +121,21 @@ function timeoutMs(values: { 'timeout-min'?: unknown }): number {
   return minutes * 60_000;
 }
 
+/** Whether to hint at the setup. A config.json that cannot be read must not stop the help. */
+function noAgents(env: NodeJS.ProcessEnv): boolean {
+  try {
+    return Object.keys(loadConfig(env).agents).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Commands that act and then start queued work (or read a setting): a broken config.json refuses them before they act, not halfway. */
+const NEEDS_CONFIG = new Set(['spawn', 'send', 'control', 'merge', 'land', 'close', 'hold']);
+
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
 // Commands only amigo may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
-const MANAGING = new Set(['away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
+const MANAGING = new Set(['notify', 'away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
 /** Managing commands a read-only session (another session holds the session lock) may still run; the digest says read-only itself. */
 const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief']);
 const readOnlyOk = (cmd: string, sub: string | undefined): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
@@ -219,10 +234,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       `Created ${home(env)} (config/, data/, state/, projects/).\nNext: amigo install-skill (or add your agent to ${configPath(env)}, see the README), then: amigo add <git url or path>\n\n`,
     );
   }
+  if (NEEDS_CONFIG.has(cmd)) loadConfig(env);
   switch (cmd) {
     case 'help':
       out(HELP);
-      if (Object.keys(loadConfig(env).agents).length === 0) out(`\nNo agent configured yet: run amigo install-skill, or edit ${configPath(env)}.`);
+      if (noAgents(env)) out(`\nNo agent configured yet: run amigo install-skill, or edit ${configPath(env)}.`);
       return 0;
 
     case '': {
@@ -374,6 +390,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         'dry-run': { type: 'boolean' },
         survey: { type: 'boolean' },
         task: { type: 'string' },
+        category: { type: 'string' },
         model: { type: 'string' },
         effort: { type: 'string' },
         'boss-max': { type: 'boolean' },
@@ -397,6 +414,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           issue,
           ...(values.survey ? { kind: 'survey' as const } : {}),
           task: values.task as string | undefined,
+          category: values.category as string | undefined,
           model: values.model as string | undefined,
           effort: values.effort as string | undefined,
           bossMax: Boolean(values['boss-max']),
@@ -552,6 +570,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       const words = values['words-file'] !== undefined ? readFileSync(values['words-file'] as string, 'utf8') : ((values.words as string | undefined) ?? null);
       const { record, refreshed } = enterAway(sub as AwayMode, words, { expectedReturn: values['expected-return'] as string | undefined }, env);
       out(`${refreshed ? 'Refreshed' : 'Entered'} ${record.mode} mode.\n${describeAway(record)}`);
+      return 0;
+    }
+
+    case 'notify': {
+      const { positionals } = parse(rest, {});
+      const [kind = '', ...words] = positionals;
+      out(await notify(kind, words.join(' '), env));
       return 0;
     }
 
