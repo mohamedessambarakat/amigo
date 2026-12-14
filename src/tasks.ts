@@ -245,6 +245,8 @@ interface SpawnClaim {
   /** The project's clone and the branch chosen for the crew member, for a build; null otherwise. */
   repo: string | null;
   branch: string | null;
+  /** The task it will follow (spawn --after): its record and commit are needed until this one's record is saved. */
+  after?: string;
   pid: number;
   /** The spawner's start time (session.ts processStarted), to tell a reused pid apart; null when it could not be read. */
   started: string | null;
@@ -259,7 +261,7 @@ interface SpawnClaim {
  * Cleared once the task record exists. `started` is read by the caller before it takes the queue lock: reading it can take
  * seconds on Windows.
  */
-export function markSpawning(id: string, claim: Pick<SpawnClaim, 'project' | 'repo' | 'branch' | 'started'>, env: NodeJS.ProcessEnv = process.env): void {
+export function markSpawning(id: string, claim: Pick<SpawnClaim, 'project' | 'repo' | 'branch' | 'started' | 'after'>, env: NodeJS.ProcessEnv = process.env): void {
   writeJsonAtomic(spawningFile(id, env), { ...claim, pid: process.pid, at: Date.now() });
 }
 

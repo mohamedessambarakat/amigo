@@ -176,6 +176,9 @@ export interface IdleWorktree {
   bytes: number;
 }
 
+/** Why treehouse destroy passed over a worktree: the class it prints in brackets, as [dirty], else all it said. */
+const skipped = (r: RunResult): string => /\[([a-z -]+)\]/.exec(r.stdout)?.[1] ?? said(r);
+
 const UNITS: Record<string, number> = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 };
 
 /**
@@ -191,8 +194,9 @@ export function idleWorktrees(clone: string, env: NodeJS.ProcessEnv): { idle: Id
     if (w.status === 'leased' || !existsSync(w.path)) continue;
     const dry = runTreehouse(['destroy', w.path], clone, env);
     const reclaim = /reclaim ([\d.]+) (B|[KMGT]iB)/.exec(dry.stdout);
-    if (dry.status === 0) idle.push({ name: w.name, path: w.path, bytes: reclaim ? Math.round(Number(reclaim[1]) * (UNITS[reclaim[2] as string] ?? 1)) : 0 });
-    else kept.push(said(dry).split(/\r?\n/)[0] ?? w.path);
+    // It exits 0 for one it skips too: only its own words tell.
+    if (dry.status === 0 && /would destroy 1 worktree/.test(dry.stdout)) idle.push({ name: w.name, path: w.path, bytes: reclaim ? Math.round(Number(reclaim[1]) * (UNITS[reclaim[2] as string] ?? 1)) : 0 });
+    else kept.push(`${w.path} (${skipped(dry)})`);
   }
   return { idle, kept };
 }
@@ -200,5 +204,5 @@ export function idleWorktrees(clone: string, env: NodeJS.ProcessEnv): { idle: Id
 /** Delete an idle pool worktree. treehouse judges it again and refuses one that is leased, in use, dirty or unmerged by now. */
 export function destroyWorktree(clone: string, worktree: string, env: NodeJS.ProcessEnv): void {
   const r = runTreehouse(['destroy', worktree, '--yes'], clone, env);
-  if (r.error || r.status !== 0 || existsSync(worktree)) throw new Error(`treehouse did not remove it: ${said(r)}`);
+  if (r.error || r.status !== 0 || existsSync(worktree)) throw new Error(`treehouse did not remove it: ${skipped(r)}`);
 }
