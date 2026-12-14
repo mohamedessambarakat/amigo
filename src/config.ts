@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.ts';
+import { validateCategories, validateLaneCapacity, validateLead, validateProjectCapacity, validateTopic, type Categories, type LaneConfig, type LeadSettings } from './settings.ts';
 import { clonePath, configDir, configPath, dataDir, projectsDir, projectsPath, stateDir } from './paths.ts';
 
 /** How to start one agent CLI. Each is an argv array; `{prompt}` is replaced by the prompt text. */
@@ -20,7 +21,16 @@ export interface AgentTemplate {
   interactive?: boolean;
 }
 
+/** config.json: every setting of amigo except the project registry (data/projects.json), which amigo itself writes. */
 export interface Config {
+  /** The switch for phone notifications (notify.ts). Off unless it is true. */
+  ENABLE_NOTIFICATIONS: boolean;
+  /** The ntfy topic they go to; empty falls back to the NTFY_TOPIC variable. */
+  ntfyTopic: string;
+  /** The agent, model and effort of amigo's own session. */
+  amigo?: LeadSettings;
+  /** Which models do simple, normal, hard and premium work (dispatch.ts). */
+  categories?: Categories;
   agents: Record<string, AgentTemplate>;
   /** Agent used when --agent is not given. Defaults to the first one in `agents`. */
   defaultAgent?: string;
@@ -35,7 +45,16 @@ export interface Config {
    * 33K back), so a long task does not re-read an ever larger context on every call. 0 leaves the user's own setting.
    */
   memberContextTokens: number;
+  /** How many crew members run at once (capacity.ts). Left out: only the memory check above. */
+  laneCapacity?: LaneConfig;
+  /** At most this many crew members of a project at once. */
+  projectCapacity?: Record<string, number>;
 }
+
+/** Settings an older amigo wrote into the file itself: dropped quietly, the Boss never chose them. */
+const RETIRED_KEYS: readonly string[] = ['checkTimeoutMin', 'armMb', 'maxArms'];
+
+const CONFIG_KEYS: readonly (keyof Config)[] = ['ENABLE_NOTIFICATIONS', 'ntfyTopic', 'amigo', 'categories', 'agents', 'defaultAgent', 'memberMb', 'reserveMb', 'rotateAtTokens', 'memberContextTokens', 'laneCapacity', 'projectCapacity'];
 
 /** The smallest autoCompactWindow Claude Code takes. */
 const MIN_CONTEXT_TOKENS = 100_000;
@@ -76,7 +95,7 @@ export interface Project {
   watch?: string[];
 }
 
-const STARTER_CONFIG: Config = { agents: {}, memberMb: 600, reserveMb: 2048, rotateAtTokens: 300_000, memberContextTokens: 300_000 };
+const STARTER_CONFIG: Config = { ENABLE_NOTIFICATIONS: false, ntfyTopic: '', agents: {}, memberMb: 600, reserveMb: 2048, rotateAtTokens: 300_000, memberContextTokens: 300_000 };
 
 /**
  * A satellite home belongs to a PC's amigo (remote-side.ts): it holds the crew members that run on this machine, and never drains,
@@ -104,6 +123,8 @@ function isArgv(v: unknown): v is string[] {
 export function validateConfig(raw: unknown, where = 'config.json'): Config {
   const o = raw as Partial<Config> | null;
   if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(`${where}: must be a JSON object`);
+  for (const key of Object.keys(o)) if (!(CONFIG_KEYS as readonly string[]).includes(key) && !RETIRED_KEYS.includes(key)) throw new Error(`${where}: unknown setting "${key}" (known: ${CONFIG_KEYS.join(', ')})`);
+  if (o.ENABLE_NOTIFICATIONS !== undefined && typeof o.ENABLE_NOTIFICATIONS !== 'boolean') throw new Error(`${where}: "ENABLE_NOTIFICATIONS" must be true or false`);
   const agents = o.agents ?? {};
   if (typeof agents !== 'object' || Array.isArray(agents)) throw new Error(`${where}: "agents" must be an object`);
   for (const [name, t] of Object.entries(agents)) {
@@ -128,11 +149,56 @@ export function validateConfig(raw: unknown, where = 'config.json'): Config {
   const memberContextTokens = o.memberContextTokens ?? STARTER_CONFIG.memberContextTokens;
   if (typeof memberContextTokens !== 'number' || !Number.isInteger(memberContextTokens) || (memberContextTokens !== 0 && memberContextTokens < MIN_CONTEXT_TOKENS)) throw new Error(`${where}: "memberContextTokens" must be a whole number of tokens, ${MIN_CONTEXT_TOKENS} or more, or 0 (the user's own setting)`);
   if (o.defaultAgent !== undefined && !(o.defaultAgent in agents)) throw new Error(`${where}: defaultAgent "${o.defaultAgent}" is not in "agents"`);
-  return { agents, memberMb, reserveMb, rotateAtTokens, memberContextTokens, ...(o.defaultAgent ? { defaultAgent: o.defaultAgent } : {}) };
+  const amigo = o.amigo === undefined ? undefined : validateLead(o.amigo, `${where}: amigo`);
+  const categories = o.categories === undefined ? undefined : validateCategories(o.categories, `${where}: categories`);
+  for (const [name, c] of Object.entries(categories ?? {})) {
+    for (const [i, p] of c.use.entries()) if (!(p.agent in agents)) throw new Error(`${where}: categories.${name}.use[${i}].agent "${p.agent}" is not in "agents"`);
+  }
+  if (amigo?.agent && !(amigo.agent in agents)) throw new Error(`${where}: amigo.agent "${amigo.agent}" is not in "agents"`);
+  return {
+    ENABLE_NOTIFICATIONS: o.ENABLE_NOTIFICATIONS ?? false,
+    ntfyTopic: validateTopic(o.ntfyTopic, `${where}: ntfyTopic`),
+    ...(amigo ? { amigo } : {}),
+    ...(categories ? { categories } : {}),
+    agents,
+    ...(o.defaultAgent ? { defaultAgent: o.defaultAgent } : {}),
+    memberMb,
+    reserveMb,
+    rotateAtTokens,
+    memberContextTokens,
+    ...(o.laneCapacity === undefined ? {} : { laneCapacity: validateLaneCapacity(o.laneCapacity, `${where}: laneCapacity`) }),
+    ...(o.projectCapacity === undefined ? {} : { projectCapacity: validateProjectCapacity(o.projectCapacity, `${where}: projectCapacity`) }),
+  };
 }
 
+/** Settings files that config.json replaced. One left behind is reported, never quietly ignored. */
+const REPLACED: Record<string, string> = { 'crew-dispatch.json': 'categories', 'lane-capacity': 'laneCapacity', 'project-capacity': 'projectCapacity' };
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  return validateConfig(readJson<unknown>(configPath(env), STARTER_CONFIG), configPath(env));
+  for (const [file, key] of Object.entries(REPLACED)) {
+    const old = join(configDir(env), file);
+    if (existsSync(old)) throw new Error(`${old} is no longer read: move its settings to "${key}" in ${configPath(env)} (see "Configuration" in the README), then delete it.`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(configPath(env), 'utf8'));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return validateConfig(STARTER_CONFIG, configPath(env));
+    // Node's message quotes the text around a syntax error, which can be the ntfy topic: only where it is may be shown.
+    const where = /\(line \d+ column \d+\)/.exec((err as Error).message)?.[0];
+    throw new Error(err instanceof SyntaxError ? `${configPath(env)} is not valid JSON${where ? ` ${where}` : ''}: look for a missing quote, comma or bracket there.` : `Cannot read ${configPath(env)}: ${(err as Error).message}`);
+  }
+  return validateConfig(raw, configPath(env));
+}
+
+/** Why config.json cannot be used, or null. Nothing queued starts and amigo's session does not rotate until it is fixed. */
+export function configProblem(env: NodeJS.ProcessEnv): string | null {
+  try {
+    loadConfig(env);
+    return null;
+  } catch (err) {
+    return (err as Error).message;
+  }
 }
 
 /** The agent to use: the one asked for, else defaultAgent, else the first configured. */

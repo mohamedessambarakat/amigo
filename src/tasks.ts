@@ -138,7 +138,9 @@ export interface Task {
   kind?: TaskKind;
   /** A survey's report: data/<id>/report.md, the one thing that outlives it. */
   report?: string;
-  /** The dispatch profile's model and effort (see dispatch.ts); passed to a Claude Code crew member, recorded for other agents. */
+  /** The category it was dispatched as (see dispatch.ts). */
+  category?: string;
+  /** The model and effort it was dispatched with; passed to a Claude Code crew member, recorded for other agents. */
   model?: string;
   effort?: string;
   /** The backlog item this task owns (same id), when the home keeps a backlog (see backlog.ts). */
