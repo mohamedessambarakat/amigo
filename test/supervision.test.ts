@@ -501,11 +501,11 @@ describe('session-start digest', () => {
       const ack = /WAKE_ACK_REQUIRED: amigo wake (ack .*)/.exec(start.out)![1]!.split(' ');
       // The background network worker (no gh here) may add a newer wake meanwhile: only what was drained is consumed.
       assert.match(cli(fresh, ['wake', ...ack]).out, /Acknowledged 1 wake/);
-      // The task is still unread, so the next turn end arms the watcher and the backstop wakes the session.
-      const stop = cli({ ...fresh, AMIGO_HEARTBEAT_SECS: '0' }, ['_amigo-hook', 'stop'], JSON.stringify({ session_id: 'new' }));
+      // The task is still unread, so the next turn end arms the watcher, which wakes the session.
+      const stop = cli(fresh, ['_amigo-hook', 'stop'], JSON.stringify({ session_id: 'new' }));
       assert.equal(stop.code, 2, stop.err);
-      // Whichever comes first: the backstop for the unread result, or the background network worker's problem (no gh here).
-      assert.match(stop.err, /heartbeat: 1 result\(s\) still unread \(1-build\)|recovery: 1 queued wake\(s\) not yet handled \(newest: check: session-start network checks: gh is not installed\)/);
+      // Whichever comes first: the watcher's own signal for the unread result (it has no memory of one yet), or the background network worker's problem (no gh here).
+      assert.match(stop.err, /signal: 1-build done: PR opened|recovery: 1 queued wake\(s\) not yet handled \(newest: check: session-start network checks: gh is not installed\)/);
     } finally {
       cleanup(dir);
     }
