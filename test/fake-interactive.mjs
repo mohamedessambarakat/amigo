@@ -1,4 +1,4 @@
-// A stand-in for an interactive agent session (as `agy -i`), used by the tests. It draws its "screen" on stdout, writes a line
+// A stand-in for an interactive agent session, used by the tests. It draws its "screen" on stdout, writes a line
 // to stderr, reports through the status command and then stays open, as a session waiting for its next message does, until
 // it is stopped. MODE:quit ends the session at once without reporting.
 import { readFileSync, writeFileSync } from 'node:fs';

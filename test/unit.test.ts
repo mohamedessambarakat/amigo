@@ -39,8 +39,8 @@ describe('config', () => {
 
   it('reads interactive as true or false, and picks how each crew member runs', () => {
     assert.throws(() => validateConfig({ agents: { a: { member: ['a', '-i', '{prompt}'], interactive: 'yes' } } }), /agents.a.interactive must be true or false/);
-    const c = validateConfig({ agents: { claude: { member: ['claude', '{prompt}'] }, agy: { member: ['agy', '-i', '{prompt}'], interactive: true }, once: { member: ['agy', '-p', '{prompt}'] } } });
-    assert.deepEqual(['claude', 'agy', 'once'].map((agent) => memberRun({ agent }, c)), ['claude', 'interactive', 'once']);
+    const c = validateConfig({ agents: { claude: { member: ['claude', '{prompt}'] }, live: { member: ['x', '-i', '{prompt}'], interactive: true }, once: { member: ['x', '-p', '{prompt}'] } } });
+    assert.deepEqual(['claude', 'live', 'once'].map((agent) => memberRun({ agent }, c)), ['claude', 'interactive', 'once']);
   });
 
   it('explains what to do when no agent is configured', () => {
