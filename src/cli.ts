@@ -28,6 +28,8 @@ import { listChecks, registerCheck, removeCheck, supervisionNeed, watchCycle, wa
 import { planCommand } from './plan-commands.ts';
 import { describeTend, ensureDaemon, openPipelineBuilds } from './nmdaemon.ts';
 import { AWAY_MODES, describeAway, enterAway, leaveAway, readAway, type AwayMode } from './away.ts';
+import { clearInTerminal } from './checklist.ts';
+import { clearItems, itemLine, leftovers, leftoversText, pickItems } from './clear.ts';
 import { notify } from './notify.ts';
 import { updateAmigo } from './update.ts';
 
@@ -76,6 +78,9 @@ export const HELP = `amigo: your right hand. Runs the crew.
                                                     direct-PR + yolo merges on green CI alone, with no review
   amigo land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
   amigo close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the Boss said discard it)
+  amigo clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
+                                                    delete what finished work left on disk. In a terminal it shows a checklist and asks once;
+                                                    --dry-run only lists. Open tasks, unmerged work, settings and your own sessions are never offered
   amigo digest [--again]                            the session-start digest: take the session lock, drain wakes, show the fleet (once per session)
   amigo rotate                                      (amigo itself) restart amigo's session fresh at this turn end, to free context
   amigo wake (drain | ack --through <seq> --generation <n> | status)
@@ -103,7 +108,7 @@ export const HELP = `amigo: your right hand. Runs the crew.
 Data lives in ${'$'}AMIGO_HOME (default ~/.amigo): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
 
 function readStdin(what: string): string {
   if (process.stdin.isTTY) throw new Error(`Pass the ${what} on stdin or as a file (see amigo help)`);
@@ -135,7 +140,7 @@ const NEEDS_CONFIG = new Set(['spawn', 'send', 'control', 'merge', 'land', 'clos
 
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
 // Commands only amigo may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
-const MANAGING = new Set(['notify', 'away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
+const MANAGING = new Set(['clear', 'notify', 'away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
 /** Managing commands a read-only session (another session holds the session lock) may still run; the digest says read-only itself. */
 const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief']);
 const readOnlyOk = (cmd: string, sub: string | undefined): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
@@ -571,6 +576,26 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       const { record, refreshed } = enterAway(sub as AwayMode, words, { expectedReturn: values['expected-return'] as string | undefined }, env);
       out(`${refreshed ? 'Refreshed' : 'Entered'} ${record.mode} mode.\n${describeAway(record)}`);
       return 0;
+    }
+
+    case 'clear': {
+      const { values, positionals } = parse(rest, { 'dry-run': { type: 'boolean' }, keep: { type: 'string', multiple: true }, yes: { type: 'boolean' } });
+      const keep = (values.keep as string[] | undefined) ?? [];
+      if (!positionals.length && (values.yes || keep.length)) throw new Error('Name the groups to clear: amigo clear <group>... --yes (amigo clear --dry-run lists them)');
+      if (positionals.length && !values.yes && !values['dry-run']) throw new Error('Deleting named groups needs --yes (or --dry-run to only list). In a terminal, a bare amigo clear asks first.');
+      const found = leftovers(env);
+      const asked = positionals.length ? pickItems(found.groups, positionals, keep) : null;
+      if (asked && values['dry-run']) {
+        out([...asked.map((p) => `${p.group}: ${itemLine(p.item)}`), `${asked.length} item(s) would be deleted. Nothing was.`].join('\n'));
+        return 0;
+      }
+      if (!asked && (values['dry-run'] || !found.groups.length || !process.stdin.isTTY || !process.stdout.isTTY)) {
+        out(leftoversText(found));
+        return 0;
+      }
+      const r = asked ? clearItems(asked) : await clearInTerminal(found.groups, found.notes);
+      out(r.text);
+      return r.ok ? 0 : 1;
     }
 
     case 'notify': {

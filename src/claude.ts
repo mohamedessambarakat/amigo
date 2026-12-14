@@ -51,8 +51,12 @@ export function ownSessionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * (C:\Users\me\app becomes C--Users-me-app), not a documented rule; very long paths may be shortened differently.
  */
 export function guessTranscriptPath(cwd: string, sessionId: string, env: NodeJS.ProcessEnv = process.env): string {
-  return join(env.CLAUDE_CONFIG_DIR || join(os.homedir(), '.claude'), 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${sessionId}.jsonl`);
+  return join(claudeProjectsDir(env), transcriptFolder(cwd), `${sessionId}.jsonl`);
 }
+
+export const claudeProjectsDir = (env: NodeJS.ProcessEnv): string => join(env.CLAUDE_CONFIG_DIR || join(os.homedir(), '.claude'), 'projects');
+/** The folder name Claude Code makes of a session's working folder. */
+export const transcriptFolder = (cwd: string): string => cwd.replace(/[^a-zA-Z0-9]/g, '-');
 
 /** A template whose command is Claude Code. */
 export function isClaude(template: string[]): boolean {
