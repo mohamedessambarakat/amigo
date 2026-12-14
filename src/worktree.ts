@@ -177,7 +177,7 @@ export interface IdleWorktree {
 }
 
 /** Why treehouse destroy passed over a worktree: the class it prints in brackets, as [dirty], else all it said. */
-const skipped = (r: RunResult): string => /\[([a-z -]+)\]/.exec(r.stdout)?.[1] ?? said(r);
+const skipped = (r: RunResult): string => /\[([a-z][a-z0-9:, -]*)\]/.exec(r.stdout)?.[1] ?? said(r);
 
 const UNITS: Record<string, number> = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 };
 

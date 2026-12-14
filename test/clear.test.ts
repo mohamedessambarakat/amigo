@@ -23,8 +23,8 @@ function put(file: string, text = 'x'): string {
 /** A home whose Claude folder is a temporary one too. */
 function clearHome(): { dir: string; env: NodeJS.ProcessEnv; at: (...p: string[]) => string; claude: string } {
   const { dir, env: base } = makeHome();
-  const env: NodeJS.ProcessEnv = { ...base, CLAUDE_CONFIG_DIR: join(dir, 'claude') };
-  return { dir, env, at: (...p) => join(env.AMIGO_HOME as string, ...p), claude: join(dir, 'claude', 'projects') };
+  const env: NodeJS.ProcessEnv = { ...base, CLAUDE_CONFIG_DIR: join(dir, 'claude-home') };
+  return { dir, env, at: (...p) => join(env.AMIGO_HOME as string, ...p), claude: join(dir, 'claude-home', 'projects') };
 }
 
 /** A task's record, brief and scratch folder. */
@@ -77,8 +77,12 @@ describe('amigo clear', () => {
       assert.ok(existsSync(at('state', 'tasks', '1-old')), 'nothing was deleted so far');
 
       task(at, '5-later', {});
+      put(join(scratchFolder('gone-earlier'), `${uuid(9)}.jsonl`), ran(at('state', 'scratch', 'gone-earlier')));
       const done = cli(env, ['clear', 'tasks', 'scratch', 'chats', '--keep', 'scratch/4-survey', '--yes']);
       assert.equal(done.code, 0, done.err);
+      assert.match(done.out, /Left alone, new or changed since the listing[^]*tasks: 5-later/);
+      assert.equal(readdirSync(scratchFolder('gone-earlier')).length, 2, 'a folder that got another chat since is not what he saw');
+      assert.match(cli(env, ['clear', 'tasks', '--yes']).err, /List first/, 'a listing is good for one clear');
       assert.deepEqual(readdirSync(at('state', 'tasks')).sort(), ['2-open', '3-base', '5-later'], 'a task that finished after the listing was not on it');
       assert.deepEqual(readdirSync(at('data', '4-survey')), ['report.md'], 'a report outlives its task');
       assert.deepEqual(labels(leftovers(env).groups, 'reports'), ['4-survey'], 'and is still offered as a report');
