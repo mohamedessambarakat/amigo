@@ -112,6 +112,8 @@ export function runOrThrow(cmd: string, args: string[], opts: RunOptions = {}): 
  * shares its tab's process group, so signalling a group would also hit the tab's shell).
  */
 export function killTree(pid: number, platform: NodeJS.Platform = process.platform): void {
+  // A recorded pid that is now this process's own was reused after its process ended: killing it would end amigo mid-command, silently.
+  if (pid === process.pid) return;
   if (platform === 'win32') {
     run('taskkill', ['/PID', String(pid), '/T', '/F']);
     return;
