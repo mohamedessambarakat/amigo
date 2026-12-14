@@ -9,6 +9,5 @@ export const TEMPLATES: Record<string, AgentTemplate> = {
   claude: { amigo: ['claude', '{prompt}'], member: ['claude', '--permission-mode', 'auto', '{prompt}'] },
   codex: { member: ['codex', 'exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '{prompt}'] },
   gemini: { member: ['gemini', '--approval-mode', 'auto_edit', '-p', '{prompt}'] },
-  antigravity: { member: ['agy', '-p', '{prompt}'] },
   grok: { member: ['grok', '-p', '--always-approve', '{prompt}'] },
 };
