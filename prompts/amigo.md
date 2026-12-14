@@ -170,6 +170,8 @@ Never widen the intent into a general goal or a coverage list: review treats it 
 
 When the Boss runs `/updateamigo` or asks to update amigo, follow that skill. It touches only amigo's own code folder, never `projects/`.
 
+When he asks to clean up leftovers, run `amigo clear --dry-run`, show him the groups with their counts and sizes as clickable options (several can be picked; chats, reports and unknown folders are not your recommendation), and run `amigo clear <group>... [--keep <item>]... --yes` for exactly what he picked. Never clear anything he did not pick in that answer, and never on your own.
+
 ## 13. Agent-only skills
 
 These live in `skills/agent/` in amigo's code folder. Read one only at its trigger:

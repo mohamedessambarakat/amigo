@@ -169,3 +169,36 @@ export function returnWorktree(clone: string, worktree: string, env: NodeJS.Proc
   const r = runTreehouse(['return', '--force', worktree], clone, env);
   if (r.error || r.status !== 0) throw new Error(`treehouse return --force ${worktree} failed: ${said(r)}`);
 }
+
+export interface IdleWorktree {
+  name: string;
+  path: string;
+  bytes: number;
+}
+
+const UNITS: Record<string, number> = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 };
+
+/**
+ * The clone's pool worktrees nothing needs, as treehouse judges them: not leased, no process in them, clean and merged. `kept` says
+ * why the other unleased ones stay. A dry run of `treehouse destroy` is that judgement, so nothing here decides it again.
+ */
+export function idleWorktrees(clone: string, env: NodeJS.ProcessEnv): { idle: IdleWorktree[]; kept: string[] } {
+  const r = runTreehouse(['status', '--json'], clone, env);
+  if (r.error || r.status !== 0) throw new Error(`treehouse status failed: ${said(r)}`);
+  const idle: IdleWorktree[] = [];
+  const kept: string[] = [];
+  for (const w of JSON.parse(r.stdout) as { name: string; path: string; status: string }[]) {
+    if (w.status === 'leased' || !existsSync(w.path)) continue;
+    const dry = runTreehouse(['destroy', w.path], clone, env);
+    const reclaim = /reclaim ([\d.]+) (B|[KMGT]iB)/.exec(dry.stdout);
+    if (dry.status === 0) idle.push({ name: w.name, path: w.path, bytes: reclaim ? Math.round(Number(reclaim[1]) * (UNITS[reclaim[2] as string] ?? 1)) : 0 });
+    else kept.push(said(dry).split(/\r?\n/)[0] ?? w.path);
+  }
+  return { idle, kept };
+}
+
+/** Delete an idle pool worktree. treehouse judges it again and refuses one that is leased, in use, dirty or unmerged by now. */
+export function destroyWorktree(clone: string, worktree: string, env: NodeJS.ProcessEnv): void {
+  const r = runTreehouse(['destroy', worktree, '--yes'], clone, env);
+  if (r.error || r.status !== 0 || existsSync(worktree)) throw new Error(`treehouse did not remove it: ${said(r)}`);
+}
