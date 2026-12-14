@@ -1,5 +1,5 @@
 // A stand-in for treehouse in tests: a pool of git worktrees under TREEHOUSE_ROOT, leased and returned the way the real one does
-// (get --lease --lease-holder <id> [--json], return [--force] <path>, status --json). Every call is logged to FAKE_TREEHOUSE_LOG.
+// (get --lease --lease-holder <id> [--json], return [--force] <path>, status --json, destroy <path> [--yes]). Every call is logged to FAKE_TREEHOUSE_LOG.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -80,6 +80,25 @@ if (args[0] === 'return') {
 if (args[0] === 'status') {
   const s = load();
   console.log(JSON.stringify(s.slots.map((x, i) => ({ name: String(i + 1), path: x.path, status: x.lease_holder ? 'leased' : 'available', lease_holder: x.lease_holder, processes: [] }))));
+  process.exit(0);
+}
+
+if (args[0] === 'destroy') {
+  // Dry run unless --yes; refuses a leased, dirty or unmerged worktree, as the real one does without its --include-* flags.
+  const s = load();
+  const slot = s.slots.find((x) => existsSync(x.path) && norm(x.path) === norm(args[1]));
+  const why = !slot ? 'not managed' : slot.lease_holder ? 'leased' : git(slot.path, 'status', '--porcelain').trim() ? 'dirty' : git(slot.path, 'for-each-ref', '--contains', 'HEAD', 'refs/remotes').trim() ? '' : 'unmerged';
+  if (why) {
+    // The real one exits 0 on a dry run that skips, and 1 only with --yes.
+    console.log(`Dry run: nothing disposable to destroy.\nSkipped 1 worktree:\n  1     [${why}]  ${args[1]}`);
+    process.exit(args.includes('--yes') ? 1 : 0);
+  }
+  if (args.includes('--yes')) {
+    git(slot.repo, 'worktree', 'remove', '--force', slot.path);
+    s.slots = s.slots.filter((x) => x !== slot);
+    save(s);
+  }
+  console.log('Dry run: would destroy 1 worktree and reclaim 1.5 MiB.');
   process.exit(0);
 }
 

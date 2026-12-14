@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } f
 import { join } from 'node:path';
 import { readJson, withLock, writeJsonAtomic } from './fsx.ts';
 import { insidePath } from './git.ts';
-import { lockPath, scratchDir, taskDataDir, taskDir, tasksDir } from './paths.ts';
+import { lockPath, scratchDir, stateDir, taskDataDir, taskDir, tasksDir } from './paths.ts';
 import type { DeliveryMode } from './config.ts';
 import type { Endpoint } from './terminal.ts';
 import { holderAlive } from './session.ts';
@@ -179,7 +179,16 @@ export function memberNumber(id: string): string | null {
 export function nextMemberNumber(env: NodeJS.ProcessEnv = process.env): number {
   const dir = tasksDir(env);
   const used = existsSync(dir) ? readdirSync(dir).map((d) => Number(memberNumber(d) ?? 0)) : [];
-  return Math.max(0, ...used) + 1;
+  return Math.max(0, readJson<number>(lastNumberPath(env), 0), ...used) + 1;
+}
+
+/** The highest number amigo clear removed: numbers keep counting up, so a new task never takes the id of a cleared one. */
+const lastNumberPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'last-number.json');
+
+/** Before a task's record is removed: remember its number. */
+export function keepMemberNumber(id: string, env: NodeJS.ProcessEnv): void {
+  const n = Number(memberNumber(id) ?? 0);
+  if (n > readJson<number>(lastNumberPath(env), 0)) writeJsonAtomic(lastNumberPath(env), n);
 }
 
 /**
@@ -236,6 +245,8 @@ interface SpawnClaim {
   /** The project's clone and the branch chosen for the crew member, for a build; null otherwise. */
   repo: string | null;
   branch: string | null;
+  /** The task it will follow (spawn --after): its record and commit are needed until this one's record is saved. */
+  after?: string;
   pid: number;
   /** The spawner's start time (session.ts processStarted), to tell a reused pid apart; null when it could not be read. */
   started: string | null;
@@ -250,7 +261,7 @@ interface SpawnClaim {
  * Cleared once the task record exists. `started` is read by the caller before it takes the queue lock: reading it can take
  * seconds on Windows.
  */
-export function markSpawning(id: string, claim: Pick<SpawnClaim, 'project' | 'repo' | 'branch' | 'started'>, env: NodeJS.ProcessEnv = process.env): void {
+export function markSpawning(id: string, claim: Pick<SpawnClaim, 'project' | 'repo' | 'branch' | 'started' | 'after'>, env: NodeJS.ProcessEnv = process.env): void {
   writeJsonAtomic(spawningFile(id, env), { ...claim, pid: process.pid, at: Date.now() });
 }
 
