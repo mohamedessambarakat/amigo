@@ -9,6 +9,7 @@ import { HEARTBEAT_MS, memberNumber, beat, newId, nextMemberNumber, parseStatus,
 import { installSkills, removeSkills, USER_SKILLS } from '../src/skills.ts';
 import { TEMPLATES } from '../src/templates.ts';
 import { codeRoot } from '../src/paths.ts';
+import { run } from '../src/proc.ts';
 import { branchName, looksSecret } from '../src/git.ts';
 import { cleanup, makeHome, tmpDir } from './helpers.ts';
 
@@ -230,6 +231,14 @@ describe('agent templates and skills', () => {
     } finally {
       cleanup(dir);
     }
+  });
+});
+
+describe('killing a process tree', () => {
+  it("never kills amigo's own process: a recorded pid that is now its own was reused", () => {
+    const proc = new URL('../src/proc.ts', import.meta.url).href;
+    const r = run(process.execPath, ['--input-type=module', '-e', `import { killTree } from ${JSON.stringify(proc)}; killTree(process.pid); console.log('still here');`]);
+    assert.equal(r.stdout.trim(), 'still here', `exit ${r.status}, stderr "${r.stderr}"`);
   });
 });
 
