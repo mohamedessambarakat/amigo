@@ -1,13 +1,13 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve, win32 } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsx.ts';
-import { validateCategories, validateLaneCapacity, validateLead, validateProjectCapacity, validateTopic, type Categories, type LaneConfig, type LeadSettings } from './settings.ts';
+import { effortsFor, expandHome, validateCategories, validateLaneCapacity, validateLead, validateProjectCapacity, validateTopic, type Categories, type LaneConfig, type LeadSettings } from './settings.ts';
 import { clonePath, configDir, configPath, dataDir, projectsDir, projectsPath, stateDir } from './paths.ts';
 
 /** How to start one agent CLI. Each is an argv array; `{prompt}` is replaced by the prompt text. */
 export interface AgentTemplate {
-  /** Interactive session that stays open for the user (amigo). Optional: some agents can only be crew members. */
-  amigo?: string[];
+  /** The lead's interactive session (the one the user talks to). Only Claude Code and Codex can lead. */
+  lead?: string[];
   /**
    * A crew member. Claude Code runs it as an interactive session (any -p is dropped); other agents run one task and exit, unless
    * `interactive` says the template starts an interactive session.
@@ -21,14 +21,18 @@ export interface AgentTemplate {
   interactive?: boolean;
 }
 
-/** config.json: every setting of amigo except the project registry (data/projects.json), which amigo itself writes. */
+/** config.json: every setting of mate except the project registry (data/projects.json), which mate itself writes. */
 export interface Config {
   /** The switch for phone notifications (notify.ts). Off unless it is true. */
   ENABLE_NOTIFICATIONS: boolean;
   /** The ntfy topic they go to; empty falls back to the NTFY_TOPIC variable. */
   ntfyTopic: string;
-  /** The agent, model and effort of amigo's own session. */
-  amigo?: LeadSettings;
+  /** The agent, model and effort of the lead session (the one the user talks to). */
+  lead?: LeadSettings;
+  /** The user's first name, used now and then in chat. Empty: mate uses none. */
+  userName: string;
+  /** The folder of the user's own agent memory (one fact per file plus an index), where /remember files preferences. Empty: none. */
+  memoryDir: string;
   /** Which models do simple, normal, hard and premium work (dispatch.ts). */
   categories?: Categories;
   agents: Record<string, AgentTemplate>;
@@ -38,7 +42,7 @@ export interface Config {
   memberMb: number;
   /** Free memory, in MB, that must remain after a crew member starts. */
   reserveMb: number;
-  /** The context size, in tokens, at which amigo's own session rotates to a fresh one (rotate.ts); 0 never rotates. */
+  /** The context size, in tokens, at which mate's own session rotates to a fresh one (rotate.ts); 0 never rotates. */
   rotateAtTokens: number;
   /**
    * A Claude Code crew member's context window, in tokens: it compacts its conversation shortly before this (Claude Code keeps about
@@ -51,10 +55,12 @@ export interface Config {
   projectCapacity?: Record<string, number>;
 }
 
-/** Settings an older amigo wrote into the file itself: dropped quietly, the Boss never chose them. */
+/** Settings an older mate wrote into the file itself: dropped quietly, the user never chose them. */
 const RETIRED_KEYS: readonly string[] = ['checkTimeoutMin', 'armMb', 'maxArms'];
+/** Keys renamed since: the old name is still read. */
+const RENAMED_KEYS: Record<string, string> = { amigo: 'lead' };
 
-const CONFIG_KEYS: readonly (keyof Config)[] = ['ENABLE_NOTIFICATIONS', 'ntfyTopic', 'amigo', 'categories', 'agents', 'defaultAgent', 'memberMb', 'reserveMb', 'rotateAtTokens', 'memberContextTokens', 'laneCapacity', 'projectCapacity'];
+const CONFIG_KEYS: readonly (keyof Config)[] = ['ENABLE_NOTIFICATIONS', 'ntfyTopic', 'userName', 'memoryDir', 'lead', 'categories', 'agents', 'defaultAgent', 'memberMb', 'reserveMb', 'rotateAtTokens', 'memberContextTokens', 'laneCapacity', 'projectCapacity'];
 
 /** The smallest autoCompactWindow Claude Code takes. */
 const MIN_CONTEXT_TOKENS = 100_000;
@@ -66,25 +72,25 @@ export const DELIVERY_MODES: readonly DeliveryMode[] = ['no-mistakes', 'direct-P
 export const DEFAULT_MODE: DeliveryMode = 'no-mistakes';
 
 /**
- * One registered project. amigo works on its own clone in projects/<name> (`path`, derived, never stored), made from `source`
- * by `amigo add`. The registry records the Boss's standing delivery posture: `mode`, `yolo` (merge authority only: amigo may
+ * One registered project. mate works on its own clone in projects/<name> (`path`, derived, never stored), made from `source`
+ * by `mate add`. The registry records the user's standing delivery posture: `mode`, `yolo` (merge authority only: mate may
  * merge green, in-scope work itself).
  */
 export interface Project {
   name: string;
   /** What the clone was made from: a URL or a local path, as given to git clone. */
   source: string;
-  /** amigo's clone: projects/<name> under the home. Read-only to amigo except through the guarded sync (see sync.ts). */
+  /** mate's clone: projects/<name> under the home. Read-only to mate except through the guarded sync (see sync.ts). */
   path: string;
   mode: DeliveryMode;
   yolo: boolean;
   /** The project has no CI: a PR with no check reported may then merge. Off by default, an empty check list is not green. */
   noCi?: boolean;
-  /** The Boss confirmed the hooks in the project's own .claude/settings.json: crew worktrees are then auto-trusted although the default branch defines hooks (see trust.ts). */
+  /** The user confirmed the hooks in the project's own .claude/settings.json: crew worktrees are then auto-trusted although the default branch defines hooks (see trust.ts). */
   trustHooks?: boolean;
   /** New builds of this project run on this machine (a hc machine, see remote.ts) instead of here; spawn --on names one for a single task. */
   machine?: string;
-  /** A live install of this project (a folder the Boss runs it from), fast-forwarded after a confirmed merge. */
+  /** A live install of this project (a folder the user runs it from), fast-forwarded after a confirmed merge. */
   live?: string;
   addedAt?: string;
   /** Rules every crew member working on this project must follow. */
@@ -95,10 +101,10 @@ export interface Project {
   watch?: string[];
 }
 
-const STARTER_CONFIG: Config = { ENABLE_NOTIFICATIONS: false, ntfyTopic: '', agents: {}, memberMb: 600, reserveMb: 2048, rotateAtTokens: 300_000, memberContextTokens: 300_000 };
+const STARTER_CONFIG: Config = { ENABLE_NOTIFICATIONS: false, ntfyTopic: '', userName: '', memoryDir: '', agents: {}, memberMb: 600, reserveMb: 2048, rotateAtTokens: 300_000, memberContextTokens: 300_000 };
 
 /**
- * A satellite home belongs to a PC's amigo (remote-side.ts): it holds the crew members that run on this machine, and never drains,
+ * A satellite home belongs to a PC's mate (remote-side.ts): it holds the crew members that run on this machine, and never drains,
  * refreshes or spawns on its own. config/satellite.json marks it.
  */
 export const satellitePath = (env: NodeJS.ProcessEnv = process.env): string => join(configDir(env), 'satellite.json');
@@ -120,22 +126,38 @@ function isArgv(v: unknown): v is string[] {
   return Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string' && x !== '');
 }
 
+/** What kind of agent a template runs: Claude Code and Codex get model and effort flags, others only record them. */
+export function commandKind(argv: readonly string[] | undefined): 'claude' | 'codex' | 'other' {
+  const cmd = win32.basename(argv?.[0] ?? '');
+  return /^claude(\.(exe|cmd))?$/i.test(cmd) ? 'claude' : /^codex(\.(exe|cmd|ps1))?$/i.test(cmd) ? 'codex' : 'other';
+}
+export const agentKind = (t: Pick<AgentTemplate, 'member'> | undefined): 'claude' | 'codex' | 'other' => commandKind(t?.member);
+/** What runs an agent's lead session: Claude Code, Codex, or nothing that can lead. */
+export const leadKind = (t: Pick<AgentTemplate, 'lead'> | undefined): 'claude' | 'codex' | 'other' => commandKind(t?.lead);
+
 export function validateConfig(raw: unknown, where = 'config.json'): Config {
-  const o = raw as Partial<Config> | null;
-  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(`${where}: must be a JSON object`);
-  for (const key of Object.keys(o)) if (!(CONFIG_KEYS as readonly string[]).includes(key) && !RETIRED_KEYS.includes(key)) throw new Error(`${where}: unknown setting "${key}" (known: ${CONFIG_KEYS.join(', ')})`);
+  const given = raw as Record<string, unknown> | null;
+  if (!given || typeof given !== 'object' || Array.isArray(given)) throw new Error(`${where}: must be a JSON object`);
+  const o = Object.fromEntries(Object.entries(given).map(([k, v]) => [RENAMED_KEYS[k] && !(RENAMED_KEYS[k] in given) ? RENAMED_KEYS[k] : k, v])) as Partial<Config> & Record<string, unknown>;
+  for (const key of Object.keys(o)) if (!(CONFIG_KEYS as readonly string[]).includes(key) && !RETIRED_KEYS.includes(key) && !(key in RENAMED_KEYS)) throw new Error(`${where}: unknown setting "${key}" (known: ${CONFIG_KEYS.join(', ')})`);
   if (o.ENABLE_NOTIFICATIONS !== undefined && typeof o.ENABLE_NOTIFICATIONS !== 'boolean') throw new Error(`${where}: "ENABLE_NOTIFICATIONS" must be true or false`);
-  const agents = o.agents ?? {};
-  if (typeof agents !== 'object' || Array.isArray(agents)) throw new Error(`${where}: "agents" must be an object`);
-  for (const [name, t] of Object.entries(agents)) {
-    for (const kind of ['amigo', 'member'] as const) {
-      const argv = (t as Partial<AgentTemplate> | null)?.[kind];
-      if (kind === 'amigo' && argv === undefined) continue;
+  for (const key of ['userName', 'memoryDir'] as const) if (o[key] !== undefined && typeof o[key] !== 'string') throw new Error(`${where}: "${key}" must be text`);
+  if (o.memoryDir && !isAbsolute(expandHome(o.memoryDir))) throw new Error(`${where}: "memoryDir" must be an absolute or ~/ path`);
+  const rawAgents = o.agents ?? {};
+  if (typeof rawAgents !== 'object' || Array.isArray(rawAgents)) throw new Error(`${where}: "agents" must be an object`);
+  const agents: Record<string, AgentTemplate> = {};
+  for (const [name, raw] of Object.entries(rawAgents)) {
+    // A template's lead session was called "amigo" before the rename.
+    const { amigo, ...rest } = (raw ?? {}) as Partial<AgentTemplate> & { amigo?: unknown };
+    const t = { ...(amigo !== undefined && rest.lead === undefined ? { lead: amigo } : {}), ...rest } as Partial<AgentTemplate>;
+    for (const kind of ['lead', 'member'] as const) {
+      const argv = t[kind];
+      if (kind === 'lead' && argv === undefined) continue;
       if (!isArgv(argv)) throw new Error(`${where}: agents.${name}.${kind} must be a non-empty array of strings`);
       if (!argv.slice(1).some((a) => a.includes('{prompt}'))) throw new Error(`${where}: agents.${name}.${kind} needs a "{prompt}" argument`);
     }
-    const interactive = (t as Partial<AgentTemplate>).interactive;
-    if (interactive !== undefined && typeof interactive !== 'boolean') throw new Error(`${where}: agents.${name}.interactive must be true or false`);
+    if (t.interactive !== undefined && typeof t.interactive !== 'boolean') throw new Error(`${where}: agents.${name}.interactive must be true or false`);
+    agents[name] = t as AgentTemplate;
   }
   const mb = (key: 'memberMb' | 'reserveMb'): number => {
     const v = o[key] ?? STARTER_CONFIG[key];
@@ -149,16 +171,30 @@ export function validateConfig(raw: unknown, where = 'config.json'): Config {
   const memberContextTokens = o.memberContextTokens ?? STARTER_CONFIG.memberContextTokens;
   if (typeof memberContextTokens !== 'number' || !Number.isInteger(memberContextTokens) || (memberContextTokens !== 0 && memberContextTokens < MIN_CONTEXT_TOKENS)) throw new Error(`${where}: "memberContextTokens" must be a whole number of tokens, ${MIN_CONTEXT_TOKENS} or more, or 0 (the user's own setting)`);
   if (o.defaultAgent !== undefined && !(o.defaultAgent in agents)) throw new Error(`${where}: defaultAgent "${o.defaultAgent}" is not in "agents"`);
-  const amigo = o.amigo === undefined ? undefined : validateLead(o.amigo, `${where}: amigo`);
+  const lead = o.lead === undefined ? undefined : validateLead(o.lead, `${where}: lead`);
   const categories = o.categories === undefined ? undefined : validateCategories(o.categories, `${where}: categories`);
+  const effortFits = (agent: string, effort: string | undefined, at: string): void => {
+    const takes = effortsFor(agentKind(agents[agent]));
+    if (effort && !takes.includes(effort as never)) throw new Error(`${at}.effort "${effort}" is not one ${agent} takes: ${takes.join(', ')}`);
+  };
   for (const [name, c] of Object.entries(categories ?? {})) {
-    for (const [i, p] of c.use.entries()) if (!(p.agent in agents)) throw new Error(`${where}: categories.${name}.use[${i}].agent "${p.agent}" is not in "agents"`);
+    for (const [i, p] of c.use.entries()) {
+      if (!(p.agent in agents)) throw new Error(`${where}: categories.${name}.use[${i}].agent "${p.agent}" is not in "agents"`);
+      effortFits(p.agent, p.effort, `${where}: categories.${name}.use[${i}]`);
+    }
   }
-  if (amigo?.agent && !(amigo.agent in agents)) throw new Error(`${where}: amigo.agent "${amigo.agent}" is not in "agents"`);
+  if (lead && !lead.agent && (lead.model || lead.effort)) throw new Error(`${where}: lead needs an "agent" when it names a model or effort`);
+  if (lead?.agent && !(lead.agent in agents)) throw new Error(`${where}: lead.agent "${lead.agent}" is not in "agents"`);
+  if (lead?.agent && lead.effort) {
+    const takes = effortsFor(leadKind(agents[lead.agent]));
+    if (!takes.includes(lead.effort)) throw new Error(`${where}: lead.effort "${lead.effort}" is not one ${lead.agent} takes: ${takes.join(', ')}`);
+  }
   return {
     ENABLE_NOTIFICATIONS: o.ENABLE_NOTIFICATIONS ?? false,
     ntfyTopic: validateTopic(o.ntfyTopic, `${where}: ntfyTopic`),
-    ...(amigo ? { amigo } : {}),
+    userName: (o.userName ?? '').trim(),
+    memoryDir: (o.memoryDir ?? '').trim(),
+    ...(lead ? { lead } : {}),
     ...(categories ? { categories } : {}),
     agents,
     ...(o.defaultAgent ? { defaultAgent: o.defaultAgent } : {}),
@@ -170,6 +206,9 @@ export function validateConfig(raw: unknown, where = 'config.json'): Config {
     ...(o.projectCapacity === undefined ? {} : { projectCapacity: validateProjectCapacity(o.projectCapacity, `${where}: projectCapacity`) }),
   };
 }
+
+/** The memory folder with ~ resolved, or null when none is set. */
+export const memoryFolder = (config: Pick<Config, 'memoryDir'>): string | null => (config.memoryDir ? expandHome(config.memoryDir) : null);
 
 /** Settings files that config.json replaced. One left behind is reported, never quietly ignored. */
 const REPLACED: Record<string, string> = { 'crew-dispatch.json': 'categories', 'lane-capacity': 'laneCapacity', 'project-capacity': 'projectCapacity' };
@@ -191,7 +230,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return validateConfig(raw, configPath(env));
 }
 
-/** Why config.json cannot be used, or null. Nothing queued starts and amigo's session does not rotate until it is fixed. */
+/** Why config.json cannot be used, or null. Nothing queued starts and mate's session does not rotate until it is fixed. */
 export function configProblem(env: NodeJS.ProcessEnv): string | null {
   try {
     loadConfig(env);
@@ -279,7 +318,7 @@ export function saveProjects(projects: Project[], env: NodeJS.ProcessEnv = proce
 
 export function findProject(projects: Project[], name: string): Project {
   const p = projects.find((x) => x.name === name);
-  if (!p) throw new Error(`Unknown project "${name}". Known: ${projects.map((x) => x.name).join(', ') || '(none yet: amigo add <git url or path>)'}`);
+  if (!p) throw new Error(`Unknown project "${name}". Known: ${projects.map((x) => x.name).join(', ') || '(none yet: mate add <git url or path>)'}`);
   return p;
 }
 
@@ -307,8 +346,8 @@ export function nameFromSource(source: string): string {
  */
 export function remoteDeliveryProblem(p: Pick<Project, 'name' | 'mode' | 'source'>, machine: string): string | null {
   if (p.mode === 'local-only') return `${p.name} delivers local-only: its branch would exist only on ${machine}, so its work could never land. Remote crew members need a pushed branch (direct-PR).`;
-  if (p.mode === 'no-mistakes') return `${p.name} delivers through no-mistakes, which needs the no-mistakes tool and its daemon on ${machine}; amigo does not set that up yet. Remote crew members work in direct-PR projects for now.`;
-  if (!/^(https?:\/\/|ssh:\/\/|git@)/i.test(p.source)) return `${p.name} was cloned from ${p.source}, a path on this machine, which ${machine} cannot clone. Register it from its git URL (amigo add <url>).`;
+  if (p.mode === 'no-mistakes') return `${p.name} delivers through no-mistakes, which needs the no-mistakes tool and its daemon on ${machine}; mate does not set that up yet. Remote crew members work in direct-PR projects for now.`;
+  if (!/^(https?:\/\/|ssh:\/\/|git@)/i.test(p.source)) return `${p.name} was cloned from ${p.source}, a path on this machine, which ${machine} cannot clone. Register it from its git URL (mate add <url>).`;
   return null;
 }
 

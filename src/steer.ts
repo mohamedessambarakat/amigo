@@ -19,7 +19,7 @@ import { HC_ROUTING_ENV, HERDR_TIMEOUT_MS, terminalBackend, type BackendName, ty
  *   state/tasks/<id>/inbox/handled/   the crew member's move into here IS the acknowledgement
  *
  * Record format:
- *   schema=amigo-task-inbox.v1
+ *   schema=mate-task-inbox.v1
  *   at=<UTC timestamp>
  *   body-terminator=1     the writer added exactly one final newline that is not part of the message
  *   --
@@ -27,7 +27,7 @@ import { HC_ROUTING_ENV, HERDR_TIMEOUT_MS, terminalBackend, type BackendName, ty
  *
  * Numbers are never reused within a task: allocation counts both the inbox and handled/.
  */
-export const INBOX_SCHEMA = 'amigo-task-inbox.v1';
+export const INBOX_SCHEMA = 'mate-task-inbox.v1';
 
 export const inboxDir = (id: string, env: NodeJS.ProcessEnv = process.env): string => join(taskDir(id, env), 'inbox');
 const handledDir = (id: string, env: NodeJS.ProcessEnv): string => join(inboxDir(id, env), 'handled');
@@ -37,7 +37,7 @@ const MSG_RE = /^(\d+)\.msg$/;
 export function doorbell(id: string, env: NodeJS.ProcessEnv = process.env, remote?: Pick<RemoteInfo, 'home'>): string {
   // A remote crew member reads its inbox on its own machine, at that machine's path.
   const dir = (remote ? `${remote.home}/state/tasks/${id}/inbox` : inboxDir(id, env)).replaceAll('\\', '/');
-  return `amigo: an instruction is waiting in ${dir} - read every *.msg file there in numeric order, act on each, then move each one into ${dir}/handled/ to acknowledge it.`;
+  return `mate: an instruction is waiting in ${dir} - read every *.msg file there in numeric order, act on each, then move each one into ${dir}/handled/ to acknowledge it.`;
 }
 
 /** The next free message number: one more than the highest used in the inbox or handled/. */
@@ -223,7 +223,7 @@ function releaseMarker(marker: string, token: string): void {
   }
 }
 
-/** Starts `amigo <args>` detached and returns its pid. */
+/** Starts `mate <args>` detached and returns its pid. */
 export type WorkerSpawner = (args: string[], env: NodeJS.ProcessEnv) => number | undefined;
 const spawnDetached: WorkerSpawner = (args, env) => {
   const child = spawn(process.execPath, [cliPath, ...args], { detached: true, stdio: 'ignore', windowsHide: true, env });
@@ -233,7 +233,7 @@ const spawnDetached: WorkerSpawner = (args, env) => {
 };
 
 /**
- * Queue a ring for a crew member that is not ready yet: a detached `amigo _ring <id> --token <t>` waits for its agent
+ * Queue a ring for a crew member that is not ready yet: a detached `mate _ring <id> --token <t>` waits for its agent
  * (ringWhenReady). One at a time per crew member, held by the marker `ring.pending` (`<worker pid> <token>`): the doorbell is
  * constant, so one ring covers every message waiting by then. False when one is already waiting.
  */
@@ -242,7 +242,7 @@ export function startRingWorker(id: string, env: NodeJS.ProcessEnv, backend: Bac
   const token = randomBytes(6).toString('hex');
   if (!claimMarker(marker, `0 ${token}`)) return false;
   try {
-    const pid = spawnWorker(['_ring', id, '--token', token], { ...env, AMIGO_HOME: home(env), AMIGO_TERMINAL: backend });
+    const pid = spawnWorker(['_ring', id, '--token', token], { ...env, MATE_HOME: home(env), MATE_TERMINAL: backend });
     if (!pid) throw new Error('the ring worker did not start');
     // The worker may be done already and have removed the marker: write its pid only into our own marker.
     if (readFileSync(marker, 'utf8') === `0 ${token}`) writeFileSync(marker, `${pid} ${token}`);
@@ -254,7 +254,7 @@ export function startRingWorker(id: string, env: NodeJS.ProcessEnv, backend: Bac
 }
 
 /**
- * `amigo _ring <id>`: wait (up to RING_WAIT_MS) until the crew member's agent is ready, then ring once. It stops early when the
+ * `mate _ring <id>`: wait (up to RING_WAIT_MS) until the crew member's agent is ready, then ring once. It stops early when the
  * inbox has nothing waiting or the task closed. The outcome goes to the crew member's output.log and is returned. With the token
  * of the marker that started it, it removes that marker at the end.
  */
@@ -267,7 +267,7 @@ export async function ringWhenReady(
   const wait = opts.sleep ?? sleep;
   const waitMs = opts.waitMs ?? RING_WAIT_MS;
   const deadline = now() + waitMs;
-  const runner = opts.runner ?? (env.AMIGO_TERMINAL === 'test' ? undefined : patientRunner());
+  const runner = opts.runner ?? (env.MATE_TERMINAL === 'test' ? undefined : patientRunner());
   let outcome: string;
   try {
     for (;;) {
@@ -300,7 +300,7 @@ export async function ringWhenReady(
   } finally {
     if (opts.token) releaseMarker(ringMarker(id, env), opts.token);
   }
-  const line = `amigo: queued doorbell for the inbox: ${outcome}`;
+  const line = `mate: queued doorbell for the inbox: ${outcome}`;
   try {
     appendFileSync(logFile(id, env), `${line}\n`);
   } catch {
@@ -310,7 +310,7 @@ export async function ringWhenReady(
 }
 
 /**
- * `amigo send`: write the message durably, close the named open decisions (a `resolved` status line per key, written at
+ * `mate send`: write the message durably, close the named open decisions (a `resolved` status line per key, written at
  * answer time), then ring. The record decides success; a failed ring only says so. A crew member that is not ready yet is
  * rung by a background worker once it is.
  */
@@ -337,7 +337,7 @@ export function sendMessage(
     file = writeInbox(id, message, env);
     out.push(`Recorded for ${id}: ${file}`);
     for (const key of opts.resolveKeys ?? []) {
-      appendStatus(id, formatStatusLine('resolved', `answered by amigo: ${message.split(/\r?\n/)[0]!.slice(0, 120)}`, { key }), env);
+      appendStatus(id, formatStatusLine('resolved', `answered by mate: ${message.split(/\r?\n/)[0]!.slice(0, 120)}`, { key }), env);
       out.push(`Closed the open item [${key}].`);
     }
   }
@@ -351,8 +351,8 @@ export function sendMessage(
       queued = err as Error;
     }
     if (queued instanceof Error) out.push(`Did not ring: ${r.why}, and a ring for later could not be queued: ${queued.message}. The message waits in the inbox; send again once the crew member is up.`);
-    else out.push(`Not rung yet: ${r.why}. ${queued ? 'amigo rings it' : 'A ring already queued rings it'} once its agent is ready (waiting up to ${RING_WAIT_MS / 1000}s; the outcome goes to its output.log). The message waits in the inbox meanwhile.`);
-  } else if (r.outcome === 'dialog') out.push(`Did not ring: ${r.why}. The message waits in the inbox; answer the dialog in ${id}'s tab, and its next doorbell (the next amigo send to it) covers this message too.`);
-  else out.push(`Did not ring (${r.why}). The message waits in the inbox; if the crew member is not running, relaunch it: amigo control ${id} relaunch --note "check your inbox"`);
+    else out.push(`Not rung yet: ${r.why}. ${queued ? 'mate rings it' : 'A ring already queued rings it'} once its agent is ready (waiting up to ${RING_WAIT_MS / 1000}s; the outcome goes to its output.log). The message waits in the inbox meanwhile.`);
+  } else if (r.outcome === 'dialog') out.push(`Did not ring: ${r.why}. The message waits in the inbox; answer the dialog in ${id}'s tab, and its next doorbell (the next mate send to it) covers this message too.`);
+  else out.push(`Did not ring (${r.why}). The message waits in the inbox; if the crew member is not running, relaunch it: mate control ${id} relaunch --note "check your inbox"`);
   return out;
 }

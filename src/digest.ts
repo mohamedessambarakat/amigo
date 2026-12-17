@@ -3,12 +3,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describeAway, readAway } from './away.ts';
 import { isCmdShim, resolveExecutable } from './command.ts';
-import { configProblem, loadProjects } from './config.ts';
+import { configProblem, loadConfig, loadProjects, memoryFolder } from './config.ts';
 import { readJson, writeJsonAtomic } from './fsx.ts';
 import { ghPath, runGh } from './github.ts';
 import { BEAT_MS, beginNotice, finishNotice, touchNotice } from './notices.ts';
 import { tangleBranch } from './projects.ts';
-import { bossPath, cliPath, home, learningsPath, stateDir } from './paths.ts';
+import { cliPath, home, learningsPath, legacyBossPath, stateDir } from './paths.ts';
 import { backlogActive, replayPendingCloses } from './backlog.ts';
 import { acquireSessionLock, describeHolder, identity, type Acquired, type Identity } from './session.ts';
 import { syncProjects } from './sync.ts';
@@ -20,7 +20,7 @@ import { treehousePath } from './worktree.ts';
 
 /**
  * The session-start digest (ported from fm-session-start.sh and the session-start-recovery skill), run once per
- * session by amigo's SessionStart hook or by `amigo digest`. In order:
+ * session by mate's SessionStart hook or by `mate digest`. In order:
  *   1. LOCK         take the session lock first, before anything changes shared state; without it the session is read-only
  *   2. BOOTSTRAP    detect-only tool checks (herdr-app/hc versions, treehouse, no-mistakes, tasks-axi, gh) and clone tangles
  *   3. WAKE QUEUE   locked only: drain and present the durable queue, with its acknowledgement command
@@ -28,7 +28,7 @@ import { treehousePath } from './worktree.ts';
  *   5. FLEET STATE  every open task with its current state and the recovery it needs
  *      BACKLOG      locked, with a backlog only: replay backlog closes that failed earlier (backlog.ts)
  *   6. NETWORK      locked only: GitHub auth and the clone refresh run in a background worker; the digest never waits on them
- *   7. CONTEXT      the project registry, boss.md and learnings.md, with ABSENT markers for missing files
+ *   7. CONTEXT      the project registry, where the user's memory is, and learnings.md (ABSENT when missing)
  */
 
 const NO_MISTAKES_MIN = '1.46.0';
@@ -65,25 +65,25 @@ function toolVersion(file: string): string | null {
 export function bootstrapProblems(env: NodeJS.ProcessEnv): string[] {
   const out: string[] = [...backendVersionWarnings(env)];
   const config = configProblem(env);
-  if (config) out.push(`config: ${config} Nothing starts until it is fixed: tell the Boss.`);
+  if (config) out.push(`config: ${config} Nothing starts until it is fixed: tell the user.`);
   if (!treehousePath(env)) out.push('treehouse is not installed: builds cannot lease worktrees (https://github.com/kunchenguid/treehouse).');
   const floor = (name: string, override: string | undefined, min: string) => {
     const file = resolveExecutable(override || name, env);
     if (!file) return out.push(`${name} is not installed (needs ${min} or newer).`);
     const v = toolVersion(file);
-    if (!v) out.push(`${name} did not report its version (${file} --version); amigo needs ${min} or newer.`);
-    else if (!versionAtLeast(v, min)) out.push(`${name} ${v} is older than the ${min} amigo needs: ask the Boss before upgrading it.`);
+    if (!v) out.push(`${name} did not report its version (${file} --version); mate needs ${min} or newer.`);
+    else if (!versionAtLeast(v, min)) out.push(`${name} ${v} is older than the ${min} mate needs: ask the user before upgrading it.`);
   };
-  floor('no-mistakes', env.AMIGO_NO_MISTAKES, NO_MISTAKES_MIN);
-  floor('tasks-axi', env.AMIGO_TASKS_AXI, TASKS_AXI_MIN);
+  floor('no-mistakes', env.MATE_NO_MISTAKES, NO_MISTAKES_MIN);
+  floor('tasks-axi', env.MATE_TASKS_AXI, TASKS_AXI_MIN);
   if (!ghPath(env)) out.push('gh (the GitHub CLI) is not installed: pull requests and merges cannot run.');
   for (const p of loadProjects(env)) {
     if (!existsSync(p.path)) {
-      out.push(`${p.name}: its clone is missing (${p.path}); amigo add ${p.source} --name ${p.name} makes it again.`);
+      out.push(`${p.name}: its clone is missing (${p.path}); mate add ${p.source} --name ${p.name} makes it again.`);
       continue;
     }
     const tangled = tangleBranch(p.path);
-    if (tangled) out.push(`${p.name}: the clone is on branch ${tangled}, not its default; amigo sync reports it, and nothing is forced.`);
+    if (tangled) out.push(`${p.name}: the clone is on branch ${tangled}, not its default; mate sync reports it, and nothing is forced.`);
   }
   return out;
 }
@@ -91,19 +91,19 @@ export function bootstrapProblems(env: NodeJS.ProcessEnv): string[] {
 const RECOVERY_RULES = [
   'Recovery rules (stopped crew member):',
   '- A crew member whose pull request already landed is not a recovery case: close it the ordinary way, never with --force.',
-  '- Read its state first (amigo status <id>). Its worktree and commits are kept: never spawn a fresh copy of the task or close --force while they hold unlanded work.',
-  '- Relaunch it in its own worktree, same task, with its brief plus a short progress note: amigo control <id> relaunch --note "<what is done, what is left>".',
-  "- The full playbook is skills/agent/stuck-crew-recovery.md in amigo's code folder.",
-  '- A crew member that is confused or looping gets one corrective line; one genuinely wedged after that is relaunched. If a second relaunch fails, report the plain failure, the preserved work and the consequence to the Boss.',
+  '- Read its state first (mate status <id>). Its worktree and commits are kept: never spawn a fresh copy of the task or close --force while they hold unlanded work.',
+  '- Relaunch it in its own worktree, same task, with its brief plus a short progress note: mate control <id> relaunch --note "<what is done, what is left>".',
+  "- The full playbook is skills/agent/stuck-crew-recovery.md in mate's code folder.",
+  '- A crew member that is confused or looping gets one corrective line; one genuinely wedged after that is relaunched. If a second relaunch fails, report the plain failure, the preserved work and the consequence to the user.',
   '- A low context reading is not wedging.',
 ].join('\n');
 
 const SUPERVISION = [
   'SUPERVISION (Claude Code; the Stop hook owns the watcher):',
-  '1. Drain first: amigo wake drain. After handling every wake (and reconciling amigo inbox), run the exact WAKE_ACK_REQUIRED command it printed; until then the wakes stay queued.',
+  '1. Drain first: mate wake drain. After handling every wake (and reconciling mate inbox), run the exact WAKE_ACK_REQUIRED command it printed; until then the wakes stay queued.',
   '2. Every turn end while work is open arms one zero-token watcher through the Stop hook. Never start it yourself and never poll in a loop.',
-  '3. A Stop hook wake (signal:, stale:, check:, heartbeat, recovery:) means: run amigo wake drain first, then handle it. stale: means a crew member stopped responding: follow the recovery rules below.',
-  '4. One "amigo watcher auto-arm FAILED" notice means the mechanism is broken: drain, look at why (amigo watch in a shell), and do not turn it into a manual re-arm loop.',
+  '3. A Stop hook wake (signal:, stale:, check:, heartbeat, recovery:) means: run mate wake drain first, then handle it. stale: means a crew member stopped responding: follow the recovery rules below.',
+  '4. One "mate watcher auto-arm FAILED" notice means the mechanism is broken: drain, look at why (mate watch in a shell), and do not turn it into a manual re-arm loop.',
   '5. Waiting on the watcher is silent: no idle progress messages.',
 ].join('\n');
 
@@ -128,9 +128,21 @@ export function fleetState(env: NodeJS.ProcessEnv): string {
     `FLEET STATE (${open.length} open; the endpoint read is a presence check, not proof the work is gone):`,
     ...lines,
     ...recover.map((t) => `RECOVER ${t.id}: it stopped responding ${AT_REST_WORDS[t.status] ?? 'mid-turn'}. Its work stays in ${t.remote ? `${t.remote.worktree} on ${t.machine}` : (t.worktree ?? t.cwd)}. Follow the recovery rules.`),
-    ...(unread.length ? [`UNREAD RESULTS: ${unread.map((t) => t.id).join(', ')} (amigo inbox shows them)`] : []),
+    ...(unread.length ? [`UNREAD RESULTS: ${unread.map((t) => t.id).join(', ')} (mate inbox shows them)`] : []),
     ...(recover.length ? ['', RECOVERY_RULES] : []),
   ].join('\n');
+}
+
+/** Where the user's preferences live: a pointer, since the agent reads that index only when a preference matters. */
+function memoryLine(env: NodeJS.ProcessEnv): string {
+  let dir: string | null = null;
+  try {
+    dir = memoryFolder(loadConfig(env));
+  } catch {
+    // a broken config.json is reported elsewhere in the digest
+  }
+  if (!dir) return '--- user memory: none set (memoryDir in config.json) ---';
+  return existsSync(dir) ? `--- user memory: ${dir.replaceAll('\\', '/')} (its MEMORY.md indexes one preference per file) ---` : `--- user memory: ${dir} is set but does not exist ---`;
 }
 
 /** The context files, each delimited, with an explicit ABSENT marker for a missing one. */
@@ -143,11 +155,13 @@ function contextDigest(env: NodeJS.ProcessEnv): string {
   const projects = loadProjects(env);
   const registry = projects.length
     ? projects.map((p) => `- ${p.name} [${p.mode}${p.yolo ? ' +yolo' : ''}] ${p.path} (from ${p.source})${p.live ? ` live: ${p.live}` : ''}`).join('\n')
-    : '(no projects registered: amigo add <git url or path>)';
+    : '(no projects registered: mate add <git url or path>)';
   return [
     'CONTEXT:',
     `--- projects ---\n${registry}\n--- end projects ---`,
-    file('boss.md', bossPath(env), "the Boss's preferences are not recorded yet: use amigo's defaults"),
+    memoryLine(env),
+    // Before preferences moved to the user's own memory they lived here: shown until /remember moves them and the file is deleted.
+    ...(existsSync(legacyBossPath(env)) ? [file('boss.md (old: move what still matters into the user memory with /remember, then delete this file)', legacyBossPath(env), '')] : []),
     file('learnings.md', learningsPath(env), 'nothing learned yet'),
   ].join('\n');
 }
@@ -155,14 +169,14 @@ function contextDigest(env: NodeJS.ProcessEnv): string {
 /** Start the network checks in a detached worker; their result arrives as an inbox notice (and a wake when something is wrong). */
 function startNetworkChecks(env: NodeJS.ProcessEnv): void {
   const id = beginNotice(NETWORK_TITLE, env);
-  const child = spawn(process.execPath, [cliPath, '_netcheck', id], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...env, AMIGO_HOME: home(env) } });
+  const child = spawn(process.execPath, [cliPath, '_netcheck', id], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...env, MATE_HOME: home(env) } });
   child.on('error', () => {});
   child.unref();
 }
 
 export const NETWORK_TITLE = 'session start: network checks';
 
-/** `amigo _netcheck <notice id>`: GitHub authentication and the guarded clone refresh, off the digest's blocking path. */
+/** `mate _netcheck <notice id>`: GitHub authentication and the guarded clone refresh, off the digest's blocking path. */
 export async function runNetworkChecks(noticeId: string, env: NodeJS.ProcessEnv): Promise<void> {
   const timer = setInterval(() => {
     try {
@@ -203,27 +217,27 @@ function lockSection(got: Acquired, me: Identity, env: NodeJS.ProcessEnv): strin
     case 'reclaimed':
       return `LOCK: this session controls ${home(env)} (taken over from a session that is gone: ${describeHolder(got.previous!)}).`;
     case 'held':
-      return `LOCK: READ-ONLY. Another amigo session controls ${home(env)} (${describeHolder(got.lock)}). This session can look (status, inbox) but not spawn, send, close, merge or drain wakes. Work in that session, or close it; a new session takes over once it is gone.`;
+      return `LOCK: READ-ONLY. Another mate session controls ${home(env)} (${describeHolder(got.lock)}). This session can look (status, inbox) but not spawn, send, close, merge or drain wakes. Work in that session, or close it; a new session takes over once it is gone.`;
     case 'no-session':
       return `LOCK: READ-ONLY. ${me.session ? 'The Claude process id is unknown' : 'This is not a Claude Code session'}, so no session lock was taken.`;
   }
 }
 
 /**
- * Build the digest. `once` (the SessionStart hook, and `amigo digest` without --again) gives the full digest only on the
+ * Build the digest. `once` (the SessionStart hook, and `mate digest` without --again) gives the full digest only on the
  * first run of a session; a later run says when it ran.
  */
 export function sessionDigest(env: NodeJS.ProcessEnv, opts: { payloadSession?: string | null; once?: boolean } = {}): string {
   const me = identity(env, opts.payloadSession);
   if (opts.once && me.session) {
     const done = readJson<{ session?: string; at?: string } | null>(digestRecord(env), null);
-    if (done?.session === me.session) return `The session-start digest already ran in this session (at ${done.at}). New events arrive as Stop hook wakes; amigo wake drain shows the queue, amigo digest --again the whole digest.`;
+    if (done?.session === me.session) return `The session-start digest already ran in this session (at ${done.at}). New events arrive as Stop hook wakes; mate wake drain shows the queue, mate digest --again the whole digest.`;
   }
   const got = acquireSessionLock(env, me);
   const locked = got.result === 'acquired' || got.result === 'reanchored' || got.result === 'reclaimed';
   const sections: string[] = [lockSection(got, me, env)];
   const boot = bootstrapProblems(env);
-  sections.push(boot.length ? `BOOTSTRAP (detect only; install or upgrade only after the Boss says yes):\n${boot.map((l) => `- ${l}`).join('\n')}` : 'BOOTSTRAP: all tools present.');
+  sections.push(boot.length ? `BOOTSTRAP (detect only; install or upgrade only after the user says yes):\n${boot.map((l) => `- ${l}`).join('\n')}` : 'BOOTSTRAP: all tools present.');
   sections.push(locked ? describeDrain(drainWakes(env)) : 'WAKE QUEUE: not drained (read-only session).');
   const need = supervisionNeed(env);
   sections.push(`${SUPERVISION}\nNow: ${need.length ? `supervision needed (${need.join(', ')}); watcher ${watcherHealthy(env) ? 'running' : 'arms at the end of this turn'}` : 'nothing needs supervision'}.${listChecks(env).length ? ` Checks: ${listChecks(env).map((c) => c.name).join(', ')}.` : ''}`);
@@ -234,7 +248,7 @@ export function sessionDigest(env: NodeJS.ProcessEnv, opts: { payloadSession?: s
     // A close whose backlog half failed is replayed here too, not only at the next spawn or close.
     try {
       const replayed = replayPendingCloses(env);
-      sections.push(replayed.length ? `BACKLOG: replayed pending close(s):\n${replayed.map((l) => `- ${l}`).join('\n')}` : 'BACKLOG: no pending closes. amigo backlog ready lists what can start.');
+      sections.push(replayed.length ? `BACKLOG: replayed pending close(s):\n${replayed.map((l) => `- ${l}`).join('\n')}` : 'BACKLOG: no pending closes. mate backlog ready lists what can start.');
     } catch (err) {
       sections.push(`BACKLOG: FAILED to replay pending closes: ${(err as Error).message}`);
     }
@@ -242,7 +256,7 @@ export function sessionDigest(env: NodeJS.ProcessEnv, opts: { payloadSession?: s
   if (locked) {
     try {
       startNetworkChecks(env);
-      sections.push(`NETWORK CHECKS: GitHub auth and the clone refresh are running in the background; the result lands in amigo inbox as "${NETWORK_TITLE}", and a problem also arrives as a wake.`);
+      sections.push(`NETWORK CHECKS: GitHub auth and the clone refresh are running in the background; the result lands in mate inbox as "${NETWORK_TITLE}", and a problem also arrives as a wake.`);
     } catch (err) {
       sections.push(`NETWORK CHECKS: could not start: ${(err as Error).message}`);
     }

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { age, memberPrompt, memberRun, amigoPrompt, titleOf } from '../src/squad.ts';
+import { age, memberPrompt, memberRun, matePrompt, titleOf } from '../src/squad.ts';
 import { INLINE_LIMIT, buildLaunch, pointerLine, quoteForCmd, resolveExecutable } from '../src/command.ts';
 import { nameFromSource, pickAgent, validateConfig, validateProjects } from '../src/config.ts';
 import { HEARTBEAT_MS, memberNumber, beat, newId, nextMemberNumber, parseStatus, resolveId, runnerAlive, saveTask, type Task } from '../src/tasks.ts';
 import { installSkills, removeSkills, USER_SKILLS } from '../src/skills.ts';
 import { TEMPLATES } from '../src/templates.ts';
-import { codeRoot } from '../src/paths.ts';
+import { codeRoot, home } from '../src/paths.ts';
 import { run } from '../src/proc.ts';
 import { branchName, looksSecret } from '../src/git.ts';
 import { cleanup, makeHome, tmpDir } from './helpers.ts';
@@ -18,14 +18,14 @@ after(() => cleanup(tmp));
 
 describe('config', () => {
   it('accepts a valid config and fills in the memory gate and the context sizes', () => {
-    const c = validateConfig({ agents: { a: { amigo: ['a', '{prompt}'], member: ['a', '-p', '{prompt}'] } } });
+    const c = validateConfig({ agents: { a: { lead: ['a', '{prompt}'], member: ['a', '-p', '{prompt}'] } } });
     assert.deepEqual([c.memberMb, c.reserveMb, c.rotateAtTokens, c.memberContextTokens], [600, 2048, 300_000, 300_000]);
     assert.equal(pickAgent(c, undefined), 'a');
   });
 
   it('rejects templates without {prompt}, bad memory numbers and an unknown defaultAgent', () => {
-    assert.throws(() => validateConfig({ agents: { a: { amigo: ['a'], member: ['a', '{prompt}'] } } }), /agents.a.amigo needs a "\{prompt\}"/);
-    assert.throws(() => validateConfig({ agents: { a: { amigo: ['a', '{prompt}'] } } }), /agents.a.member must be/);
+    assert.throws(() => validateConfig({ agents: { a: { lead: ['a'], member: ['a', '{prompt}'] } } }), /agents.a.lead needs a "\{prompt\}"/);
+    assert.throws(() => validateConfig({ agents: { a: { lead: ['a', '{prompt}'] } } }), /agents.a.member must be/);
     assert.doesNotThrow(() => validateConfig({ agents: { memberonly: { member: ['some-agent', '--message', '{prompt}'] } } }), 'member-only agents are fine');
     assert.throws(() => validateConfig({ memberMb: -1 }), /memberMb/);
     assert.throws(() => validateConfig({ reserveMb: 'lots' }), /reserveMb/);
@@ -46,12 +46,12 @@ describe('config', () => {
 
   it('explains what to do when no agent is configured', () => {
     assert.throws(() => pickAgent(validateConfig({}), undefined), /No agent configured yet/);
-    assert.throws(() => pickAgent(validateConfig({ agents: { a: { amigo: ['a', '{prompt}'], member: ['a', '{prompt}'] } } }), 'b'), /Unknown agent "b"/);
+    assert.throws(() => pickAgent(validateConfig({ agents: { a: { lead: ['a', '{prompt}'], member: ['a', '{prompt}'] } } }), 'b'), /Unknown agent "b"/);
   });
 
   it('validates projects', () => {
     const abs = join(tmp, 'x');
-    const env = { AMIGO_HOME: abs };
+    const env = { MATE_HOME: abs };
     assert.deepEqual(validateProjects({ projects: [{ name: 'x', source: 'https://example.com/x.git', notes: 'n' }] }, 'p', env), [
       { name: 'x', source: 'https://example.com/x.git', path: join(abs, 'projects', 'x'), mode: 'no-mistakes', yolo: false, notes: 'n' },
     ]);
@@ -68,7 +68,7 @@ describe('config', () => {
     assert.equal(nameFromSource('/x/.hidden'), 'hidden');
     assert.equal(nameFromSource('https://github.com/me/Tripwire.git'), 'tripwire');
     assert.equal(nameFromSource('git@github.com:me/noira-orders.git'), 'noira-orders');
-    assert.equal(nameFromSource('C:\\work\\amigo\\'), 'amigo');
+    assert.equal(nameFromSource('C:\\work\\mate\\'), 'mate');
   });
 });
 
@@ -195,38 +195,40 @@ describe('agent templates and skills', () => {
     assert.doesNotThrow(() => validateConfig({ agents: TEMPLATES }));
   });
 
-  it('installs, updates and removes only its own skill files, and adds missing agents to config', () => {
+  it("puts mate's commands in the home for both agents, never in ~/.claude, and removes old global ones", () => {
     const { dir, env } = makeHome();
     const userHome = join(dir, 'user');
     try {
+      const old = join(userHome, '.claude', 'skills', 'afk', 'SKILL.md');
+      mkdirSync(dirname(old), { recursive: true });
+      writeFileSync(old, '---\nname: afk\n---\n<!-- installed by amigo -->\n');
+      const theirs = join(userHome, '.claude', 'skills', 'quiet', 'SKILL.md');
+      mkdirSync(dirname(theirs), { recursive: true });
+      writeFileSync(theirs, 'their own quiet');
+      // A home other than ~/.mate leaves ~/.claude alone: a test or a trial install must not touch another install's commands.
+      installSkills('claude', env, userHome);
+      assert.ok(existsSync(old), 'a MATE_HOME install never cleans ~/.claude');
+      env.MATE_HOME = join(userHome, '.mate');
       const lines = installSkills('claude', env, userHome);
-      const skill = join(userHome, '.claude', 'skills', 'amigo', 'SKILL.md');
-      assert.match(readFileSync(skill, 'utf8'), /^---\nname: amigo\n[\s\S]*amigo brief --agent claude/);
-      assert.ok(lines.some((l) => l.includes('added its template')));
-      for (const name of USER_SKILLS) {
-        const text = readFileSync(join(userHome, '.claude', 'skills', name, 'SKILL.md'), 'utf8');
-        assert.match(text, new RegExp(`^---\\nname: ${name}\\ndescription: Inside an amigo session only[^\\n]*\\n---\\n\\n<!-- installed by amigo -->\\n`), `/${name} is installed with the marker`);
+      for (const root of [join(home(env), '.claude', 'skills'), join(home(env), '.agents', 'skills')]) {
+        assert.match(readFileSync(join(root, 'mate', 'SKILL.md'), 'utf8'), /^---\nname: mate\n[\s\S]*mate brief/);
+        for (const name of USER_SKILLS) assert.match(readFileSync(join(root, name, 'SKILL.md'), 'utf8'), new RegExp(`^---\\nname: ${name}\\n[\\s\\S]*?\\n---\\n\\n<!-- installed by mate -->\\n`), `${root}: /${name}`);
       }
-      const theirs = join(userHome, '.claude', 'skills', 'afk', 'SKILL.md');
-      writeFileSync(theirs, 'their own afk');
-      assert.ok(installSkills('claude', env, userHome).some((l) => /skipped \/afk: .*not written by amigo/.test(l)), 'a foreign skill of the same name is reported');
-      assert.equal(readFileSync(theirs, 'utf8'), 'their own afk', 'and left alone');
-      assert.deepEqual(JSON.parse(readFileSync(join(env.AMIGO_HOME as string, 'config', 'config.json'), 'utf8')).agents.claude, TEMPLATES.claude);
+      assert.ok(!existsSync(old), 'the command amigo put in ~/.claude/skills is gone');
+      assert.ok(lines.some((l) => l.includes('removed') && l.includes('afk')), lines.join('\n'));
+      assert.equal(readFileSync(theirs, 'utf8'), 'their own quiet', 'a file mate did not write is left alone');
+      assert.ok(!existsSync(join(userHome, '.claude', 'skills', 'mate')), 'nothing new goes into ~/.claude');
+      assert.deepEqual(JSON.parse(readFileSync(join(home(env), 'config', 'config.json'), 'utf8')).agents.claude, TEMPLATES.claude);
       assert.ok(!installSkills('claude', env, userHome).some((l) => l.includes('added its template')), 'never adds an agent twice');
+      installSkills('codex', env, userHome);
+      assert.deepEqual(JSON.parse(readFileSync(join(home(env), 'config', 'config.json'), 'utf8')).agents.codex, TEMPLATES.codex);
+      assert.ok(TEMPLATES.codex!.lead, 'Codex can lead');
+      assert.equal(TEMPLATES.gemini!.lead, undefined);
 
-      // Other agent CLIs are crew members only: their template is added, and no slash command is written.
-      const codex = installSkills('codex', env, userHome);
-      assert.ok(codex.some((l) => /codex: crew members only - amigo itself runs on Claude Code/.test(l)), codex.join('\n'));
-      assert.deepEqual(JSON.parse(readFileSync(join(env.AMIGO_HOME as string, 'config', 'config.json'), 'utf8')).agents.codex, TEMPLATES.codex);
-      assert.equal(TEMPLATES.codex!.amigo, undefined, 'no lead template for another agent');
-      installSkills('gemini', env, userHome);
-      assert.ok(!existsSync(join(userHome, '.gemini', 'commands', 'amigo.toml')));
-
-      const removed = removeSkills(undefined, userHome);
-      assert.equal(removed.length, 1 + USER_SKILLS.length - 1, 'the /amigo skill and every user skill but the foreign /afk');
-      assert.equal(readFileSync(theirs, 'utf8'), 'their own afk');
-      assert.ok(!existsSync(join(userHome, '.claude', 'skills', 'catchup')), 'an emptied skill folder goes too');
-      assert.ok(!existsSync(skill));
+      const removed = removeSkills(env, userHome);
+      assert.equal(removed.length, 2 * (1 + USER_SKILLS.length));
+      assert.ok(!existsSync(join(home(env), '.claude', 'skills', 'catchup')), 'an emptied skill folder goes too');
+      assert.equal(readFileSync(theirs, 'utf8'), 'their own quiet');
       assert.throws(() => installSkills('some-agent', env, userHome), /No built-in template for "some-agent"/);
     } finally {
       cleanup(dir);
@@ -235,7 +237,7 @@ describe('agent templates and skills', () => {
 });
 
 describe('killing a process tree', () => {
-  it("never kills amigo's own process: a recorded pid that is now its own was reused", () => {
+  it("never kills mate's own process: a recorded pid that is now its own was reused", () => {
     const proc = new URL('../src/proc.ts', import.meta.url).href;
     const r = run(process.execPath, ['--input-type=module', '-e', `import { killTree } from ${JSON.stringify(proc)}; killTree(process.pid); console.log('still here');`]);
     assert.equal(r.stdout.trim(), 'still here', `exit ${r.status}, stderr "${r.stderr}"`);
@@ -246,7 +248,7 @@ describe('runner heartbeat', () => {
   it('counts a runner as alive only while its heartbeat is fresh', () => {
     const { dir, env } = makeHome();
     try {
-      mkdirSync(join(env.AMIGO_HOME as string, 'state', 'tasks', 'hb-1'), { recursive: true });
+      mkdirSync(join(env.MATE_HOME as string, 'state', 'tasks', 'hb-1'), { recursive: true });
       assert.equal(runnerAlive('hb-1', env), false);
       beat('hb-1', env);
       assert.equal(runnerAlive('hb-1', env), true);
@@ -290,48 +292,51 @@ describe('crew member numbers', () => {
   });
 });
 
-describe('amigo instructions', () => {
+describe('mate instructions', () => {
   it('carry the contract, the setup paths and no show or hide commands', () => {
     const { dir, env } = makeHome();
     try {
-      const prompt = amigoPrompt('fake', env);
-      assert.match(prompt, /^# You are amigo/);
-      assert.match(prompt, /amigo's code folder is [^\n]*: `skills\/agent\/`/);
-      assert.match(prompt, /Talking to crew members \(you are Claude Code\)/, 'amigo leads only on Claude Code');
+      const prompt = matePrompt('fake', env);
+      assert.match(prompt, /^# You are mate/);
+      assert.match(prompt, /mate's code folder is [^\n]*: `skills\/agent\/`/);
+      assert.match(prompt, /Talking to crew members \(you are Claude Code\)/, 'the fake lead runs a claude shim');
       assert.doesNotMatch(prompt, /no Stop hook on this agent/);
-      assert.doesNotMatch(prompt, /amigo (show|hide|board)|background, with no window/);
+      assert.doesNotMatch(prompt, /mate (show|hide|board)|background, with no window/);
     } finally {
       cleanup(dir);
     }
   });
 
-  it('keep the merge, teardown and Boss-facing rules', () => {
+  it('keep the hard rules, the silence rule and the merge rules, in about 80 lines', () => {
     const { dir, env } = makeHome();
     try {
-      const prompt = amigoPrompt('fake', env);
+      const contract = readFileSync(join(codeRoot, 'prompts', 'mate.md'), 'utf8');
+      assert.ok(contract.split('\n').length <= 90, `the contract stays short (${contract.split('\n').length} lines)`);
+      const prompt = matePrompt('fake', env);
       assert.doesNotMatch(prompt, /[–—]/, 'no em or en dashes');
-      assert.match(prompt, /\*\*Never merge a PR without the Boss's explicit word\.\*\* A project's `yolo` is the only standing relaxation/);
-      assert.match(prompt, /Never merge a red PR, or one with a required check that has not reported, unless a current explicit Boss instruction names the check to waive/);
+      assert.doesNotMatch(prompt, /\bBoss\b|All good/, 'no "Boss" and no "All good" turn endings');
+      assert.match(prompt, /\*\*Never write to a project yourself\.\*\*/);
       assert.match(prompt, /\*\*Never tear down unlanded work\.\*\*/);
-      assert.match(prompt, /Reply exactly `All good, Boss\.` only for a true no-op/);
-      assert.match(prompt, /"Boss" at least once in every chat message/);
-      assert.match(prompt, /final message\*\* of every turn that calls for a reply must stand alone/);
-      assert.match(prompt, /full `https:\/\/` URL copied verbatim/);
-      assert.match(prompt, /worktree, checkout, clone or local main -> local copy/);
-      assert.match(prompt, /Before commissioning an investigation, consult existing reports/);
-      assert.match(prompt, /this contract wins over `~\/\.claude\/CLAUDE\.md`[^\n]*security rules \(secrets, production, money\) still apply/);
+      assert.match(prompt, /end the turn with an empty final message: write nothing at all/);
+      assert.match(prompt, /every message the user sends gets a reply, never an empty one/);
+      assert.match(prompt, /Silence is only for turns nobody asked for/);
+      assert.match(prompt, /Never merge red/);
+      assert.match(prompt, /`mate merge` refuses on its own when a change touches dependencies, CI, hooks, deploy or infrastructure files/);
+      assert.match(prompt, /full `https:\/\/` PR URL/);
+      assert.match(prompt, /this contract wins over the user's global agent instructions, except their rules on secrets, production and money/);
+      assert.match(prompt, /You do not know the user's name yet/);
+      assert.match(matePrompt('fake', { ...env, MATE_HOME: home(env) }), /no memory folder is set|No memory folder is set/);
       assert.doesNotMatch(prompt, /reviewer PASS|approve-policy|confirm-gates|close --commit/i, 'the removed gates stay gone');
     } finally {
       cleanup(dir);
     }
   });
 
-  it('name only agent-only skills that exist', () => {
-    const prompt = readFileSync(join(codeRoot, 'prompts', 'amigo.md'), 'utf8');
-    const named = new Set([...prompt.matchAll(/skills\/agent\/([a-z-]+\.md)/g)].map((m) => m[1] as string));
-    for (const m of prompt.matchAll(/^- `([a-z-]+\.md)` - /gm)) named.add(m[1] as string);
-    assert.ok(named.size >= 10, 'the trigger index lists the skills');
+  it('name every agent-only playbook, and only ones that exist', () => {
+    const prompt = readFileSync(join(codeRoot, 'prompts', 'mate.md'), 'utf8');
+    const named = new Set([...prompt.matchAll(/`([a-z-]+\.md)`/g)].map((m) => m[1] as string));
     for (const f of named) assert.ok(existsSync(join(codeRoot, 'skills', 'agent', f)), `skills/agent/${f} exists`);
+    for (const f of readdirSync(join(codeRoot, 'skills', 'agent'))) assert.ok(named.has(f), `the contract says when to read ${f}`);
   });
 });
 

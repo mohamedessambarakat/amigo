@@ -1,3 +1,4 @@
+import { riskyRefusal } from './risky.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { Project } from './config.ts';
@@ -72,7 +73,7 @@ export type PrPeek = (url: string) => { isDraft?: boolean; headRefOid?: string; 
  * named head exists only in the crew member's disposable copy is not ready. The PR must be one of the project's repository (and,
  * when GitHub can be read, have the task's branch as its head, at this HEAD); a draft is refused. A no-mistakes ready line is
  * judged against the PR the pipeline pushed (see pipelineHeadProblem): its head is not this worktree's HEAD. The accepted head is
- * recorded as prHead, the one commit amigo merge will merge.
+ * recorded as prHead, the one commit mate merge will merge.
  */
 export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.ProcessEnv = process.env): Partial<Task> {
   if (!t.mode || !t.repo || !t.branch || !t.worktree) return {};
@@ -118,7 +119,7 @@ export function acceptDone(t: Task, note: string, peek?: PrPeek, env: NodeJS.Pro
  * behind) push a head that does not descend from it. So after a fetch the live head must be what origin has for the branch, and it
  * must be this HEAD, descend from it, or contain its content (merging HEAD into it changes nothing, as with a clean rebase); else
  * no-mistakes itself must report a run of this branch for this PR whose head_sha is that head (a rebase that resolved conflicts). Never
- * a head amigo could not tie to this task.
+ * a head mate could not tie to this task.
  */
 function pipelineHeadProblem(t: Task, url: string, head: string, live: string, fetchProblem: string | null, env: NodeJS.ProcessEnv): string | null {
   const repo = t.repo as string;
@@ -131,13 +132,13 @@ function pipelineHeadProblem(t: Task, url: string, head: string, live: string, f
   if (merged.status === 0) {
     if (firstLine(merged.stdout) === git(repo, ['rev-parse', `${live}^{tree}`]).stdout.trim()) return null;
     // Merging HEAD into the live head adds changes: the live head lost some of the crew member's work. No proof makes that acceptable.
-    return `the PR head ${live.slice(0, 12)} is missing changes from your HEAD ${head.slice(0, 12)} (the pipeline's head dropped some of your files or edits). Do not detach to it: tell amigo, so the Boss looks at the PR before anything is accepted.`;
+    return `the PR head ${live.slice(0, 12)} is missing changes from your HEAD ${head.slice(0, 12)} (the pipeline's head dropped some of your files or edits). Do not detach to it: tell mate, so the user looks at the PR before anything is accepted.`;
   }
   const ran = pipelineHeadCheck(t, url, live, env);
   if (ran.state === 'vouched') return null;
   const tail = ran.state === 'unreadable'
     ? `Run \`git checkout --detach ${live}\` in this worktree, so your HEAD is the commit the pipeline pushed, then report done again.`
-    : 'Something other than the pipeline moved the branch: do not detach to it. Tell amigo, so the Boss looks at the PR.';
+    : 'Something other than the pipeline moved the branch: do not detach to it. Tell mate, so the user looks at the PR.';
   return `the PR head ${live.slice(0, 12)} does not descend from your HEAD ${head.slice(0, 12)} and does not contain its content, and no-mistakes does not vouch for it (${ran.why}). ${tail}`;
 }
 
@@ -164,7 +165,7 @@ function pipelineRuns(t: Task, env: NodeJS.ProcessEnv): PipelineRuns {
   if (!status) return { problem: 'no-mistakes could not be run in the worktree' };
   if (!status.ok) return { problem: `no-mistakes axi status failed: ${status.said}` };
   const runs = parseNmStatus(status.stdout);
-  if (!runs.length) return { problem: 'no-mistakes axi status printed no runs amigo can read' };
+  if (!runs.length) return { problem: 'no-mistakes axi status printed no runs mate can read' };
   return { status, branchRuns: runs.filter((r) => r.branch === t.branch).slice(0, 10) };
 }
 
@@ -235,7 +236,7 @@ export function pipelineReviewProof(t: Task, url: string, head: string, env: Nod
     if (!state.outcome && !going) return { ok: false, why: `its ${named} is ${state.status} but printed no outcome line, so its state cannot be read` };
     if (state.outcome && !PASSED_OUTCOME.has(norm(state.outcome))) return { ok: false, why: `its ${named} did not pass cleanly: its outcome is ${state.outcome}` };
     const steps = Object.entries(state.steps);
-    if (!steps.length) return { ok: false, why: `its ${named} printed no steps table, so amigo cannot tell whether review passed (the status format may have changed)` };
+    if (!steps.length) return { ok: false, why: `its ${named} printed no steps table, so mate cannot tell whether review passed (the status format may have changed)` };
     const failed = steps.find(([, v]) => norm(v) === 'failed');
     if (failed) return { ok: false, why: `its ${named} has a failed ${failed[0]} step` };
     for (const step of REQUIRED_STEPS) {
@@ -350,7 +351,7 @@ export function localAdded(clone: string, base: string, head: string, need: { me
  * clone must be on its default branch and clean, and the move must be a fast-forward. Git's ref transaction verifies the
  * branch and moves the default branch together. Returns one line; throws with the refusal.
  */
-export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
+export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge = false): string {
   if (t.mode !== 'local-only') throw new Error(`Task ${t.id} is mode ${t.mode ?? 'unknown'}, not local-only: merge its PR instead`);
   const head = t.localDoneHead;
   if (!head || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head)) throw new Error(`Task ${t.id} has no accepted done head: the crew member must report "done: ready in branch ${t.branch}" first`);
@@ -373,7 +374,7 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
     if (real(['merge-base', '--is-ancestor', before, head]).status !== 0) {
       throw new Error(`REFUSED: ${branch} is not a fast-forward of ${def} (it has diverged). Have the crew member rebase ${branch} onto ${def} and report done again.`);
     }
-    // Not a waivable check: commits that add or change a secret-looking file never land, not even on the Boss's word. The final
+    // Not a waivable check: commits that add or change a secret-looking file never land, not even on the user's word. The final
     // files and every commit are read (merges against each parent), so a secret added and later deleted still refuses: the
     // history lands too.
     const names = (args: string[]): string[] => {
@@ -387,6 +388,13 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
     const added = [...addedLines(clone, ['diff', before, head]), ...addedLines(clone, ['log', '--no-merges', `${before}..${head}`]), ...addedLines(clone, ['log', '--merges', '--remerge-diff', `${before}..${head}`])];
     const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '--diff-merges=separate', '--format=', `${before}..${head}`]), added);
     if (secrets) throw new Error(secrets);
+    if (selfMerge) {
+      // Deleted and renamed files count too: removing a CI workflow is as risky as changing it.
+      const touched = real(['diff', before, head, '--no-renames', '--name-only', '-z']);
+      if (touched.status !== 0) throw new Error(`Could not read the files ${branch} touches in ${clone}: ${firstLine(touched.stderr || touched.stdout)}. Nothing was merged.`);
+      const risky = riskyRefusal(branch, t.id, touched.stdout.split(/[\0\r\n]+/).filter(Boolean));
+      if (risky) throw new Error(risky);
+    }
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
     const staged = real(['read-tree', '-m', '-u', before, head]);
     if (staged.status !== 0) throw new Error(`Could not stage the fast-forward in ${clone}: ${firstLine(staged.stderr || staged.stdout)}`);
@@ -402,15 +410,15 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * Bring a project's live install up to the merged default branch: fetch it from amigo's clone and fast-forward. Skipped and
+ * Bring a project's live install up to the merged default branch: fetch it from mate's clone and fast-forward. Skipped and
  * reported, never forced, when the folder is not a git repo, is on another branch, has uncommitted changes, or has diverged. The
- * folder is the Boss's own checkout, so git runs in it as configured, its hooks included (the one place amigo's safe git config is off).
+ * folder is the user's own checkout, so git runs in it as configured, its hooks included (the one place mate's safe git config is off).
  */
 export function fastForwardLive(project: Pick<Project, 'name' | 'path' | 'live'>, env: NodeJS.ProcessEnv = process.env): string | null {
   const live = project.live;
   if (!live) return null;
   const label = `live ${live}`;
-  // The live folder is the Boss's own checkout, not a crew member's: its git runs as configured, its hooks included.
+  // The live folder is the user's own checkout, not a crew member's: its git runs as configured, its hooks included.
   const own = (args: string[]) => run('git', ['-C', live, ...args], { ownCheckout: true });
   if (!existsSync(live)) return `${label}: skipped: the folder is missing`;
   const shared = liveProblem(project.path, live, env);

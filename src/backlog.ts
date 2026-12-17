@@ -14,20 +14,20 @@ import { backlogPath, dataDir, stateDir, taskDataDir } from './paths.ts';
  * Transitions: a task that is running or finished but not closed has its backlog
  * item In flight. spawn adds the item Queued (or dispatches an existing one, `spawn --task <id>`), the start of the crew member
  * moves it In flight, and close moves it to Done with its deliverable (the PR, the survey's report, the commit, or "discarded").
- * When the item is still an open Boss hold, close records the deliverable and returns it to Queued, still held: cleanup never
- * retires the Boss's own question. A close whose backlog half fails leaves a pending record that the next spawn or close replays.
+ * When the item is still an open user hold, close records the deliverable and returns it to Queued, still held: cleanup never
+ * retires the user's own question. A close whose backlog half fails leaves a pending record that the next spawn or close replays.
  */
 
-/** The oldest tasks-axi amigo works with: the first with update --archive-body and mv of several ids. */
+/** The oldest tasks-axi mate works with: the first with update --archive-body and mv of several ids. */
 export const TASKS_AXI_MIN = '0.2.6';
 /** How long one tasks-axi call may take. */
 const AXI_TIMEOUT_MS = 30_000;
 /**
- * tasks-axi's fixed hold kind for a hold on the user's own call (its vocabulary, not amigo's): every Boss hold is stored with it.
+ * tasks-axi's fixed hold kind for a hold on the user's own call (its vocabulary, not mate's): every user hold is stored with it.
  * The brand check allows this one tool token.
  */
-export const BOSS_HOLD_KIND = 'captain';
-/** The kind of an item amigo creates only to carry a Boss call (no work item existed to hold). */
+export const USER_HOLD_KIND = 'captain';
+/** The kind of an item mate creates only to carry a user call (no work item existed to hold). */
 export const DECISION_KIND = 'boss';
 
 export type ItemState = 'queued' | 'in_flight' | 'done';
@@ -58,16 +58,16 @@ export function holdActive(item: Pick<BacklogItem, 'holdKind' | 'holdUntil'>, to
 
 export const todayUtc = (now: Date = new Date()): string => now.toISOString().slice(0, 10);
 
-/** An open Boss call: not Done, held with the Boss hold kind (an expired date still counts: the question stays his). */
-export const isOpenBossHold = (item: BacklogItem): boolean => item.state !== 'done' && item.holdKind === BOSS_HOLD_KIND;
+/** An open user call: not Done, held with the user hold kind (an expired date still counts: the question stays theirs). */
+export const isOpenUserHold = (item: BacklogItem): boolean => item.state !== 'done' && item.holdKind === USER_HOLD_KIND;
 
 /**
- * The program to run: AMIGO_TASKS_AXI (another program, for tests), else `tasks-axi` on PATH. A Windows npm shim (.cmd) is read
+ * The program to run: MATE_TASKS_AXI (another program, for tests), else `tasks-axi` on PATH. A Windows npm shim (.cmd) is read
  * for the script it starts, which then runs under this Node, so no argument ever passes through cmd.exe.
  */
 function axiCommand(env: NodeJS.ProcessEnv): { file: string; pre: string[] } | null {
-  const script = env.AMIGO_TASKS_AXI && /\.(m|c)?js$/i.test(env.AMIGO_TASKS_AXI) && existsSync(env.AMIGO_TASKS_AXI) ? env.AMIGO_TASKS_AXI : null;
-  const found = script ?? resolveExecutable(env.AMIGO_TASKS_AXI || 'tasks-axi', env);
+  const script = env.MATE_TASKS_AXI && /\.(m|c)?js$/i.test(env.MATE_TASKS_AXI) && existsSync(env.MATE_TASKS_AXI) ? env.MATE_TASKS_AXI : null;
+  const found = script ?? resolveExecutable(env.MATE_TASKS_AXI || 'tasks-axi', env);
   if (!found) return null;
   if (/^\.(m|c)?js$/i.test(extname(found))) return { file: process.execPath, pre: [found] };
   if (isCmdShim(found)) {
@@ -110,12 +110,12 @@ const checked = new Set<string>();
 
 /** Refuse a tasks-axi older than TASKS_AXI_MIN (checked once per program per process). */
 function requireCompatible(env: NodeJS.ProcessEnv): void {
-  const key = `${env.AMIGO_TASKS_AXI ?? ''}|${env.PATH ?? env.Path ?? ''}`;
+  const key = `${env.MATE_TASKS_AXI ?? ''}|${env.PATH ?? env.Path ?? ''}`;
   if (checked.has(key)) return;
   const r = execAxi(['--version'], env, process.cwd());
   const version = /(\d+\.\d+\.\d+)/.exec(r.stdout + r.stderr)?.[1];
   if (r.status !== 0 || !version) throw new Error(`Could not read the tasks-axi version: ${(r.stderr || r.stdout).trim() || `exit ${r.status}`}`);
-  if (!versionAtLeast(version, TASKS_AXI_MIN)) throw new Error(`tasks-axi ${version} is too old: amigo needs ${TASKS_AXI_MIN} or newer. Update it: npm install -g tasks-axi`);
+  if (!versionAtLeast(version, TASKS_AXI_MIN)) throw new Error(`tasks-axi ${version} is too old: mate needs ${TASKS_AXI_MIN} or newer. Update it: npm install -g tasks-axi`);
   checked.add(key);
 }
 
@@ -217,29 +217,32 @@ export function findItem(id: string, env: NodeJS.ProcessEnv = process.env): Back
 export function notDispatchable(item: BacklogItem, all: BacklogItem[], today: string = todayUtc()): string | null {
   if (item.state === 'done') return 'it is Done';
   if (item.state === 'in_flight') return 'it is already In flight (a crew member has it)';
-  if (holdActive(item, today)) return `it is held${item.holdKind === BOSS_HOLD_KIND ? ' for the Boss' : ''}${item.holdUntil ? ` until ${item.holdUntil}` : ''}: ${item.holdReason ?? ''}`.trim();
+  if (holdActive(item, today)) return `it is held${item.holdKind === USER_HOLD_KIND ? ' for the user' : ''}${item.holdUntil ? ` until ${item.holdUntil}` : ''}: ${item.holdReason ?? ''}`.trim();
   const open = item.blockedBy.filter((b) => all.find((x) => x.id === b)?.state !== 'done');
   if (open.length) return `it is blocked by ${open.join(', ')}`;
   return null;
 }
 
 /** tasks-axi keeps a hold reason on one markdown line inside parentheses, so it refuses parentheses and line breaks: such a reason is stored base64-encoded behind this prefix and decoded by every reader. */
-const REASON_PREFIX = 'amigo-hold-v1:';
+const REASON_PREFIX = 'mate-hold-v1:';
+/** The same encoding as written before the rename: still read, never written. */
+const OLD_REASON_PREFIX = 'amigo-hold-v1:';
 
 export function encodeReason(reason: string): string {
   return /[()\r\n"%]/.test(reason) ? `${REASON_PREFIX}${Buffer.from(reason, 'utf8').toString('base64')}` : reason;
 }
 
 export function decodeReason(stored: string | null): string | null {
-  if (!stored?.startsWith(REASON_PREFIX)) return stored;
-  const payload = stored.slice(REASON_PREFIX.length);
+  const prefix = [REASON_PREFIX, OLD_REASON_PREFIX].find((p) => stored?.startsWith(p));
+  if (!stored || !prefix) return stored;
+  const payload = stored.slice(prefix.length);
   const bytes = Buffer.from(payload, 'base64');
   return bytes.toString('base64') === payload ? bytes.toString('utf8') : stored;
 }
 
-/** Replace every encoded reason in tasks-axi's printed output with its text, quoted, so `amigo backlog list` shows what was written. */
+/** Replace every encoded reason in tasks-axi's printed output with its text, quoted, so `mate backlog list` shows what was written. */
 export function decodeOutput(text: string): string {
-  return text.replace(new RegExp(`${REASON_PREFIX}[A-Za-z0-9+/]*={0,2}`, 'g'), (m) => JSON.stringify(decodeReason(m)));
+  return text.replace(new RegExp(`(?:${REASON_PREFIX}|${OLD_REASON_PREFIX})[A-Za-z0-9+/]*={0,2}`, 'g'), (m) => JSON.stringify(decodeReason(m)));
 }
 
 export function addItem(o: { id: string; title: string; kind: string; repo?: string; blockedBy?: string[] }, env: NodeJS.ProcessEnv = process.env): void {
@@ -306,15 +309,15 @@ const pendingFile = (id: string, env: NodeJS.ProcessEnv): string => join(pending
 function applyClose(p: PendingClose, env: NodeJS.ProcessEnv): string {
   const item = findItem(p.id, env);
   if (!item) return `Backlog: ${p.id} has no item any more; nothing to close.`;
-  // Re-checked at apply time: an item that became an open Boss call keeps its question open.
-  if (p.mode === 'retain' || isOpenBossHold(item)) {
+  // Re-checked at apply time: an item that became an open user call keeps its question open.
+  if (p.mode === 'retain' || isOpenUserHold(item)) {
     if (item.state === 'done') return `Backlog: ${p.id} is already Done.`;
     recordDeliverable(p.id, p.deliverable, env);
     if (item.state === 'in_flight') reopenItem(p.id, env);
-    return `Backlog: ${p.id} stays open, still held for the Boss, with its deliverable recorded. Relay the question; only amigo answer closes it.`;
+    return `Backlog: ${p.id} stays open, still held for the user, with its deliverable recorded. Relay the question; only mate answer closes it.`;
   }
   finishItem(p.id, p.deliverable, env);
-  return `Backlog: ${p.id} is Done. Check amigo backlog ready for work whose blockers are gone, and dispatch it.`;
+  return `Backlog: ${p.id} is Done. Check mate backlog ready for work whose blockers are gone, and dispatch it.`;
 }
 
 /** Finish what an earlier close left owed to the backlog. Returns what it did. */
@@ -347,7 +350,7 @@ export function closeItem(id: string, deliverable: Deliverable, env: NodeJS.Proc
   if (!backlogActive(env)) return [];
   const item = findItem(id, env);
   if (!item) return [];
-  const pending: PendingClose = { id, mode: isOpenBossHold(item) ? 'retain' : 'done', deliverable };
+  const pending: PendingClose = { id, mode: isOpenUserHold(item) ? 'retain' : 'done', deliverable };
   writeJsonAtomic(pendingFile(id, env), pending);
   try {
     const line = applyClose(pending, env);

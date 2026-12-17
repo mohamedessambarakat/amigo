@@ -10,9 +10,9 @@ import { getTask, listTasks, memberNumber } from '../src/tasks.ts';
 import { leasedPath } from '../src/worktree.ts';
 import { addOrigin, cleanup, cli, cloneOf, fakeTreehouseEnv, git, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
 
-const home = (env: NodeJS.ProcessEnv): string => env.AMIGO_HOME as string;
+const home = (env: NodeJS.ProcessEnv): string => env.MATE_HOME as string;
 
-/** A source repo with a bare origin holding its main, registered with `amigo add <origin>` under the name `repo`. */
+/** A source repo with a bare origin holding its main, registered with `mate add <origin>` under the name `repo`. */
 function project(dir: string, env: NodeJS.ProcessEnv, ...flags: string[]): { repo: string; bare: string; clone: string } {
   const repo = makeRepo(join(dir, 'repo'));
   const bare = addOrigin(dir, repo);
@@ -34,7 +34,7 @@ describe('home layout', () => {
   it('the first command creates config/, data/, state/ and projects/', () => {
     const { dir, env } = makeHome();
     try {
-      const fresh = { ...env, AMIGO_HOME: join(dir, 'fresh') };
+      const fresh = { ...env, MATE_HOME: join(dir, 'fresh') };
       assert.equal(cli(fresh, ['projects']).code, 0);
       for (const sub of ['config', 'data', 'state', 'projects']) assert.ok(existsSync(join(dir, 'fresh', sub)), `${sub}/ exists`);
       assert.ok(existsSync(join(dir, 'fresh', 'config', 'config.json')));
@@ -73,18 +73,18 @@ describe('projects are clones', () => {
     }
   });
 
-  it('add defaults to no-mistakes, yolo off, and refuses what it must not touch', () => {
+  it('add defaults to no-mistakes, yolo on, and refuses what it must not touch', () => {
     const { dir, env } = makeHome();
     try {
       const { clone } = project(dir, env);
-      assert.deepEqual([loadProjects(env)[0]?.mode, loadProjects(env)[0]?.yolo], ['no-mistakes', false]);
+      assert.deepEqual([loadProjects(env)[0]?.mode, loadProjects(env)[0]?.yolo], ['no-mistakes', true]);
 
       const other = makeRepo(join(dir, 'other'));
       assert.match(cli(env, ['add', other, '--name', 'repo']).err, /already exists, cloned from/);
       mkdirSync(join(home(env), 'projects', 'taken'));
       const taken = cli(env, ['add', other, '--name', 'taken']);
       assert.equal(taken.code, 1);
-      assert.match(taken.err, /already exists and is not a registered project; amigo never overwrites a folder/);
+      assert.match(taken.err, /already exists and is not a registered project; mate never overwrites a folder/);
       const plain = join(dir, 'plain');
       mkdirSync(plain);
       const notGit = cli(env, ['add', plain]);
@@ -101,7 +101,7 @@ describe('projects are clones', () => {
   });
 });
 
-describe('amigo remove', () => {
+describe('mate remove', () => {
   it('unregisters a project and keeps its clone; --delete-clone removes it; open tasks and unknown names are refused', async () => {
     const { dir, env } = makeHome();
     try {
@@ -125,7 +125,7 @@ describe('amigo remove', () => {
       assert.deepEqual(loadProjects(env), []);
       assert.ok(existsSync(clone), 'the clone stays on disk by default');
 
-      // A kept clone is never reused by add (amigo does not overwrite a folder); with it moved away, add again and --delete-clone.
+      // A kept clone is never reused by add (mate does not overwrite a folder); with it moved away, add again and --delete-clone.
       assert.match(cli(env, ['add', join(dir, 'origin.git'), '--name', 'repo']).err, /already exists and is not a registered project/);
       cleanup(clone);
       assert.equal(cli(env, ['add', join(dir, 'origin.git'), '--name', 'repo']).code, 0);
@@ -155,7 +155,7 @@ describe('amigo remove', () => {
   });
 });
 
-describe('amigo remove guards', () => {
+describe('mate remove guards', () => {
   it('--delete-clone refuses a dirty clone or commits no remote branch has, names what blocks it, and --force overrides', () => {
     const { dir, env } = makeHome();
     try {
@@ -221,7 +221,7 @@ describe('amigo remove guards', () => {
   });
 });
 
-/** `amigo spawn` in a child process, so several can run at once. */
+/** `mate spawn` in a child process, so several can run at once. */
 function spawnAsync(env: NodeJS.ProcessEnv, args: string[], brief: string): Promise<{ code: number | null; out: string; err: string }> {
   const child = spawn(process.execPath, [cliPath, 'spawn', ...args], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let out = '';
@@ -274,9 +274,9 @@ describe('spawn and the queue lock', () => {
       const lock = lockPath('queue', env);
       mkdirSync(join(lock, '..'), { recursive: true });
       writeFileSync(lock, `${process.pid} held-by-the-test`);
-      const run = spawnAsync(env, ['--project', 'repo', '--type', 'fix'], "Title: Late\n## Boss's intent\nLate.\n## amigo spec\nSmall.\n");
+      const run = spawnAsync(env, ['--project', 'repo', '--type', 'fix'], "Title: Late\n## Intent\nLate.\n## mate spec\nSmall.\n");
       await new Promise((r) => setTimeout(r, 2500));
-      // What `amigo remove repo` does under the lock the spawn is waiting for.
+      // What `mate remove repo` does under the lock the spawn is waiting for.
       saveProjects([], env);
       rmSync(lock);
       const r = await run;
@@ -294,7 +294,7 @@ describe('spawn and the queue lock', () => {
     try {
       project(dir, env);
       const slow = { ...env, FAKE_TREEHOUSE_GET_DELAY_MS: '3000' };
-      const brief = "Title: Same words\n## Boss's intent\nSame.\n## amigo spec\nSmall.\n";
+      const brief = "Title: Same words\n## Intent\nSame.\n## mate spec\nSmall.\n";
       const first = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], brief);
       const log = join(dir, 'treehouse.log');
       for (let i = 0; i < 200 && !(existsSync(log) && /"get","--lease"/.test(readFileSync(log, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 50));
@@ -312,7 +312,7 @@ describe('spawn and the queue lock', () => {
     try {
       project(dir, env);
       const slow = { ...env, FAKE_TREEHOUSE_GET_DELAY_MS: '4000' };
-      const run = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], "Title: Slow lease\n## Boss's intent\nSlow.\n## amigo spec\nSmall.\n");
+      const run = spawnAsync(slow, ['--project', 'repo', '--type', 'fix'], "Title: Slow lease\n## Intent\nSlow.\n## mate spec\nSmall.\n");
       const log = join(dir, 'treehouse.log');
       for (let i = 0; i < 200 && !(existsSync(log) && /"get","--lease"/.test(readFileSync(log, 'utf8'))); i++) await new Promise((r) => setTimeout(r, 50));
       assert.match(readFileSync(log, 'utf8'), /"get","--lease"/, 'the spawn is leasing its worktree');

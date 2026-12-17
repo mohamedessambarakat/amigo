@@ -7,19 +7,23 @@ import {
   memberSettings,
   claudeMemberNotes,
   claudeMemberTemplate,
-  claudeAmigoTemplate,
+  claudeMateTemplate,
   forgetFolder,
   guessTranscriptPath,
-  amigoSettings,
+  mateSettings,
   isClaude,
   ownSessionEnv,
   reportReason,
   sessionAddress,
-  transcriptMessagedAmigo,
+  transcriptMessagedMate,
   trustFolder,
 } from './claude.ts';
 import { buildLaunch, describeLaunch, type Launch } from './command.ts';
-import { MACHINE_RE, findProject, isSatellite, loadConfig, loadProjects, pickAgent, remoteDeliveryProblem, type Config, type Project } from './config.ts';
+import { MACHINE_RE, agentKind, leadKind, findProject, isSatellite, loadConfig, loadProjects, memoryFolder, pickAgent, remoteDeliveryProblem, type Config, type Project } from './config.ts';
+import { codexTemplate, isCodex, MEMBER_PROFILE, profileName, updateMemberProfile, validSessionId, writeProfile, type ProfileInput } from './codex.ts';
+import { installHomeSkills } from './skills.ts';
+import { headroom, usageFor } from './quota.ts';
+import { leadHooks } from './supervise.ts';
 import { parseBriefInput, renderBrief, reportCommand } from './delivery.ts';
 import { sleep, withLock, writeJsonAtomic } from './fsx.ts';
 import { BRANCH_TYPES, branchName, changedFiles, freeBranch } from './git.ts';
@@ -83,17 +87,32 @@ function memberTemplate(t: Pick<Task, 'agent'>, config: Config): string[] {
   return template;
 }
 
-/** How a crew member runs in its tab: a Claude Code session, another agent's interactive session, or one task that exits. */
-export type MemberRun = 'claude' | 'interactive' | 'once';
+/** How a crew member runs in its tab: a Claude Code or Codex session, another agent's interactive session, or one task that exits. */
+export type MemberRun = 'claude' | 'codex' | 'interactive' | 'once';
 
 export function memberRun(t: Pick<Task, 'agent'>, config: Config): MemberRun {
   if (isClaude(memberTemplate(t, config))) return 'claude';
+  if (isCodex(memberTemplate(t, config))) return 'codex';
   return config.agents[t.agent]?.interactive ? 'interactive' : 'once';
 }
 
 /** The crew member part an interactive crew member of another agent gets: no hook reads its screen, so it reports through the status command. */
 export function interactiveMemberNotes(): string {
-  return `## Your session\n\nYou are an interactive session in a terminal tab the user can see and type in, and your session stays open after each turn: amigo may type a line into it saying an instruction waits in your inbox. Nothing reads your screen, so amigo hears from you only through the report command under "Your task": run it whenever a turn ends (done, blocked or a question), then end with your STATUS line.`;
+  return `## Your session\n\nYou are an interactive session in a terminal tab the user can see and type in, and your session stays open after each turn: mate may type a line into it saying an instruction waits in your inbox. Nothing reads your screen, so mate hears from you only through the report command under "Your task": run it whenever a turn ends (done, blocked or a question), then end with your STATUS line.`;
+}
+
+/** Whether a task's agent is Codex. An agent no longer in config.json (or a config that cannot be read) is not. */
+function runsCodex(t: Pick<Task, 'agent'>, env: NodeJS.ProcessEnv): boolean {
+  try {
+    return isCodex(loadConfig(env).agents[t.agent]?.member ?? []);
+  } catch {
+    return false;
+  }
+}
+
+/** What a Codex crew member gets: its turns end in a Stop hook that needs a report and a STATUS line, as interactive ones do. */
+export function codexMemberNotes(): string {
+  return `## Your session\n\nYou are a Codex session in a terminal tab the user can see and type in, and your session stays open after each turn: mate may type a line into it saying an instruction waits in your inbox. mate hears from you only through the report command under "Your task": run it whenever a turn ends (done, blocked or a question), then end with your STATUS line.`;
 }
 
 /** Everything a crew member gets for its first run: the crew member rules, the project notes, the brief and any follow-ups. */
@@ -114,7 +133,7 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
   parts.push(`## Brief\n\n${brief.trim()}`);
   if (t.followUps.length) {
     if (t.summary) parts.push(`## Your previous run ended with\n\n${t.summary}`);
-    parts.push(`## Follow-ups from amigo (newest last)\n\n${t.followUps.map((m, i) => `${i + 1}. ${m.trim()}`).join('\n')}`);
+    parts.push(`## Follow-ups from mate (newest last)\n\n${t.followUps.map((m, i) => `${i + 1}. ${m.trim()}`).join('\n')}`);
   }
   return parts.join('\n\n') + '\n';
 }
@@ -123,7 +142,7 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
 export function followUpPrompt(t: Task): string {
   const pending = t.followUps.slice(t.followUpsSent ?? 0).map((m) => m.trim());
   const body = pending.length === 1 ? pending[0] : pending.map((m, i) => `${i + 1}. ${m}`).join('\n');
-  return `Follow-up from amigo:\n\n${body}\n\nWhen this turn ends, report as before and end with your STATUS line.\n`;
+  return `Follow-up from mate:\n\n${body}\n\nWhen this turn ends, report as before and end with your STATUS line.\n`;
 }
 
 function notesFor(t: Pick<Task, 'project' | 'scratch'>, env: NodeJS.ProcessEnv): string | undefined {
@@ -145,12 +164,33 @@ function memberLaunch(t: Task, config: Config, prompt: string, env: NodeJS.Proce
   const template = memberTemplate(t, config);
   const resume = resumesSession(t);
   const claudeFull = isClaude(template) ? claudeMemberTemplate(template, { id: t.id, sessionId: t.sessionId ?? '<new session id>', resume, settingsFile: settingsFile(t.id, env) }) : null;
-  // The task's model and effort reach a Claude Code crew member as flags; other agents only record them.
-  const full = claudeFull ? [claudeFull[0] as string, ...claudeProfileArgs(t), ...claudeFull.slice(1)] : template;
+  // The task's model and effort reach a Claude Code crew member as flags and a Codex one through its profile; other agents only record them.
+  const full = claudeFull
+    ? [claudeFull[0] as string, ...claudeProfileArgs(t), ...claudeFull.slice(1)]
+    : isCodex(template)
+      ? codexTemplate(template, { profile: profileName(MEMBER_PROFILE), cwd: t.cwd, addDirs: codexDirs(t, env), model: t.model, effort: t.effort, ...(resume ? { resume: t.sessionId as string } : {}) })
+      : template;
   return buildLaunch(full, { prompt, promptFile: promptFile(t.id, env), cwd: t.cwd }, env);
 }
 
-/** A build's brief: the scaffold (delivery.ts) around the two sections amigo wrote, in the project's registered delivery mode. */
+/** Folders outside its working folder a Codex crew member writes: its task records (status, inbox) and a survey's report folder. */
+const codexDirs = (t: Task, env: NodeJS.ProcessEnv): string[] => [taskDir(t.id, env), ...(kindOf(t) === 'survey' ? [taskDataDir(t.id, env)] : [])];
+
+/** Trust a Codex crew member's folder (and its clone: Codex trusts a worktree by its repository root) in the crew profile, when safe. */
+function trustCodexFolder(t: Task, env: NodeJS.ProcessEnv): void {
+  const problem = t.repo ? settingsTrustProblem(t.repo, t.cwd, loadProjects(env).find((p) => p.name === t.project)?.trustHooks === true, 'codex') : null;
+  if (problem) {
+    const text = `${t.id} was not trusted: ${problem}. Its Codex session opens with Codex's own trust question. Ask the user whether to trust it as it is.`;
+    appendLog(t.id, `mate: ${text}\n`, env);
+    finishNotice(beginNotice(`trust ${t.id}`, env), text, env);
+    // Codex trusts a worktree through its clone, so the clone's trust goes too: this worktree then asks the user itself.
+    updateMemberProfile({ remove: [t.cwd, ...(t.repo ? [t.repo] : [])] }, env);
+    return;
+  }
+  updateMemberProfile({ add: [t.cwd, ...(t.repo ? [t.repo] : [])] }, env);
+}
+
+/** A build's brief: the scaffold (delivery.ts) around the two sections mate wrote, in the project's registered delivery mode. */
 export function buildBrief(t: Task, text: string, issueData: string | null, env: NodeJS.ProcessEnv): string {
   const project = findProject(loadProjects(env), t.project);
   const input = parseBriefInput(text);
@@ -190,11 +230,11 @@ export interface SpawnInput {
   task?: string;
   /** simple, normal, hard or premium: config.json says which agent, model and effort that is (see dispatch.ts). */
   category?: string;
-  /** The Boss's own choice of model and effort, over the category's. */
+  /** The user's own choice of model and effort, over the category's. */
   model?: string;
   effort?: string;
-  /** The Boss asked for max effort on this task. */
-  bossMax?: boolean;
+  /** The user asked for max effort on this task. */
+  approvedMax?: boolean;
   /** Run this build on another machine (an hc machine, see remote.ts); else the project's machine, else here. */
   on?: string;
 }
@@ -218,7 +258,7 @@ export function issueBlock(issue: Issue): string {
 /** A registered project whose clone is on disk, or the error that says what to do. */
 function registeredProject(name: string, env: NodeJS.ProcessEnv): Project {
   const project = findProject(loadProjects(env), name);
-  if (!existsSync(project.path)) throw new Error(`The clone of ${project.name} is missing at ${project.path}. Add the project again: amigo add ${project.source} --name ${project.name}`);
+  if (!existsSync(project.path)) throw new Error(`The clone of ${project.name} is missing at ${project.path}. Add the project again: mate add ${project.source} --name ${project.name}`);
   return project;
 }
 
@@ -235,7 +275,7 @@ function freeBranchFor(project: Project, input: SpawnInput, title: string, env: 
 
 /**
  * Claim a new crew member's folder, and with it its number and branch, and return them. This is the one part of a spawn that holds
- * the queue lock (as drain and `amigo remove` do), and it only reads the tasks folder, lists branches and makes one folder, so it
+ * the queue lock (as drain and `mate remove` do), and it only reads the tasks folder, lists branches and makes one folder, so it
  * stays short. Without it, two spawns with different titles both took the same "next number", two with the same title both took the
  * same branch (the first's task did not exist yet to hold it), and a remove could unregister the project in the moment before a
  * spawn that had already found it wrote its task. Inside the lock the project is looked up again (a remove that ran first leaves
@@ -250,9 +290,9 @@ function claimMember(itemId: string | undefined, title: string, planned: Project
     const branch = project ? freeBranchFor(project, input, title, env) : null;
     let id = itemId ?? newId(title, nextMemberNumber(env));
     if (itemId) {
-      if (!claimTaskDir(id, env)) throw new Error(`A task named ${id} already exists (see amigo status ${id})`);
+      if (!claimTaskDir(id, env)) throw new Error(`A task named ${id} already exists (see mate status ${id})`);
     } else {
-      // The lock makes a clash impossible among amigo's own spawns; a few tries still cover one made by hand.
+      // The lock makes a clash impossible among mate's own spawns; a few tries still cover one made by hand.
       for (let i = 0; !claimTaskDir(id, env); i++) {
         if (i >= 20) throw new Error('Could not find a free task id');
         id = newId(title, nextMemberNumber(env));
@@ -268,7 +308,10 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   if (input.kind !== undefined && !TASK_KINDS.includes(input.kind)) throw new Error(`Unknown task kind "${input.kind}": build or survey`);
   if (input.review && (input.kind || input.task)) throw new Error('--review is a reviewer of another task: it takes no --survey or --task');
   const config = loadConfig(env);
-  const dispatched = resolveDispatch(input, config);
+  const dispatched = resolveDispatch(input, config, {
+    headroom: (a) => headroom(usageFor(agentKind(config.agents[a]), env)),
+    running: (a) => listTasks(env).filter((t) => t.agent === a && (t.status === 'running' || t.status === 'queued')).length,
+  });
   if (!opts.dryRun) replayPendingCloses(env);
   // Dispatching an existing backlog item: it must be dispatchable now, and it names the task.
   const item = input.task ? backlogItemToDispatch(input, env) : null;
@@ -295,8 +338,8 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     if (!input.project) throw new Error('--issue needs --project <name>');
     const project = registeredProject(input.project, env);
     issue = fetchIssue(input.issue, project.path, env);
-    // The issue is data for the spec; with no brief, the Boss's ask is the issue itself. The task is named after the issue unless the brief names it.
-    const brief = input.brief.trim() ? input.brief : `## Boss's intent\nResolve GitHub issue #${issue.number} (${issue.url}).\n## amigo spec\nThe issue's text is above.`;
+    // The issue is data for the spec; with no brief, the user's ask is the issue itself. The task is named after the issue unless the brief names it.
+    const brief = input.brief.trim() ? input.brief : `## Intent\nResolve GitHub issue #${issue.number} (${issue.url}).\n## mate spec\nThe issue's text is above.`;
     input = { ...input, brief, title: input.title ?? (/^title:/i.test(brief.trim()) ? undefined : issue.title) };
   }
   if (!input.brief.trim()) throw new Error('The brief is empty');
@@ -312,7 +355,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   const sections = input.project && !input.review && !input.scratch && input.kind !== 'survey' ? parseBriefInput(input.brief) : null;
   if (sections?.contractMode) {
     const mode = findProject(loadProjects(env), input.project as string).mode;
-    if (sections.contractMode !== mode) throw new Error(`The brief's delivery contract says mode=${sections.contractMode}, but ${input.project} is registered as ${mode}. Write the brief for ${mode}, or change the project's mode (amigo add ... --mode).`);
+    if (sections.contractMode !== mode) throw new Error(`The brief's delivery contract says mode=${sections.contractMode}, but ${input.project} is registered as ${mode}. Write the brief for ${mode}, or change the project's mode (mate add ... --mode).`);
   }
   const title = input.title?.trim() || sections?.title?.trim() || titleOf(sections ? sections.intent : input.brief);
   // A build or survey works on the project's clone, on a branch named after the task (fix/sidebar-alignment). A name an open task, a
@@ -322,13 +365,13 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   let machine: string | null = null;
   if (!input.review && !input.scratch) {
     project = registeredProject(input.project as string, env);
-    // A build goes where --on says, else where its project says (amigo add --machine); a survey stays here.
+    // A build goes where --on says, else where its project says (mate add --machine); a survey stays here.
     machine = isBuild ? (input.on ?? project.machine ?? null) : null;
     if (machine) {
       const why = remoteDeliveryProblem(project, machine);
       if (why) throw new Error(`Cannot run ${project.name} on ${machine}: ${why}`);
       if (!isClaude(memberTemplate({ agent }, config))) throw new Error(`Cannot run ${project.name} on ${machine}: remote crew members run Claude Code, and "${agent}" is not`);
-      // Fails early, before any folder is made, when the machine does not answer or has no amigo.
+      // Fails early, before any folder is made, when the machine does not answer or has no mate.
       if (!opts.dryRun) assertMachine(machine, env);
     }
     // A dry run only shows the branch; a real spawn settles it again under the queue lock (see claimMember).
@@ -347,9 +390,9 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   let text: string;
   try {
     const now = new Date().toISOString();
-    // A crew member on another machine cannot message this session: it reports through amigo report, and the PC reads it.
-    const amigoAddress = machine ? undefined : sessionAddress(env);
-    const base = { id, title, agent, status: 'queued' as const, createdAt: now, updatedAt: now, runs: 0, followUps: [], seen: true, ...(amigoAddress ? { amigoAddress } : {}) };
+    // A crew member on another machine cannot message this session: it reports through mate report, and the PC reads it.
+    const mateAddress = machine ? undefined : sessionAddress(env);
+    const base = { id, title, agent, status: 'queued' as const, createdAt: now, updatedAt: now, runs: 0, followUps: [], seen: true, ...(mateAddress ? { mateAddress } : {}) };
 
     if (input.review) {
       const parent = requireTask(input.review, env);
@@ -390,7 +433,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
       `folder:  ${where}`,
       ...(task.mode ? [`deliver: ${task.mode} (brief: ${briefFile(id, env)})`] : []),
       `agent:   ${agent}${profile ? ` (${profile}${isClaude(memberTemplate(task, config)) || !(task.model || task.effort) ? '' : ': recorded only, this agent gets no such flags'})` : ''} (in a new tab, as ${memberName(id)})`,
-      ...(machine ? [`machine: ${machine} (its tab opens there and runs amigo's own crew command)`] : [`command: ${describeLaunch(launch as Launch)}`]),
+      ...(machine ? [`machine: ${machine} (its tab opens there and runs mate's own crew command)`] : [`command: ${describeLaunch(launch as Launch)}`]),
     ].join('\n');
     if (opts.dryRun) return { task, text: `DRY RUN, nothing was started.\n${text}` };
     // A build's pipeline needs the shared daemon: take the first look now, so a down one is confirmed and started (detached, by
@@ -463,10 +506,10 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
 
 /** The backlog item `spawn --task` dispatches: it must exist and be dispatchable now (Queued, unblocked, not held). */
 function backlogItemToDispatch(input: SpawnInput, env: NodeJS.ProcessEnv) {
-  if (!backlogActive(env)) throw new Error('--task dispatches a backlog item, and this home keeps no backlog yet (amigo backlog add ... starts it)');
+  if (!backlogActive(env)) throw new Error('--task dispatches a backlog item, and this home keeps no backlog yet (mate backlog add ... starts it)');
   const all = listItems(env);
   const found = all.find((i) => i.id === input.task);
-  if (!found) throw new Error(`No backlog item "${input.task}" (see amigo backlog list)`);
+  if (!found) throw new Error(`No backlog item "${input.task}" (see mate backlog list)`);
   const why = notDispatchable(found, all);
   if (why) throw new Error(`Backlog item ${found.id} cannot be dispatched: ${why}`);
   if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(found.id)) throw new Error(`Backlog item id "${found.id}" cannot name a task (lowercase letters, digits and -, at most 48)`);
@@ -487,7 +530,7 @@ function capacityHold(t: Task, env: NodeJS.ProcessEnv): string | null {
   return lanes.gating && !lanes.admit ? `lane capacity: ${lanes.reasons.join('; ') || 'no open lane'}` : null;
 }
 
-const TAB_LOST = 'The crew member stopped without reporting: its tab closed or never opened (see amigo attach).';
+const TAB_LOST = 'The crew member stopped without reporting: its tab closed or never opened (see mate attach).';
 
 /**
  * Mark crew members whose tab is gone in the middle of a turn (closed, crashed, reboot, or it never opened) as failed. The pid
@@ -532,7 +575,7 @@ function dependencyState(t: Task, all: Task[]): { state: 'wait' } | { state: 'go
 /**
  * Start queued crew members, oldest first, while free memory allows (memberMb per crew member, reserveMb kept free; one crew member may always run).
  * One crew member per folder: a folder is busy while a crew member runs there or still has its tab open (it may be working on a message
- * from amigo), except that a reviewer may read a finished crew member's folder. A task whose old tab is still open waits for it.
+ * from mate), except that a reviewer may read a finished crew member's folder. A task whose old tab is still open waits for it.
  */
 export function drain(env: NodeJS.ProcessEnv = process.env): string[] {
   // A satellite home never starts a crew member on its own: the PC starts it (remote-side.ts start).
@@ -588,32 +631,32 @@ export function drain(env: NodeJS.ProcessEnv = process.env): string[] {
 
 /**
  * A tab starts with the terminal's environment, not this process's, but its end starts the next queued crew member: so the
- * AMIGO_* settings travel with it as arguments, with the terminal found for amigo, so queued crew members open there too.
+ * MATE_* settings travel with it as arguments, with the terminal found for mate, so queued crew members open there too.
  */
 export function tabEnvArgs(env: NodeJS.ProcessEnv): string[] {
   return Object.entries(env)
-    .filter(([k, v]) => k.startsWith('AMIGO_') && k !== 'AMIGO_HOME' && k !== 'AMIGO_TASK' && k !== LEAD_MARKER && k !== LAUNCHER_ENV && v)
+    .filter(([k, v]) => k.startsWith('MATE_') && k !== 'MATE_HOME' && k !== 'MATE_TASK' && k !== LEAD_MARKER && k !== LAUNCHER_ENV && k !== LEAD_AGENT_ENV && k !== LEAD_PID_ENV && k !== LEAD_TERMINAL_ENV && v)
     .flatMap(([k, v]) => ['--env', `${k}=${v}`]);
 }
 
-/** A crew member with a worktree gets a herdr-app space of its own; any other crew member a tab beside its reviewed crew member's, else amigo's. */
-export function herdrPlacement(t: Task, env: NodeJS.ProcessEnv, amigoSpace: string | null): Placement {
+/** A crew member with a worktree gets a herdr-app space of its own; any other crew member a tab beside its reviewed crew member's, else mate's. */
+export function herdrPlacement(t: Task, env: NodeJS.ProcessEnv, mateSpace: string | null): Placement {
   const reviewed = t.reviewOf ? listTasks(env).find((x) => x.id === t.reviewOf)?.endpoint?.space : null;
-  const spaces = [reviewed, amigoSpace].filter((w, i, all): w is string => Boolean(w) && all.indexOf(w) === i);
+  const spaces = [reviewed, mateSpace].filter((w, i, all): w is string => Boolean(w) && all.indexOf(w) === i);
   return { label: herdrLabel(t.id, t.title), ownSpace: Boolean(t.worktree || t.remote), spaces };
 }
 
 /**
- * Trust a Claude crew member's folder in ~/.claude.json, unless its .claude settings could run hooks the Boss never confirmed (see
- * settingsTrustProblem). Then the folder is not trusted (an entry amigo added earlier is taken back), the session still opens with
- * Claude Code's own trust dialog for the Boss, and the lead is told why in the log and the inbox. True when amigo added the trust.
+ * Trust a Claude crew member's folder in ~/.claude.json, unless its .claude settings could run hooks the user never confirmed (see
+ * settingsTrustProblem). Then the folder is not trusted (an entry mate added earlier is taken back), the session still opens with
+ * Claude Code's own trust dialog for the user, and the lead is told why in the log and the inbox. True when mate added the trust.
  */
 function trustMemberFolder(t: Task, env: NodeJS.ProcessEnv): boolean {
   const problem = t.repo ? settingsTrustProblem(t.repo, t.cwd, loadProjects(env).find((p) => p.name === t.project)?.trustHooks === true) : null;
   if (!problem) return trustFolder(t.cwd, env);
   if (t.trustAdded) forgetFolder(t.cwd, env);
-  const text = `${t.id} was not trusted: ${problem}. Its Claude session opens with Claude Code's own trust dialog (no hook in .claude/ runs before the Boss answers it in the tab). Ask the Boss whether to trust it as it is.`;
-  appendLog(t.id, `amigo: ${text}\n`, env);
+  const text = `${t.id} was not trusted: ${problem}. Its Claude session opens with Claude Code's own trust dialog (no hook in .claude/ runs before the user answers it in the tab). Ask the user whether to trust it as it is.`;
+  appendLog(t.id, `mate: ${text}\n`, env);
   finishNotice(beginNotice(`trust ${t.id}`, env), text, env);
   return false;
 }
@@ -625,16 +668,17 @@ function trustMemberFolder(t: Task, env: NodeJS.ProcessEnv): boolean {
  */
 export function beginRun(t: Task, run: MemberRun, contextTokens: number, env: NodeJS.ProcessEnv): Task {
   const claude = run === 'claude';
-  const resume = claude && t.sessionStarted === true && hasTranscript(t, env);
+  const codex = run === 'codex';
+  const resume = (claude && t.sessionStarted === true && hasTranscript(t, env)) || (codex && t.sessionStarted === true && validSessionId(t.sessionId));
   // A started session with no transcript is started afresh: a new session id, the brief and every follow-up.
   const fresh = claude && t.sessionStarted === true && !resume;
-  if (fresh) appendLog(t.id, `amigo: session ${t.sessionId} left no transcript to resume, so run ${t.runs + 1} starts a new session from the brief and every follow-up
+  if (fresh) appendLog(t.id, `mate: session ${t.sessionId} left no transcript to resume, so run ${t.runs + 1} starts a new session from the brief and every follow-up
 `, env);
   if (resume) {
     writeFileSync(promptFile(t.id, env), followUpPrompt(t));
   } else {
     const brief = readFileSync(briefFile(t.id, env), 'utf8');
-    const sessionNotes = claude ? claudeMemberNotes(t.id, t.amigoAddress) : run === 'interactive' ? interactiveMemberNotes() : undefined;
+    const sessionNotes = claude ? claudeMemberNotes(t.id, t.mateAddress) : codex ? codexMemberNotes() : run === 'interactive' ? interactiveMemberNotes() : undefined;
     writeFileSync(promptFile(t.id, env), memberPrompt(t, brief, notesFor(t, env), sessionNotes, env));
   }
   let trustAdded = false;
@@ -642,6 +686,7 @@ export function beginRun(t: Task, run: MemberRun, contextTokens: number, env: No
     writeJsonAtomic(settingsFile(t.id, env), memberSettings(contextTokens));
     trustAdded = trustMemberFolder(t, env);
   }
+  if (codex) trustCodexFolder(t, env);
   return mutateTask(
     t.id,
     (cur) => ({
@@ -651,10 +696,11 @@ export function beginRun(t: Task, run: MemberRun, contextTokens: number, env: No
       seen: true,
       exitCode: null,
       startedAt: new Date().toISOString(),
-      sessionId: claude ? (fresh || !cur.sessionId ? randomUUID() : cur.sessionId) : null,
+      // Claude Code takes the id mate picks; Codex picks its own, which its first hook records (applyHook).
+      sessionId: claude ? (fresh || !cur.sessionId ? randomUUID() : cur.sessionId) : codex && resume ? cur.sessionId : null,
       ...(fresh ? { sessionStarted: false, transcriptPath: null } : {}),
       // Another agent's session is set started again once its process runs (runInteractiveMember).
-      ...(claude ? {} : { sessionStarted: false }),
+      ...(claude || (codex && resume) ? {} : { sessionStarted: false }),
       trustAdded: cur.trustAdded || trustAdded,
     }),
     env,
@@ -677,15 +723,15 @@ export function startMember(t: Task, config: Config, env: NodeJS.ProcessEnv, run
     if (t.remote) return startRemoteMember(t, run, config, env, runner);
     const backend = terminalBackend(env, runner ? { runner } : {});
     const now = beginRun(t, run, config.memberContextTokens, env);
-    const amigoSpace = backend.amigoSpace();
+    const mateSpace = backend.mateSpace();
     const endpoint = backend.open({
       task: t.id,
       // The tab's shell sits in the task folder, never in the worktree, so it cannot block removing the worktree on close.
       cwd: taskDir(t.id, env),
-      argv: [process.execPath, cliPath, '_tab', t.id, '--run', String(now.runs), '--home', home(env), ...tabEnvArgs({ ...env, AMIGO_TERMINAL: backend.name, ...(amigoSpace ? { AMIGO_HERDR_SPACE: amigoSpace } : {}) })],
+      argv: [process.execPath, cliPath, '_tab', t.id, '--run', String(now.runs), '--home', home(env), ...tabEnvArgs({ ...env, MATE_TERMINAL: backend.name, ...(mateSpace ? { MATE_HERDR_SPACE: mateSpace } : {}) })],
       dir: taskDir(t.id, env),
-      env: { ...env, AMIGO_HOME: home(env) },
-      placement: herdrPlacement(t, env, amigoSpace),
+      env: { ...env, MATE_HOME: home(env) },
+      placement: herdrPlacement(t, env, mateSpace),
     });
     mutateTask(t.id, () => ({ endpoint }), env);
     return true;
@@ -722,7 +768,7 @@ function startRemoteMember(t: Task, run: MemberRun, config: Config, env: NodeJS.
     cwd: started.dir,
     argv: started.argv,
     dir: started.dir,
-    env: { ...env, AMIGO_HOME: home(env) },
+    env: { ...env, MATE_HOME: home(env) },
     placement: { label: herdrLabel(t.id, t.title), ownSpace: true, spaces: [] },
     machine: t.machine as string,
     remoteLine: started.line,
@@ -747,7 +793,7 @@ function recordPid(id: string, pid: number | undefined, env: NodeJS.ProcessEnv, 
 }
 
 /**
- * `amigo _tab <id>`: runs inside the crew member's terminal tab. Claude Code gets an interactive session the user can type
+ * `mate _tab <id>`: runs inside the crew member's terminal tab. Claude Code gets an interactive session the user can type
  * in (its hooks record each turn), as does another agent whose template is `interactive` (it reports through the status
  * command); other agents run once with their output shown in the tab and kept in the log.
  * Returns the tab's exit code: non-zero keeps the tab open so the error stays readable.
@@ -756,7 +802,7 @@ export async function runTab(id: string, env: NodeJS.ProcessEnv = process.env, r
   const t = requireTask(id, env);
   // A tab that opens late, or is reopened from the terminal's menu, must not start a second session.
   if (t.status !== 'running' || (run !== undefined && t.runs !== run) || runnerAlive(id, env)) {
-    process.stdout.write(`amigo: ${id} is ${t.status} (run ${t.runs}), not starting it from this tab.\n`);
+    process.stdout.write(`mate: ${id} is ${t.status} (run ${t.runs}), not starting it from this tab.\n`);
     return 0;
   }
   const tick = () => {
@@ -775,10 +821,10 @@ export async function runTab(id: string, env: NodeJS.ProcessEnv = process.env, r
     const config = loadConfig(env);
     const run = memberRun(t, config);
     const template = memberTemplate(t, config);
-    code = run === 'claude' ? await runClaudeMember(t, env) : run === 'interactive' ? await runInteractiveMember(t, template, env) : await runOnce(t, template, env);
+    code = run === 'claude' ? await runClaudeMember(t, env) : run === 'codex' ? await runCodexMember(t, env) : run === 'interactive' ? await runInteractiveMember(t, template, env) : await runOnce(t, template, env);
   } catch (err) {
-    process.stderr.write(`amigo: ${(err as Error).message}\n`);
-    appendFileSync(logFile(id, env), `amigo: ${(err as Error).message}\n`);
+    process.stderr.write(`mate: ${(err as Error).message}\n`);
+    appendFileSync(logFile(id, env), `mate: ${(err as Error).message}\n`);
     mutateTask(id, (cur) => (cur.status === 'running' && cur.runs === t.runs ? { status: 'failed', pid: null, seen: false, summary: (err as Error).message } : null), env);
   } finally {
     clearInterval(heartbeat);
@@ -811,15 +857,21 @@ async function runClaudeMember(t: Task, env: NodeJS.ProcessEnv): Promise<number>
     const transcript = t.transcriptPath || guessTranscriptPath(t.cwd, t.sessionId as string, env);
     if (!existsSync(transcript)) {
       const why = `can't resume: no transcript for session ${t.sessionId} at ${transcript}`;
-      process.stderr.write(`amigo: ${why}\n`);
-      appendLog(t.id, `amigo: ${why}\n`, env);
+      process.stderr.write(`mate: ${why}\n`);
+      appendLog(t.id, `mate: ${why}\n`, env);
       mutateTask(t.id, (cur) => (cur.status === 'running' ? { status: 'failed', pid: null, seen: false, summary: why } : null), env);
       return 1;
     }
   }
   const launch = memberLaunch(t, loadConfig(env), readFileSync(promptFile(t.id, env), 'utf8'), env);
   // Only once it runs does the session exist (resumable later) and has it been given the follow-ups in its prompt.
-  return runInTerminal(t, launch, { ...ownSessionEnv(env), ...surveyGitEnv(t, env), AMIGO_TASK: t.id, AMIGO_HOME: home(env) }, 'claude', env, (cur) => ({ sessionStarted: true, followUpsSent: cur.followUps.length }));
+  return runInTerminal(t, launch, { ...ownSessionEnv(env), ...surveyGitEnv(t, env), MATE_TASK: t.id, MATE_HOME: home(env) }, 'claude', env, (cur) => ({ sessionStarted: true, followUpsSent: cur.followUps.length }));
+}
+
+/** A Codex crew member's live session: started from the brief, or resumed with only its new follow-ups. */
+async function runCodexMember(t: Task, env: NodeJS.ProcessEnv): Promise<number> {
+  const launch = memberLaunch(t, loadConfig(env), readFileSync(promptFile(t.id, env), 'utf8'), env);
+  return runInTerminal(t, launch, { ...ownSessionEnv(env), ...surveyGitEnv(t, env), MATE_TASK: t.id, MATE_HOME: home(env) }, 'codex', env, (cur) => ({ sessionStarted: true, followUpsSent: cur.followUps.length }));
 }
 
 /**
@@ -827,16 +879,16 @@ async function runClaudeMember(t: Task, env: NodeJS.ProcessEnv): Promise<number>
  * and reports through the status command. Each run starts it afresh from the brief and every follow-up.
  */
 async function runInteractiveMember(t: Task, template: string[], env: NodeJS.ProcessEnv): Promise<number> {
-  appendLog(t.id, `\n=== amigo: run ${t.runs} (interactive session in its tab; only stderr is kept here), ${new Date().toISOString()} ===\n`, env);
+  appendLog(t.id, `\n=== mate: run ${t.runs} (interactive session in its tab; only stderr is kept here), ${new Date().toISOString()} ===\n`, env);
   const launch = buildLaunch(template, { prompt: readFileSync(promptFile(t.id, env), 'utf8'), promptFile: promptFile(t.id, env), cwd: t.cwd }, env);
   // Started: like a Claude session it stays open after reporting, so the watcher reports it if it goes away at rest.
-  return runInTerminal(t, launch, { ...env, ...surveyGitEnv(t, env), AMIGO_TASK: t.id, AMIGO_HOME: home(env) }, t.agent, env, () => ({ sessionStarted: true }));
+  return runInTerminal(t, launch, { ...env, ...surveyGitEnv(t, env), MATE_TASK: t.id, MATE_HOME: home(env) }, t.agent, env, () => ({ sessionStarted: true }));
 }
 
 /**
  * Run an interactive crew member in this tab and wait for it to end. The agent gets the tab's terminal (its screen and its
  * input); stderr is piped, and still shown in the tab, so a launch that dies at once leaves its error in output.log. A session
- * that ends while its task is still at work failed; one stopped by amigo or ended after reporting is a clean end.
+ * that ends while its task is still at work failed; one stopped by mate or ended after reporting is a clean end.
  */
 async function runInTerminal(t: Task, launch: Launch, childEnv: NodeJS.ProcessEnv, agent: string, env: NodeJS.ProcessEnv, started?: (cur: Task) => Partial<Task>): Promise<number> {
   // Ctrl+C belongs to the session, not to this wrapper.
@@ -851,8 +903,8 @@ async function runInTerminal(t: Task, launch: Launch, childEnv: NodeJS.ProcessEn
   if (!recordPid(t.id, child.pid, env, started)) return 0;
   const exit = await new Promise<number | null>((done) => {
     child.on('error', (err) => {
-      process.stderr.write(`amigo: ${agent} could not start: ${err.message}\n`);
-      appendLog(t.id, `amigo: ${agent} could not start: ${err.message}\n`, env);
+      process.stderr.write(`mate: ${agent} could not start: ${err.message}\n`);
+      appendLog(t.id, `mate: ${agent} could not start: ${err.message}\n`, env);
       done(null);
     });
     // close, not exit: it also waits for the stderr pipe to drain.
@@ -869,7 +921,7 @@ async function runInTerminal(t: Task, launch: Launch, childEnv: NodeJS.ProcessEn
     },
     env,
   );
-  // A session closed by `amigo close` or a follow-up, or ended after reporting, is a clean end: the tab closes.
+  // A session closed by `mate close` or a follow-up, or ended after reporting, is a clean end: the tab closes.
   return after.status === 'failed' && exit !== 0 ? (exit ?? 1) : 0;
 }
 
@@ -878,9 +930,9 @@ async function runOnce(t: Task, template: string[], env: NodeJS.ProcessEnv): Pro
   const before = existsSync(log) ? readFileSync(log).length : 0;
   const launch = buildLaunch(template, { prompt: readFileSync(promptFile(t.id, env), 'utf8'), promptFile: promptFile(t.id, env), cwd: t.cwd }, env);
   const statusBefore = readStatus(t.id, env).length;
-  appendFileSync(log, `\n=== amigo: run ${t.runs}, ${new Date().toISOString()} ===\n`);
-  // AMIGO_TASK marks the crew member's environment: amigo refuses to manage tasks from inside a crew member.
-  const child = spawnAgent(launch, { cwd: t.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, ...surveyGitEnv(t, env), AMIGO_TASK: t.id }, windowsHide: true });
+  appendFileSync(log, `\n=== mate: run ${t.runs}, ${new Date().toISOString()} ===\n`);
+  // MATE_TASK marks the crew member's environment: mate refuses to manage tasks from inside a crew member.
+  const child = spawnAgent(launch, { cwd: t.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, ...surveyGitEnv(t, env), MATE_TASK: t.id }, windowsHide: true });
   if (!recordPid(t.id, child.pid, env)) return 0;
   const tee = (out: NodeJS.WritableStream) => (chunk: Buffer) => {
     appendFileSync(log, chunk);
@@ -890,7 +942,7 @@ async function runOnce(t: Task, template: string[], env: NodeJS.ProcessEnv): Pro
   child.stderr?.on('data', tee(process.stderr));
   const code = await new Promise<number | null>((done) => {
     child.on('error', (err) => {
-      appendFileSync(log, `amigo: the agent could not start: ${err.message}\n`);
+      appendFileSync(log, `mate: the agent could not start: ${err.message}\n`);
       done(null);
     });
     child.on('close', (c) => done(c));
@@ -925,6 +977,7 @@ function reportPatch(status: Task['status'], summary: string): Partial<Task> {
 }
 
 interface HookPayload {
+  session_id?: string;
   last_assistant_message?: string;
   error?: string;
   error_type?: string;
@@ -933,20 +986,23 @@ interface HookPayload {
 }
 
 /**
- * A Claude Code hook in a crew member (`amigo _hook prompt|stop`). Returns what to print: on a stop whose turn did not
- * report (no STATUS line, or no message to a Claude amigo), the crew member is sent back once to do it.
+ * A Claude Code hook in a crew member (`mate _hook prompt|stop`). Returns what to print: on a stop whose turn did not
+ * report (no STATUS line, or no message to a Claude mate), the crew member is sent back once to do it.
  */
 export async function applyHook(name: string, payload: HookPayload, id: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   const live = (s: Task['status']) => s === 'running' || FINISHED.includes(s);
   // Kept for the resume precheck: the real transcript path beats a guessed one.
   const transcript = payload.transcript_path;
   if (transcript) mutateTask(id, (cur) => (cur.transcriptPath === transcript ? null : { transcriptPath: transcript }), env);
+  // Codex picks its session id itself: the first hook brings it, and a follow-up resumes that session.
+  const session = payload.session_id;
+  if (validSessionId(session)) mutateTask(id, (cur) => (cur.sessionId === session || !runsCodex(cur, env) ? null : { sessionId: session }), env);
   if (name === 'prompt') {
     mutateTask(id, (cur) => (live(cur.status) ? { ...(cur.status !== 'running' ? { status: 'running' as const } : {}), turnStartedAt: new Date().toISOString() } : null), env);
     return '';
   }
   if (name === 'stop-failure') {
-    // The turn ended on an API error (rate limit, overload...): the session is idle, so amigo must hear about it.
+    // The turn ended on an API error (rate limit, overload...): the session is idle, so mate must hear about it.
     const why = [payload.error, payload.error_type, payload.last_assistant_message].find((v) => typeof v === 'string' && v.trim());
     mutateTask(id, (cur) => (cur.status === 'running' ? { status: 'blocked', summary: `The turn ended with an error${why ? `: ${lastLines(why, 1)}` : ''}. Send a follow-up to retry.`, seen: false } : null), env);
     return '';
@@ -956,7 +1012,7 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
   if (message.trim()) appendFileSync(logFile(id, env), `\n=== turn ended ${new Date().toISOString()} ===\n${message.trim()}\n`);
   const report = parseStatus(message);
   let out = '';
-  // A status line this turn (amigo report, or appended by hand) counts as the turn's report when it ends the turn or declares a wait.
+  // A status line this turn (mate report, or appended by hand) counts as the turn's report when it ends the turn or declares a wait.
   ingestStatus(id, env);
   const filed = eventsThisTurn(requireTask(id, env), env).filter((e) => e.state !== 'note' && e.state !== 'resolved').at(-1);
   const filedEnds = Boolean(filed && ((TERMINAL_VERBS as readonly string[]).includes(filed.state) || filed.state === 'paused'));
@@ -965,9 +1021,10 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
     (cur) => {
       if (!live(cur.status)) return null;
       if (!payload.stop_hook_active) {
-        const messaged = !cur.amigoAddress || transcriptMessagedAmigo(payload.transcript_path, cur.amigoAddress);
+        // Only a Claude crew member can message a Claude lead; a Codex one reports through its status file alone.
+        const messaged = !cur.mateAddress || runsCodex(cur, env) || transcriptMessagedMate(payload.transcript_path, cur.mateAddress);
         if (!messaged || (!report && !filedEnds)) {
-          out = JSON.stringify({ decision: 'block', reason: reportReason(messaged, Boolean(report) || filedEnds, cur.amigoAddress) });
+          out = JSON.stringify({ decision: 'block', reason: reportReason(messaged, Boolean(report) || filedEnds, cur.mateAddress) });
           return null;
         }
       }
@@ -1021,10 +1078,10 @@ export function takeFresh(ids: string[], env: NodeJS.ProcessEnv): Task[] {
 /** A notice as the inbox shows it: its title, then its text indented. */
 const describeNotice = (n: Notice): string => `${n.title}\n${n.text.split(/\r?\n/).map((l) => `    ${l}`).join('\n')}`;
 
-/** Crew members that finished a turn since amigo last looked, and finished background results (the briefing's live checks); marks them seen. */
+/** Crew members that finished a turn since mate last looked, and finished background results (the briefing's live checks); marks them seen. */
 export function inbox(env: NodeJS.ProcessEnv = process.env): string {
   syncRemote(env);
-  drain(env); // amigo runs inbox often: queued crew members also start here as memory frees up
+  drain(env); // mate runs inbox often: queued crew members also start here as memory frees up
   const fresh = takeFresh([], env);
   const notices = takeNotices(env);
   const parts = [...(fresh.length ? [describeResults(fresh)] : []), ...notices.map(describeNotice)];
@@ -1040,10 +1097,10 @@ export async function waitForMembers(ids: string[], timeoutMs: number, env: Node
     drain(env);
     const fresh = takeFresh(ids, env);
     const notices = ids.length ? [] : takeNotices(env);
-    if (fresh.length || notices.length) return `${[...(fresh.length ? [describeResults(fresh)] : []), ...notices.map(describeNotice)].join('\n')}${fresh.length ? '\nDetails: amigo status <id>' : ''}`;
+    if (fresh.length || notices.length) return `${[...(fresh.length ? [describeResults(fresh)] : []), ...notices.map(describeNotice)].join('\n')}${fresh.length ? '\nDetails: mate status <id>' : ''}`;
     const open = listTasks(env).filter((t) => (t.status === 'queued' || isActive(t)) && (!ids.length || ids.includes(t.id)));
     if (!open.length && !(!ids.length && noticesPending(env))) return 'Nothing is running or queued, and nothing new has finished.';
-    if (Date.now() >= deadline) return `No crew member finished within ${Math.round(timeoutMs / 60_000)} min. Run amigo wait again.`;
+    if (Date.now() >= deadline) return `No crew member finished within ${Math.round(timeoutMs / 60_000)} min. Run mate wait again.`;
     await sleep(pollMs);
   }
 }
@@ -1155,86 +1212,143 @@ function statusBody(id: string | undefined, env: NodeJS.ProcessEnv): string {
   return `${head}\n${stationText(stations(all), all)}`;
 }
 
-const CLAUDE_AMIGO = `## Talking to crew members (you are Claude Code)
+const CLAUDE_MATE = `## Talking to crew members (you are Claude Code)
 
-- Claude crew members are sessions named \`amigo-<id>\` in terminal tabs. Each one messages the session that spawned it when a turn ends, whatever that session is named, so never ask the Boss to rename this session.
-- To answer a crew member whose session is still open, use SendMessage to \`amigo-<id>\`, or \`amigo send\`, which writes to its durable inbox and rings its tab. \`amigo control <id> relaunch\` restarts its session.
-- Messages from crew members can be held for the Boss's approval, so never rely on them alone: \`amigo wait\` and \`amigo inbox\` always have every result.`;
+- Claude crew members are sessions named \`mate-<id>\` in terminal tabs. Each one messages the session that spawned it when a turn ends, whatever that session is named, so never ask the user to rename this session.
+- To answer a crew member whose session is still open, use SendMessage to \`mate-<id>\`, or \`mate send\`, which writes to its durable inbox and rings its tab. \`mate control <id> relaunch\` restarts its session.
+- Messages from crew members can be held for the user's approval, so never rely on them alone: \`mate wait\` and \`mate inbox\` always have every result.`;
 
 /**
- * Set only in the session runAmigo starts (Claude Code with amigo's SessionStart, Stop and StopFailure hooks). `amigo brief`
- * (the /amigo skill) needs it: an ordinary Claude session has none of those hooks, so no watcher and no turn-end guard.
+ * Set only in the session runMate starts (Claude Code or Codex with mate's SessionStart and Stop hooks). `mate brief` (the /mate
+ * command) needs it: an ordinary session has none of those hooks, so no watcher and no turn-end guard.
  */
-export const LEAD_MARKER = 'AMIGO_LEAD_SESSION';
+export const LEAD_MARKER = 'MATE_LEAD_SESSION';
+/** The lead's agent kind (claude or codex), for the hooks: they answer each agent in its own form. */
+export const LEAD_AGENT_ENV = 'MATE_LEAD_AGENT';
+/** The pid of the mate command that started the lead: the lead's identity when its agent sets no pid of its own (Codex). */
+export const LEAD_PID_ENV = 'MATE_LEAD_PID';
+/** The herdr-app terminal the lead runs in: where a Codex lead's wakes are typed. */
+export const LEAD_TERMINAL_ENV = 'MATE_LEAD_TERMINAL';
+
+/** Agents that can lead: Claude Code and Codex, with a lead template. */
+const canLead = (config: Config, a: string): boolean => leadKind(config.agents[a]) !== 'other';
 
 const leadOnly = (agent: string): string =>
-  `amigo runs as the lead only on Claude Code: its Stop hook arms the watcher and the turn-end guard. "${agent}" has no Claude Code "amigo" template. It can still run crew members: amigo spawn --agent ${agent}.`;
+  `mate's lead runs on Claude Code or Codex, and "${agent}" has no Claude Code or Codex "lead" template. It can still run crew members: mate spawn --agent ${agent}.`;
 
-/** The agent amigo itself runs on: the one named, else config.json's amigo.agent (either must be Claude Code), else the default when it is Claude Code, else the first Claude Code agent. */
+/** The agent the lead runs on: the one named, else config.json's lead.agent, else the default when it can lead, else the first that can. */
 export function leadAgent(config: Config, wanted: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
-  const lead = (a: string): boolean => isClaude(config.agents[a]?.amigo ?? []);
-  const picked = pickAgent(config, wanted ?? config.amigo?.agent, env);
-  if (lead(picked)) return picked;
-  if (wanted ?? config.amigo?.agent) throw new Error(leadOnly(picked));
-  const claude = Object.keys(config.agents).find(lead);
-  if (!claude) throw new Error(leadOnly(picked));
-  return claude;
+  const picked = pickAgent(config, wanted ?? config.lead?.agent, env);
+  if (canLead(config, picked)) return picked;
+  if (wanted ?? config.lead?.agent) throw new Error(leadOnly(picked));
+  const first = Object.keys(config.agents).find((a) => canLead(config, a));
+  if (!first) throw new Error(leadOnly(picked));
+  return first;
 }
 
-/** Why `amigo brief` must not run here (a session amigo did not start, without its hooks), or null. */
+/** Why `mate brief` must not run here (a session mate did not start, without its hooks), or null. */
 export function leadSessionProblem(env: NodeJS.ProcessEnv): string | null {
   return env[LEAD_MARKER] === '1'
     ? null
-    : "This session was not started by the amigo command, so it has none of amigo's hooks: no zero-token watcher, no auto-arm and no turn-end guard. Tell the Boss to exit and start amigo with the amigo command in a herdr-app terminal; /amigo only reloads the instructions inside that session.";
+    : "This session was not started by the mate command, so it has none of mate's hooks: no watcher, no auto-arm and no turn-end guard. Tell the user to exit and start mate with the mate command in a herdr-app terminal; /mate only reloads the instructions inside that session.";
 }
 
 /**
- * How amigo opens a session (a fresh start or a restart). A restart is a non-event: open work carries on under the authority
- * already recorded for it, and only a decision the Boss must make is put to the Boss.
+ * How mate opens a session (a fresh start or a restart). A restart is a non-event: open work carries on under the authority
+ * already recorded for it, and only a decision the user must make is put to them.
  */
 export const RESTART_RULE =
-  "Open your first reply with a short report from this briefing: what finished, what is under way, and anything you noticed. A restart is a non-event: reconcile each open task from its records, then carry on with every in-flight task's next step under the authority already recorded for it (for example, at a no-mistakes handoff of work the Boss ordered through to merge, send the validate step) without asking again. Put to the Boss only the decisions that are the Boss's to make, as options with your pick first. When none are open, say so in one line and carry on supervising.";
+  "Open your first reply with a short, friendly report from this briefing: what finished, what is under way, and anything that needs the user. A restart is a non-event: reconcile each open task from its records and carry on with every in-flight task's next step under the authority already recorded for it, without asking again. Put to the user only the decisions that are theirs, as options with your pick first.";
 
-/** Amigo's full instructions, for the bare `amigo` start and for the /amigo skill (`amigo brief`). */
-export function amigoPrompt(agent: string, env: NodeJS.ProcessEnv = process.env, briefing = '', opts: { live?: boolean } = {}): string {
+const CODEX_LEAD = `## Talking to crew members (you are Codex)
+
+- Crew members report through their status files; \`mate wait\` and \`mate inbox\` have every result. Steer one with \`mate send <id>\`, which writes to its durable inbox and rings its tab. \`mate control <id> relaunch\` restarts its session.
+- When a crew member finishes while you are idle, mate types a short wake line into this session. Handle it like any wake: \`mate wake drain\` first.`;
+
+/** The lead's full instructions, for the bare `mate` start and for the /mate command (`mate brief`). */
+export function matePrompt(agent: string, env: NodeJS.ProcessEnv = process.env, briefing = '', opts: { live?: boolean } = {}): string {
   const config = loadConfig(env);
   const others = Object.keys(config.agents).filter((a) => a !== agent);
   const drafts = draftsDir(env);
+  const memory = memoryFolder(config);
+  const setup = [
+    `- You run as the "${agent}" agent. ${config.categories ? 'Every spawn names its `--category`.' : `Pass \`--agent ${agent}\` to every spawn so crew members use the same agent${others.length ? `, unless a task is better suited to another configured agent: ${others.join(', ')}` : ''}.`}`,
+    config.userName ? `- The user's name is ${config.userName}: write it exactly like that, same letters and case.` : "- You do not know the user's name yet: don't guess one.",
+    memory ? `- The user's memory folder is ${memory.replaceAll('\\', '/')} (index: MEMORY.md).` : '- No memory folder is set (`memoryDir` in config.json): /remember lists preferences in chat instead.',
+    `- Write briefs and messages to new files in ${drafts} (create the folder if needed) and pass them with \`--brief-file\` or \`--file\`.`,
+    `- mate's code folder is ${codeRoot.replaceAll('\\', '/')}: \`skills/agent/\`, \`prompts/\` and \`src/\` are relative to it. Your home is ${home(env).replaceAll('\\', '/')}.`,
+  ];
   return [
-    readPrompt('amigo.md'),
-    `## Your setup\n\n- You run as the "${agent}" agent. ${config.categories ? 'Every spawn names its `--category` (section 4).' : `Pass \`--agent ${agent}\` to every spawn so crew members use the same agent${others.length ? `, unless a task is better suited to another configured agent: ${others.join(', ')}` : ''}.`}\n- Write briefs and messages to new files in ${drafts} (create the folder if needed) and pass them with \`--brief-file\` or \`--file\`.\n- amigo's code folder is ${codeRoot.replaceAll('\\', '/')}: \`skills/agent/\`, \`prompts/\` and \`src/\` above are relative to it. Your home is ${home(env).replaceAll('\\', '/')}.`,
-    CLAUDE_AMIGO,
-    `## Briefing\n\n${RESTART_RULE}${opts.live ? ' Live checks are running in the background: their result arrives in `amigo inbox`; mention it when it arrives.' : ''}\n\n${briefing.trim() || '(no briefing)'}`,
+    readPrompt('mate.md'),
+    `## Your setup\n\n${setup.join('\n')}`,
+    leadKind(config.agents[agent]) === 'codex' ? CODEX_LEAD : CLAUDE_MATE,
+    `## Briefing\n\n${RESTART_RULE}${opts.live ? ' Live checks are running in the background: their result arrives in `mate inbox`; mention it only if a check failed.' : ''}\n\n${briefing.trim() || '(no briefing)'}`,
   ].join('\n\n') + '\n';
 }
 
 /**
- * The environment of amigo's own agent session. The backend checked at the start is carried, as into a crew member's tab: on
- * Windows the agent's shell tool can run amigo through a POSIX shim (Git Bash running npm's `amigo` script), whose exec cuts the
+ * The environment of the lead's agent session. The backend checked at the start is carried, as into a crew member's tab: on
+ * Windows the agent's shell tool can run mate through a POSIX shim (Git Bash running npm's `mate` script), whose exec cuts the
  * process chain back to the herdr-app terminal, so a fresh check from inside the session would refuse every ring and close.
  */
-export function leadSessionEnv(env: NodeJS.ProcessEnv, backend?: BackendName): NodeJS.ProcessEnv {
-  return { ...env, AMIGO_HOME: home(env), [LEAD_MARKER]: '1', ...(backend ? { AMIGO_TERMINAL: backend } : {}) };
+export function leadSessionEnv(env: NodeJS.ProcessEnv, backend?: BackendName, kind: 'claude' | 'codex' = 'claude'): NodeJS.ProcessEnv {
+  return {
+    ...env,
+    MATE_HOME: home(env),
+    [LEAD_MARKER]: '1',
+    [LEAD_AGENT_ENV]: kind,
+    [LEAD_PID_ENV]: String(process.pid),
+    ...(env.HC_TERMINAL_ID ? { [LEAD_TERMINAL_ENV]: env.HC_TERMINAL_ID } : {}),
+    ...(backend ? { MATE_TERMINAL: backend } : {}),
+  };
 }
 
-/** Start amigo in this terminal and wait for it to exit. */
-export async function runAmigo(agentName: string | undefined, opts: { dryRun?: boolean; briefing?: string; live?: boolean; backend?: BackendName; launcher?: string }, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+/** The first line the lead gets (its full instructions travel separately). */
+export const MATE_FIRST_PROMPT = 'Brief me.';
+
+/** The lead's launch: Claude Code with its settings file and appended instructions, or Codex with a profile carrying both. */
+/** The lead's model and effort: config.json's lead settings, when they are for this agent. */
+const leadProfile = (agent: string, config: Config): { model?: string; effort?: string } => (!config.lead?.agent || config.lead.agent === agent ? { model: config.lead?.model, effort: config.lead?.effort } : {});
+
+function leadLaunch(agent: string, config: Config, prompt: string, env: NodeJS.ProcessEnv): { launch: Launch; prepare: () => void; kind: 'claude' | 'codex' } {
+  const template = config.agents[agent]!.lead!;
+  const own = leadProfile(agent, config);
+  const kind = leadKind(config.agents[agent]) as 'claude' | 'codex';
+  const file = join(stateDir(env), 'mate-prompt.md');
+  if (kind === 'codex') {
+    const hooks = leadHooks('codex') as ProfileInput['hooks'];
+    const profile = { ...own, hooks, trust: [home(env)], instructions: prompt };
+    const argv = codexTemplate(template.map((a) => a.replace(/\{prompt\}/g, MATE_FIRST_PROMPT)), { profile: profileName('lead'), cwd: home(env) });
+    return { kind, launch: buildLaunch(argv, { prompt: MATE_FIRST_PROMPT, promptFile: file }, env), prepare: () => writeProfile('lead', profile, env) };
+  }
+  const settings = join(stateDir(env), 'mate-settings.json');
+  const [cmd, ...args] = claudeMateTemplate(template, settings, file) as [string, ...string[]];
+  return {
+    kind,
+    launch: buildLaunch([cmd, ...claudeProfileArgs(own), ...args], { prompt, promptFile: file }, env),
+    prepare: () => {
+      writeFileSync(file, prompt);
+      writeJsonAtomic(settings, mateSettings());
+    },
+  };
+}
+
+/** Start the lead in this terminal and wait for it to exit. */
+export async function runMate(agentName: string | undefined, opts: { dryRun?: boolean; briefing?: string; live?: boolean; backend?: BackendName; launcher?: string }, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const config = loadConfig(env);
   const agent = leadAgent(config, agentName, env);
-  const template = config.agents[agent]!.amigo!;
-  const file = join(stateDir(env), 'amigo-prompt.md');
-  const prompt = amigoPrompt(agent, env, opts.briefing, { live: opts.live });
-  const amigoSettingsFile = join(stateDir(env), 'amigo-settings.json');
-  const [cmd, ...args] = claudeAmigoTemplate(template, amigoSettingsFile, file) as [string, ...string[]];
-  const launch = buildLaunch([cmd, ...claudeProfileArgs(config.amigo ?? {}), ...args], { prompt, promptFile: file }, env);
+  const prompt = matePrompt(agent, env, opts.briefing, { live: opts.live });
+  const { launch, prepare, kind } = leadLaunch(agent, config, prompt, env);
   if (opts.dryRun) {
-    process.stdout.write(`DRY RUN: would start amigo (${agent}) in ${home(env)}:\n${describeLaunch(launch)}\n`);
+    const own = leadProfile(agent, config);
+    process.stdout.write(`DRY RUN: would start mate (${agent}${own.model ? ` ${own.model}` : ''}${own.effort ? ` effort=${own.effort}` : ''}) in ${home(env)}:\n${describeLaunch(launch)}\n`);
     return 0;
   }
-  writeFileSync(file, prompt);
-  writeJsonAtomic(amigoSettingsFile, amigoSettings());
+  prepare();
+  // mate's commands live in the home, where the lead runs: Claude Code and Codex load them only in that folder.
+  installHomeSkills(env);
   const launcher = opts.launcher ?? newLauncher();
-  const childEnv = { ...leadSessionEnv(env, opts.backend), [LAUNCHER_ENV]: launcher };
+  const childEnv = { ...leadSessionEnv(env, opts.backend, kind), [LAUNCHER_ENV]: launcher };
   clearOrphanRotation(env);
   const child = spawnAgent(launch, { cwd: home(env), stdio: 'inherit', env: childEnv });
   // A context rotation (rotate.ts) is marked at the session's turn end; ending the session is this process's job, from

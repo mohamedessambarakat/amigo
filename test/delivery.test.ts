@@ -11,16 +11,16 @@ import { getTask, type Task } from '../src/tasks.ts';
 import { scan } from '../src/watch.ts';
 import { addOrigin, branchOf, cleanup, cli, cloneOf, fakeGhEnv, ghCalls, git, githubSource, idFrom, makeHome, makeRepo, releaseHeld, taskFilePath, waitFor } from './helpers.ts';
 
-const BRIEF = "Title: Write the file\n## Boss's intent\nwrite the member output file\n## amigo spec\nKeep it to one file.\n";
+const BRIEF = "Title: Write the file\n## Intent\nwrite the member output file\n## mate spec\nKeep it to one file.\n";
 
 describe('brief scaffold', () => {
   it('splits the two sections, refusing a missing one, text outside them, a placeholder and an addressed intent', () => {
     assert.deepEqual(parseBriefInput(BRIEF), { title: 'Write the file', intent: 'write the member output file', spec: 'Keep it to one file.' });
-    assert.throws(() => parseBriefInput('Title: x\njust do it'), /needs both "## Boss's intent" and "## amigo spec"/);
-    assert.throws(() => parseBriefInput("Title: x\nstray words\n## Boss's intent\na\n## amigo spec\nb"), /text before its sections/);
-    assert.throws(() => parseBriefInput("## Boss's intent\n{BOSS_INTENT}\n## amigo spec\nb"), /placeholder/);
-    assert.throws(() => parseBriefInput("## Boss's intent\nBoss, fix the footer\n## amigo spec\nb"), /without a speaker label or address/);
-    assert.equal(parseBriefInput("## Boss's intent\na\n## amigo spec\nb\nDelivery contract: mode=direct-PR").contractMode, 'direct-PR');
+    assert.throws(() => parseBriefInput('Title: x\njust do it'), /needs both "## Intent" and "## mate spec"/);
+    assert.throws(() => parseBriefInput("Title: x\nstray words\n## Intent\na\n## mate spec\nb"), /text before its sections/);
+    assert.throws(() => parseBriefInput("## Intent\n{INTENT}\n## mate spec\nb"), /placeholder/);
+    assert.throws(() => parseBriefInput("## Intent\nBoss, fix the footer\n## mate spec\nb"), /without a speaker label or address/);
+    assert.equal(parseBriefInput("## Intent\na\n## mate spec\nb\nDelivery contract: mode=direct-PR").contractMode, 'direct-PR');
   });
 
   it('renders each mode with its contract line, branch, isolation check, inbox and status rules', () => {
@@ -28,7 +28,7 @@ describe('brief scaffold', () => {
       const text = renderBrief({ id: '3-x', project: 'web', mode, branch: 'fix/x', clone: '/home/projects/web', intent: 'the ask', spec: 'the spec', dataDir: '/d/3-x', statusFile: '/s/3-x/status', inboxDir: '/s/3-x/inbox' });
       assert.match(text, new RegExp(`^Delivery contract: mode=${mode}$`, 'm'));
       assert.match(text, /^Build branch: fix\/x$/m);
-      assert.match(text, /## Boss's intent\nthe ask\n## amigo spec\nthe spec\n# Setup/);
+      assert.match(text, /## Intent\nthe ask\n## mate spec\nthe spec\n# Setup/);
       assert.match(text, /Verify isolation before anything else/);
       assert.match(text, /\/s\/3-x\/inbox/);
       assert.match(text, /report <state> "<one short line>"/);
@@ -48,7 +48,7 @@ describe('brief scaffold', () => {
     assert.deepEqual(classifyDone('no-mistakes', `PR ${url} checks green`), { kind: 'pr', url });
     assert.deepEqual(classifyDone('direct-PR', `PR ${url}`), { kind: 'pr', url });
     assert.equal(classifyDone('direct-PR', 'opened PR 12').kind, 'unready');
-    assert.deepEqual(classifyDone('local-only', 'ready in branch amigo/1'), { kind: 'branch' });
+    assert.deepEqual(classifyDone('local-only', 'ready in branch mate/1'), { kind: 'branch' });
   });
 });
 
@@ -73,7 +73,7 @@ describe('status protocol', () => {
       const id = idFrom(cli(env, ['spawn', '--scratch'], 'Title: Scratch\nMODE:hold').out);
       writeFileSync(statusFile(id, env), Buffer.concat([Buffer.from('working [at=1]: one\n'), Buffer.from('﻿paused [at=2]: two\r\n', 'utf16le')]));
       assert.deepEqual(readStatus(id, env).map((e) => e.state), ['working', 'paused']);
-      const r = cli({ ...env, AMIGO_TASK: id }, ['report', 'blocked', '--key', 'k1', 'need', 'help']);
+      const r = cli({ ...env, MATE_TASK: id }, ['report', 'blocked', '--key', 'k1', 'need', 'help']);
       assert.equal(r.code, 0, r.err);
       assert.match(r.out, /^reported: blocked \[at=\d+\] \[key=k1\]: need help/);
       const t = getTask(id, env)!;
@@ -100,23 +100,23 @@ describe('steering inbox and control', () => {
       assert.match(b.out, /Closed the open item \[q1\]/);
       assert.deepEqual(pendingMessages(id, env).map((m) => [m.name, m.body]), [['001.msg', 'first message'], ['002.msg', 'second\nmessage']]);
       assert.equal(inboxBody('schema=x\nbody-terminator=1\n--\nkeep\n\n'), 'keep\n', 'only the one marked newline goes');
-      const input = readFileSync(join(env.AMIGO_HOME as string, 'state', 'test-terminals', `${t.endpoint!.terminal}.input`), 'utf8');
-      assert.equal(input.split('\n').filter((l) => l.startsWith('amigo: an instruction is waiting')).length, 2, 'one constant doorbell per message');
-      assert.match(readFileSync(statusFile(id, env), 'utf8'), /^resolved \[at=\d+\] \[key=q1\]: answered by amigo: second/m);
+      const input = readFileSync(join(env.MATE_HOME as string, 'state', 'test-terminals', `${t.endpoint!.terminal}.input`), 'utf8');
+      assert.equal(input.split('\n').filter((l) => l.startsWith('mate: an instruction is waiting')).length, 2, 'one constant doorbell per message');
+      assert.match(readFileSync(statusFile(id, env), 'utf8'), /^resolved \[at=\d+\] \[key=q1\]: answered by mate: second/m);
       // The crew member acknowledges by moving a message into handled/; numbers are never reused.
-      renameSync(join(env.AMIGO_HOME as string, 'state', 'tasks', id, 'inbox', '001.msg'), join(env.AMIGO_HOME as string, 'state', 'tasks', id, 'inbox', 'handled', '001.msg'));
+      renameSync(join(env.MATE_HOME as string, 'state', 'tasks', id, 'inbox', '001.msg'), join(env.MATE_HOME as string, 'state', 'tasks', id, 'inbox', 'handled', '001.msg'));
       cli(env, ['send', id, 'third']);
       assert.deepEqual(pendingMessages(id, env).map((m) => m.name), ['002.msg', '003.msg']);
 
       assert.equal(cli(env, ['control', id, 'interrupt']).code, 0);
-      assert.match(readFileSync(join(env.AMIGO_HOME as string, 'state', 'test-terminals', `${t.endpoint!.terminal}.input`), 'utf8'), /<interrupt>/);
+      assert.match(readFileSync(join(env.MATE_HOME as string, 'state', 'test-terminals', `${t.endpoint!.terminal}.input`), 'utf8'), /<interrupt>/);
       assert.match(cli(env, ['control', id, 'dance']).err, /Unknown control verb/);
       assert.match(cli(env, ['control', id, 'relaunch', '--note', 'x']).err, /still running/);
       const exited = cli(env, ['control', id, 'exit']);
       assert.equal(exited.code, 0, exited.err);
       const stopped = await waitFor(id, env, ['blocked']);
-      assert.match(stopped.summary ?? '', /Stopped by amigo \(control exit\)/);
-      assert.match(cli({ ...env, AMIGO_TASK: id }, ['send', id, 'x']).err, /only amigo can send/);
+      assert.match(stopped.summary ?? '', /Stopped by mate \(control exit\)/);
+      assert.match(cli({ ...env, MATE_TASK: id }, ['send', id, 'x']).err, /only mate can send/);
     } finally {
       releaseHeld(env);
       cleanup(dir);
@@ -125,23 +125,23 @@ describe('steering inbox and control', () => {
 });
 
 describe('queued ring', () => {
-  it('amigo _ring rings a ready crew member once and removes only the marker that holds its token', () => {
+  it('mate _ring rings a ready crew member once and removes only the marker that holds its token', () => {
     const { dir, env } = makeHome();
     try {
       const id = idFrom(cli(env, ['spawn', '--scratch'], 'Title: Held\nMODE:hold').out);
       const t = getTask(id, env)!;
-      const marker = join(env.AMIGO_HOME as string, 'state', 'tasks', id, 'ring.pending');
-      const input = join(env.AMIGO_HOME as string, 'state', 'test-terminals', `${t.endpoint!.terminal}.input`);
+      const marker = join(env.MATE_HOME as string, 'state', 'tasks', id, 'ring.pending');
+      const input = join(env.MATE_HOME as string, 'state', 'test-terminals', `${t.endpoint!.terminal}.input`);
       writeInbox(id, 'look again', env);
       writeFileSync(marker, `${process.pid} other`);
       const kept = cli(env, ['_ring', id, '--token', 'mine']);
       assert.equal(kept.code, 0, kept.err);
       assert.equal(readFileSync(marker, 'utf8'), `${process.pid} other`, "another worker's marker stays");
-      assert.equal(readFileSync(input, 'utf8').split('\n').filter((l) => l.startsWith('amigo: an instruction is waiting')).length, 1);
+      assert.equal(readFileSync(input, 'utf8').split('\n').filter((l) => l.startsWith('mate: an instruction is waiting')).length, 1);
       writeFileSync(marker, `${process.pid} mine`);
       assert.equal(cli(env, ['_ring', id, '--token', 'mine']).code, 0);
       assert.ok(!existsSync(marker), 'its own marker is removed');
-      assert.match(readFileSync(join(env.AMIGO_HOME as string, 'state', 'tasks', id, 'output.log'), 'utf8'), /queued doorbell for the inbox: rang the terminal once its agent was ready/);
+      assert.match(readFileSync(join(env.MATE_HOME as string, 'state', 'tasks', id, 'output.log'), 'utf8'), /queued doorbell for the inbox: rang the terminal once its agent was ready/);
     } finally {
       releaseHeld(env);
       cleanup(dir);
@@ -224,9 +224,9 @@ describe('direct-PR delivery, merge and cleanup', () => {
       const bare = addOrigin(dir, repo);
       const live = join(dir, 'live');
       git(dir, 'clone', '-q', bare, live);
-      const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, AMIGO_MERGE_RETRY_MS: '50' };
+      const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, MATE_MERGE_RETRY_MS: '50' };
       const source = githubSource(bare);
-      assert.equal(cli(env, ['add', source, '--name', 'repo', '--mode', 'direct-PR', '--live', live]).code, 0);
+      assert.equal(cli(env, ['add', source, '--name', 'repo', '--mode', 'direct-PR', '--no-yolo', '--live', live]).code, 0);
       const clone = cloneOf(env, 'repo');
 
       // A crew member that reports its PR without pushing is refused, and reads blocked with the reason.
@@ -245,35 +245,35 @@ describe('direct-PR delivery, merge and cleanup', () => {
       const head = git(clone, 'rev-parse', branchOf(env, id)).trim();
       assert.equal(git(bare, 'rev-parse', branchOf(env, id)).trim(), head, 'the crew member pushed its branch');
 
-      // Red, then green: no merge without yolo or the Boss, red refused, a waiver only on the Boss's word.
+      // Red, then green: no merge without yolo or the user, red refused, a waiver only on the user's word.
       writeFileSync(prFile, JSON.stringify(prState(head, { statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', startedAt: '2026-11-22T10:00:00Z' }] })));
-      assert.match(cli(env, ['merge', id]).err, /merges only when the Boss says "merge it"/);
-      assert.match(cli(env, ['merge', id, '--boss']).err, /refusing to merge [\s\S]*check 'test' is not green/);
-      assert.match(cli(env, ['merge', id, '--allow-red', 'test']).err, /needs a current, explicit instruction from the Boss/);
+      assert.match(cli(env, ['merge', id]).err, /merges only when the user says "merge it"/);
+      assert.match(cli(env, ['merge', id, '--approved']).err, /refusing to merge [\s\S]*check 'test' is not green/);
+      assert.match(cli(env, ['merge', id, '--allow-red', 'test']).err, /needs a current, explicit instruction from the user/);
       assert.equal(cli(env, ['add', source, '--name', 'repo', '--yolo']).code, 0);
-      assert.match(cli(env, ['merge', id, '--boss', '--expected-head', 'f'.repeat(40)]).err, /not the expected f{40}/);
+      assert.match(cli(env, ['merge', id, '--approved', '--expected-head', 'f'.repeat(40)]).err, /not the expected f{40}/);
       assert.equal(getTask(id, env)?.merge, undefined, 'nothing was recorded');
 
       writeFileSync(prFile, JSON.stringify(prState(head)));
       assert.match(cli(env, ['pr-check', id]).out, /open, CI green, mergeable MERGEABLE/);
-      // Secret-looking files refuse the merge even on the Boss's word, and so does a list that cannot be read.
+      // Secret-looking files refuse the merge even on the user's word, and so does a list that cannot be read.
       const files = (...f: [string, string][]) => f.map(([filename, status]) => JSON.stringify({ filename, status })).join('\n');
-      const envFile = cli({ ...env, FAKE_GH_PR_FILES: files(['member-output.txt', 'added'], ['.env', 'added']) }, ['merge', id, '--boss']);
-      assert.match(envFile.err, /refusing to land .*it adds or changes files that may hold secrets: \.env\. .*not waivable, not even with --boss; the Boss can still merge by hand on GitHub/);
-      assert.match(cli({ ...env, FAKE_GH_PR_FILES: files(['config/credentials.json', 'modified']) }, ['merge', id, '--boss']).err, /may hold secrets: config\/credentials\.json\./);
+      const envFile = cli({ ...env, FAKE_GH_PR_FILES: files(['member-output.txt', 'added'], ['.env', 'added']) }, ['merge', id, '--approved']);
+      assert.match(envFile.err, /refusing to land .*it adds or changes files that may hold secrets: \.env\. .*not waivable, not even with --approved; the user can still merge by hand on GitHub/);
+      assert.match(cli({ ...env, FAKE_GH_PR_FILES: files(['config/credentials.json', 'modified']) }, ['merge', id, '--approved']).err, /may hold secrets: config\/credentials\.json\./);
       // Added lines that look like a secret refuse too (built by concatenation: no literal secret in this repository), in the final diff and in a commit a later one reverts.
       const token = `gh${'p_'}${'a'.repeat(36)}`;
       const patched = (patch: string) => JSON.stringify({ filename: 'notes.txt', status: 'modified', patch });
-      const inFinal = cli({ ...env, FAKE_GH_PR_FILES: patched(`@@ -1 +1,2 @@\n a\n+const t = '${token}';`) }, ['merge', id, '--boss']);
-      assert.match(inFinal.err, /refusing to land .*lines it adds look like secrets .*: notes\.txt \(GitHub token\)\. .*not waivable, not even with --boss/);
+      const inFinal = cli({ ...env, FAKE_GH_PR_FILES: patched(`@@ -1 +1,2 @@\n a\n+const t = '${token}';`) }, ['merge', id, '--approved']);
+      assert.match(inFinal.err, /refusing to land .*lines it adds look like secrets .*: notes\.txt \(GitHub token\)\. .*not waivable, not even with --approved/);
       assert.ok(!inFinal.err.includes(token), 'the secret is never printed');
       const inCommit = JSON.stringify({ ['c'.repeat(40)]: [{ filename: 'old.txt', status: 'added', patch: `@@ -0,0 +1 @@\n+${token}` }], [head]: [{ filename: 'old.txt', status: 'removed' }] });
-      assert.match(cli({ ...env, FAKE_GH_PR_FILES: files(['member-output.txt', 'added']), FAKE_GH_PR_COMMITS: inCommit }, ['merge', id, '--boss']).err, /old\.txt \(GitHub token\)/);
+      assert.match(cli({ ...env, FAKE_GH_PR_FILES: files(['member-output.txt', 'added']), FAKE_GH_PR_COMMITS: inCommit }, ['merge', id, '--approved']).err, /old\.txt \(GitHub token\)/);
       // A PR with a merge commit the clone cannot read (its conflict resolution could hold a secret) refuses: it fails closed.
-      assert.match(cli({ ...env, FAKE_GH_PR_MERGES: JSON.stringify([head]) }, ['merge', id, '--boss']).err, /Could not read the merge commits of the PR/);
+      assert.match(cli({ ...env, FAKE_GH_PR_MERGES: JSON.stringify([head]) }, ['merge', id, '--approved']).err, /Could not read the merge commits of the PR/);
       // A changed file GitHub sent no patch for (a very large one) cannot be scanned, so it refuses too.
-      assert.match(cli({ ...env, FAKE_GH_PR_FILES: JSON.stringify({ filename: 'dump.sql', status: 'added', changes: 9000 }) }, ['merge', id, '--boss']).err, /dump\.sql could not be scanned for secrets/);
-      assert.match(cli({ ...env, FAKE_GH_PR_FILES: 'fail' }, ['merge', id, '--boss']).err, /could not read the files and commits of https:\/\/github\.com\/example\/repo\/pull\/7 .*: gh: Server Error/);
+      assert.match(cli({ ...env, FAKE_GH_PR_FILES: JSON.stringify({ filename: 'dump.sql', status: 'added', changes: 9000 }) }, ['merge', id, '--approved']).err, /dump\.sql could not be scanned for secrets/);
+      assert.match(cli({ ...env, FAKE_GH_PR_FILES: 'fail' }, ['merge', id, '--approved']).err, /could not read the files and commits of https:\/\/github\.com\/example\/repo\/pull\/7 .*: gh: Server Error/);
       const baseSha = 'b'.repeat(40);
       assert.ok(ghCalls(gh.log).some((c) => c.args.includes(`repos/example/repo/compare/${baseSha}...${head}`)), 'the read is pinned to the base and head commits');
       // Every commit is read, whatever the method (a merge queue picks its own): a .env added and deleted again refuses, though
@@ -282,7 +282,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       const history = JSON.stringify({ [first]: [{ filename: 'member-output.txt', status: 'added' }, { filename: '.env', status: 'added' }], [head]: [{ filename: '.env', status: 'removed' }] });
       const viaHistory = { ...env, FAKE_GH_PR_FILES: files(['member-output.txt', 'added']), FAKE_GH_PR_COMMITS: history };
       for (const method of ['squash', 'rebase', 'merge']) {
-        assert.match(cli(viaHistory, ['merge', id, '--boss', '--method', method]).err, /its history contains files that may hold secrets, even where a later commit deletes them: \.env\. .*not waivable, not even with --boss/, method);
+        assert.match(cli(viaHistory, ['merge', id, '--approved', '--method', method]).err, /its history contains files that may hold secrets, even where a later commit deletes them: \.env\. .*not waivable, not even with --approved/, method);
       }
       assert.match(cli({ ...viaHistory, FAKE_GH_PR_COMMITS: 'fail' }, ['merge', id]).err, /could not read the files and commits of .*pull\/7 .*: gh: Server Error/);
       assert.match(cli({ ...viaHistory, FAKE_GH_PR_COMMITS: JSON.stringify({ [first]: [] }) }, ['merge', id]).err, new RegExp(`the head ${head} is not among the listed commits`));
@@ -291,7 +291,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       const wide = files(...Array.from({ length: 300 }, (_, i): [string, string] => [`f${i}.txt`, 'added']));
       assert.match(cli({ ...env, FAKE_GH_PR_FILES: wide }, ['merge', id]).err, /GitHub lists at most 300 files/);
       const clean = prLandedFiles(parsePrUrl('https://github.com/example/repo/pull/7'), baseSha, head, dir, { ...viaHistory, FAKE_GH_PR_FILES: files(['a.txt', 'added'], ['b.txt', 'added']), FAKE_GH_PR_COMMITS: JSON.stringify({ [first]: [{ filename: 'a.txt', status: 'added' }, { filename: 'old.key', status: 'removed' }], [head]: [{ filename: 'b.txt', status: 'modified' }] }) });
-      assert.deepEqual(clean, { files: ['a.txt', 'b.txt'], history: ['a.txt', 'b.txt'], added: [], unscanned: [], merges: [] }, 'a clean history reads every commit, deletions left out');
+      assert.deepEqual(clean, { files: ['a.txt', 'b.txt'], touched: ['a.txt', 'b.txt'], history: ['a.txt', 'b.txt'], added: [], unscanned: [], merges: [] }, 'a clean history reads every commit, deletions left out');
       // The PR is read again after the lists: a moved base commit or a retargeted base refuses, as does an unknown base commit.
       assert.match(cli({ ...env, FAKE_GH_AFTER_COMPARE: JSON.stringify({ baseRefOid: 'd'.repeat(40) }) }, ['merge', id]).err, new RegExp(`its base main moved from ${baseSha} to d{40} while its files were read`));
       writeFileSync(prFile, JSON.stringify(prState(head)));
@@ -365,8 +365,8 @@ describe('direct-PR delivery, merge and cleanup', () => {
     try {
       const repo = makeRepo(join(dir, 'repo'));
       const bare = addOrigin(dir, repo);
-      const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, AMIGO_PR_POLL_SECS: '0', AMIGO_SIGNAL_GRACE_SECS: '0' };
-      cli(env, ['add', githubSource(bare), '--name', 'repo', '--mode', 'direct-PR']);
+      const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, MATE_PR_POLL_SECS: '0', MATE_SIGNAL_GRACE_SECS: '0' };
+      cli(env, ['add', githubSource(bare), '--name', 'repo', '--mode', 'direct-PR', '--no-yolo']);
       const id = idFrom(cli(env, ['spawn', '--project', 'repo'], BRIEF).out);
       assert.equal((await waitFor(id, env, ['done', 'blocked', 'failed'])).status, 'done');
       const head = git(cloneOf(env, 'repo'), 'rev-parse', branchOf(env, id)).trim();
@@ -380,7 +380,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       assert.match(prWakes()[0] ?? '', new RegExp(`^check: ${id} PR https://github.com/example/repo/pull/7: open, CI red \\(test\\)`));
       assert.deepEqual(prWakes(), [], 'the same red state wakes once');
       writeFileSync(prFile, JSON.stringify(prState(head)));
-      assert.match(prWakes()[0] ?? '', /CI green, mergeable MERGEABLE, .* - ready for the Boss's "merge it"/);
+      assert.match(prWakes()[0] ?? '', /CI green, mergeable MERGEABLE, .* - ready for the user's "merge it"/);
       assert.deepEqual(prWakes(), []);
       // Merged on GitHub: the watcher records it, runs the after-merge steps and the task is closed once landed.
       git(cloneOf(env, 'repo'), 'push', '-q', 'origin', `${branchOf(env, id)}:main`);
@@ -418,7 +418,7 @@ describe('local-only landing', () => {
         git(repo, 'checkout', '-q', 'main');
         return { id, project: 'repo', mode: 'local-only', repo, branch: `fix/${id}`, localDoneHead: head } as Task;
       };
-      assert.throws(() => mergeLocal(build('1-key', ['notes.txt', 'keys/id_rsa']), env), /refusing to land fix\/1-key: .*may hold secrets: keys\/id_rsa\. .*not waivable, not even with --boss/);
+      assert.throws(() => mergeLocal(build('1-key', ['notes.txt', 'keys/id_rsa']), env), /refusing to land fix\/1-key: .*may hold secrets: keys\/id_rsa\. .*not waivable, not even with --approved/);
       assert.throws(() => mergeLocal(build('2-env', ['app/.env.local'], true), env), /its history contains files that may hold secrets, even where a later commit deletes them: app\/\.env\.local\./);
       // A replace ref that shows an innocent commit in place of the real one hides nothing: the real objects are read.
       const hidden = build('4-hidden', ['keys/id_rsa']);

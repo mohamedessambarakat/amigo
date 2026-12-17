@@ -9,7 +9,7 @@ import type { Task, TaskKind } from './tasks.ts';
 /**
  * Task shapes. A build changes a project through its delivery mode. A survey produces knowledge: its
  * deliverable is data/<id>/report.md, never a PR. Its worktree is a laboratory whose scratch edits and commits are discarded at
- * close; it never pushes; and it is closed only once its report exists and its open Boss calls are recorded (holds.ts).
+ * close; it never pushes; and it is closed only once its report exists and its open user calls are recorded (holds.ts).
  */
 
 export const TASK_KINDS: readonly TaskKind[] = ['build', 'survey'];
@@ -32,21 +32,21 @@ export function surveyContract(t: Pick<Task, 'id' | 'worktree' | 'report'>): str
     '',
     '1. Never push to any remote and never open a PR. Pushes from this session are blocked.',
     `2. Stay inside your working directory; outside it, write only the report below, and run only the one command under Definition of done.`,
-    '3. A decision that belongs to the Boss (product choices, destructive actions) is not yours to make: list it in the report and report it.',
+    '3. A decision that belongs to the user (product choices, destructive actions) is not yours to make: list it in the report and report it.',
     '',
     '## Definition of done',
     '',
     `Write your findings to \`${t.report}\`. The report must stand alone: what you did, what you found, the evidence (commands run, output, file:line references), and what you recommend.`,
-    'Before reporting done, go through the whole report for questions only the Boss can answer (not findings, and not recommendations that need no choice from him).',
-    `- If there are none, run exactly \`${done}\`. That is the only amigo command you may run.`,
-    '- If any remain, do not run it: list each one, with its options, under a heading "Open decisions for the Boss" in the report and in your final message. amigo records them for the Boss.',
+    'Before reporting done, go through the whole report for questions only the user can answer (not findings, and not recommendations that need no choice from them).',
+    `- If there are none, run exactly \`${done}\`. That is the only mate command you may run.`,
+    '- If any remain, do not run it: list each one, with its options, under a heading "Open decisions for the user" in the report and in your final message. mate records them for the user.',
     '- If the command refuses, report the refusal and stop.',
     'If your findings show work that should ship (you reproduced a bug and the fix is clear), say so in the report. A report recommends work; it never authorizes it.',
   ].join('\n');
 }
 
 /** A pre-push hook that refuses every push: a survey never publishes anything. */
-const PRE_PUSH = '#!/bin/sh\necho "amigo: this is a survey: it never pushes. Put what you found in the report." >&2\nexit 1\n';
+const PRE_PUSH = '#!/bin/sh\necho "mate: this is a survey: it never pushes. Put what you found in the report." >&2\nexit 1\n';
 
 /** The hooks folder whose pre-push refuses, made in the task's runtime folder. */
 export function noPushHooks(id: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -78,16 +78,16 @@ export function reportWritten(t: Pick<Task, 'report'>): boolean {
 }
 
 /**
- * Close's survey gate, checked before anything is touched: a survey delivers no commit or PR, and without --force (the Boss's
- * explicit discard) it is closed only once its report is written and its open Boss calls are recorded.
+ * Close's survey gate, checked before anything is touched: a survey delivers no commit or PR, and without --force (the user's
+ * explicit discard) it is closed only once its report is written and its open user calls are recorded.
  */
 export function surveyCloseProblem(t: Task, opts: { commit?: boolean; pr?: boolean; force?: boolean }, env: NodeJS.ProcessEnv): string | null {
   if (kindOf(t) !== 'survey') return null;
   if (opts.commit || opts.pr) return `${t.id} is a survey: it delivers its report, never a commit or a pull request. Close it without --commit.`;
   if (opts.force) return null;
-  if (!reportWritten(t)) return `${t.id} is a survey with no report at ${t.report}. The report is the work product: have the crew member write it (amigo send), or use --force once the Boss agreed to discard it.`;
+  if (!reportWritten(t)) return `${t.id} is a survey with no report at ${t.report}. The report is the work product: have the crew member write it (mate send), or use --force once the user agreed to discard it.`;
   const gate = surveyGateProblem(t.id, env);
-  return gate ? `${t.id} has not passed the Boss-call completion gate: ${gate}.` : null;
+  return gate ? `${t.id} has not passed the user-call completion gate: ${gate}.` : null;
 }
 
 /** A survey's branch holds only scratch commits: delete it once its worktree is back in the pool. */

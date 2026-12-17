@@ -10,10 +10,10 @@ import { statusFile } from './status.ts';
 import { FINISHED, beat, listTasks, mutateTask, requireTask, type RemoteInfo, type Task } from './tasks.ts';
 
 /**
- * Remote crew members: a crew member that runs on another machine reached through hc (the Mac mini). amigo is installed there too,
+ * Remote crew members: a crew member that runs on another machine reached through hc (the Mac mini). mate is installed there too,
  * with a home of its own marked as a satellite (config/satellite.json, see remote-side.ts), and this machine stays in charge:
  *
- *   - The crew member's tab on the machine runs the satellite's own `amigo _tab <id>`, so its hooks, `amigo report`, the done
+ *   - The crew member's tab on the machine runs the satellite's own `mate _tab <id>`, so its hooks, `mate report`, the done
  *     gate, heartbeats and inbox all run unchanged, against the machine's paths. Every path in a remote task's `remote` is one ON
  *     THAT MACHINE.
  *   - This machine drives the satellite with `hc exec --on <machine> -- node <cli> _remote <command>` (one round trip, about
@@ -29,14 +29,14 @@ export const REMOTE_UNREACHABLE_MS = 10 * 60_000;
 const STARTUP_MS = 60_000;
 
 /** The summary of a crew member whose tab is gone (squad.ts TAB_LOST): kept in step by test, and revived when its tab beats again. */
-export const REMOTE_TAB_LOST = 'The crew member stopped without reporting: its tab closed or never opened (see amigo attach).';
+export const REMOTE_TAB_LOST = 'The crew member stopped without reporting: its tab closed or never opened (see mate attach).';
 
-/** The satellite's exit status when it runs another amigo version than the one asked for. */
+/** The satellite's exit status when it runs another mate version than the one asked for. */
 export const EXIT_VERSION = 3;
 
-/** amigo's commit: what this machine's code folder is at (AMIGO_CODE_SHA stands in for it in tests). Empty when it cannot be read. */
+/** mate's commit: what this machine's code folder is at (MATE_CODE_SHA stands in for it in tests). Empty when it cannot be read. */
 export function codeSha(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.AMIGO_CODE_SHA !== undefined) return env.AMIGO_CODE_SHA;
+  if (env.MATE_CODE_SHA !== undefined) return env.MATE_CODE_SHA;
   const r = run('git', ['-C', codeRoot, 'rev-parse', 'HEAD']);
   return r.status === 0 ? r.stdout.trim() : '';
 }
@@ -131,7 +131,7 @@ export function hcExec(machine: string, argv: string[], opts: { input?: string; 
   const secs = Math.min(600, Math.max(1, Math.round(opts.timeoutSecs ?? 60)));
   const { file, pre } = hcInvocation(env);
   const args = [...pre, 'exec', '--json', '--on', machine, '--timeout', String(secs), ...(opts.input !== undefined ? ['-i'] : []), '--', ...argv];
-  // env goes to hc as well as to the lookup above: AMIGO_HC's own settings (the tests' fake hc) travel in it.
+  // env goes to hc as well as to the lookup above: MATE_HC's own settings (the tests' fake hc) travel in it.
   const r = run(file, args, { timeoutMs: (secs + 10) * 1000, env, unset: HC_ROUTING_ENV, ...(opts.input !== undefined ? { input: opts.input } : {}) });
   if (r.error) {
     const why = `hc could not be run: ${r.error.message}`;
@@ -159,40 +159,40 @@ export function hcExec(machine: string, argv: string[], opts: { input?: string; 
   return { code: body.code, stdout: decode(body.stdout), stderr: decode(body.stderr) };
 }
 
-/** Where amigo lives on the machine, found once through its own shell: its home, its amigo home and its CLI. */
+/** Where mate lives on the machine, found once through its own shell: its home, its mate home and its CLI. */
 export function machineInfo(machine: string, env: NodeJS.ProcessEnv = process.env): { home: string; cli: string } {
   const known = readHealth(machine, env).info;
   if (known) return known;
-  const probe = 'printf "%s\\n%s\\n%s\\n" "$HOME" "${AMIGO_HOME:-$HOME/.amigo}" "${AMIGO_REMOTE_CLI:-$HOME/amigo/src/cli.ts}"';
+  const probe = 'printf "%s\\n%s\\n%s\\n" "$HOME" "${MATE_HOME:-$HOME/.mate}" "${MATE_REMOTE_CLI:-$HOME/mate/src/cli.ts}"';
   const r = hcExec(machine, ['sh', '-c', probe], {}, env);
   const [, home, cli] = r.stdout.split(/\r?\n/);
-  if (r.code !== 0 || !home || !cli) throw new RemoteError(`could not ask ${machine} where amigo lives (exit ${r.code}): ${r.stderr.trim() || r.stdout.trim() || 'no output'}`, false);
+  if (r.code !== 0 || !home || !cli) throw new RemoteError(`could not ask ${machine} where mate lives (exit ${r.code}): ${r.stderr.trim() || r.stdout.trim() || 'no output'}`, false);
   const info = { home, cli };
   writeHealth(machine, { ...readHealth(machine, env), info }, env);
   return info;
 }
 
-const firstLine = (s: string): string => s.trim().split(/\r?\n/).filter(Boolean).at(-1)?.replace(/^amigo:\s*/, '') ?? '';
+const firstLine = (s: string): string => s.trim().split(/\r?\n/).filter(Boolean).at(-1)?.replace(/^mate:\s*/, '') ?? '';
 
-/** Bring the machine's amigo folder to this machine's commit. A commit that is not on origin cannot be fetched: that is said plainly. */
+/** Bring the machine's mate folder to this machine's commit. A commit that is not on origin cannot be fetched: that is said plainly. */
 function matchVersion(machine: string, root: string, want: string, env: NodeJS.ProcessEnv): void {
   const fetched = hcExec(machine, ['git', '-C', root, 'fetch', '-q', '--prune', 'origin'], { timeoutSecs: 180 }, env);
-  if (fetched.code !== 0) throw new RemoteError(`${machine} could not fetch amigo into ${root}: ${firstLine(fetched.stderr) || `exit ${fetched.code}`}`, false);
+  if (fetched.code !== 0) throw new RemoteError(`${machine} could not fetch mate into ${root}: ${firstLine(fetched.stderr) || `exit ${fetched.code}`}`, false);
   // On origin means a branch of origin has it: an object that is merely in the folder (a local commit, a stash) is not a commit the machine may run.
   const has = hcExec(machine, ['git', '-C', root, 'branch', '-r', '--contains', want], {}, env);
   if (has.code !== 0 || !has.stdout.trim()) {
-    throw new RemoteError(`amigo's commit ${want.slice(0, 12)} on this machine is not on origin, so ${machine} cannot run it. Push it (git push), then try again.`, false);
+    throw new RemoteError(`mate's commit ${want.slice(0, 12)} on this machine is not on origin, so ${machine} cannot run it. Push it (git push), then try again.`, false);
   }
   const moved = hcExec(machine, ['git', '-C', root, 'checkout', '-q', '--detach', want], { timeoutSecs: 60 }, env);
-  if (moved.code !== 0) throw new RemoteError(`${machine} could not check out amigo ${want.slice(0, 12)} in ${root}: ${firstLine(moved.stderr) || `exit ${moved.code}`}`, false);
+  if (moved.code !== 0) throw new RemoteError(`${machine} could not check out mate ${want.slice(0, 12)} in ${root}: ${firstLine(moved.stderr) || `exit ${moved.code}`}`, false);
 }
 
-/** The machines whose amigo commit this process has already checked, as "<machine> <commit>". */
+/** The machines whose mate commit this process has already checked, as "<machine> <commit>". */
 const checked = new Set<string>();
 
 /**
- * One `_remote <command>` on the machine: its JSON answer. The machine's amigo folder is first brought to this machine's commit
- * (see matchVersion), read with plain git, because a machine on an older amigo has no `_remote` to say so: that check is made once
+ * One `_remote <command>` on the machine: its JSON answer. The machine's mate folder is first brought to this machine's commit
+ * (see matchVersion), read with plain git, because a machine on an older mate has no `_remote` to say so: that check is made once
  * per process and machine. Every call also carries the commit, so a satellite that moved meanwhile answers EXIT_VERSION and is moved
  * again. A failing command throws with the machine's own message.
  */
@@ -202,11 +202,11 @@ export function remoteCall<T = Record<string, unknown>>(machine: string, command
   if (sha && !checked.has(`${machine} ${sha}`)) {
     const root = dirname(dirname(info.cli));
     const there = hcExec(machine, ['git', '-C', root, 'rev-parse', 'HEAD'], { ...(opts.timeoutSecs ? { timeoutSecs: opts.timeoutSecs } : {}) }, env);
-    // A folder that is not there, or not a repository, is the "amigo is not installed" answer below.
+    // A folder that is not there, or not a repository, is the "mate is not installed" answer below.
     if (there.code === 0 && there.stdout.trim() !== sha) matchVersion(machine, root, sha, env);
     checked.add(`${machine} ${sha}`);
   }
-  const once = (): Exec => hcExec(machine, ['node', info.cli, '_remote', command, ...(sha ? ['--amigo', sha] : []), ...args], opts, env);
+  const once = (): Exec => hcExec(machine, ['node', info.cli, '_remote', command, ...(sha ? ['--mate', sha] : []), ...args], opts, env);
   let r = once();
   if (r.code === EXIT_VERSION && sha) {
     matchVersion(machine, dirname(dirname(info.cli)), sha, env);
@@ -215,7 +215,7 @@ export function remoteCall<T = Record<string, unknown>>(machine: string, command
   if (r.code !== 0) {
     const said = firstLine(r.stderr) || firstLine(r.stdout);
     if (/Cannot find module|ERR_MODULE_NOT_FOUND|No such file/i.test(r.stderr)) {
-      throw new RemoteError(`amigo is not installed on ${machine}: ${info.cli} is missing. Clone amigo there (git clone <amigo's repository> ${dirname(dirname(info.cli))}); it needs no install step.`, false);
+      throw new RemoteError(`mate is not installed on ${machine}: ${info.cli} is missing. Clone mate there (git clone <mate's repository> ${dirname(dirname(info.cli))}); it needs no install step.`, false);
     }
     throw new RemoteError(`${machine}: ${said || `_remote ${command} exited ${r.code}`}`, false);
   }
@@ -238,7 +238,7 @@ export interface RemoteProject {
 
 const projectFields = (p: Project): RemoteProject => ({ name: p.name, source: p.source, mode: p.mode, ...(p.trustHooks ? { trustHooks: true } : {}), ...(p.notes ? { notes: p.notes } : {}) });
 
-/** Make sure the machine is reachable and has amigo, before a spawn claims anything. Throws with why not. */
+/** Make sure the machine is reachable and has mate, before a spawn claims anything. Throws with why not. */
 export function assertMachine(machine: string, env: NodeJS.ProcessEnv = process.env): void {
   remoteCall(machine, 'info', [], {}, env);
 }
@@ -351,13 +351,13 @@ function headProblem(t: Task, head: string, env: NodeJS.ProcessEnv): string | nu
   if (!t.repo) return null;
   const fetched = refreshRemote(t.repo, env);
   if (remoteRefsContaining(t.repo, head).length) return null;
-  return `${t.machine} reported PR head ${head.slice(0, 12)}, but it is on no remote branch in amigo's own clone${fetched ? ` (could not refresh from origin: ${fetched})` : ''}, so it was not accepted. Have the crew member push it and report done again.`;
+  return `${t.machine} reported PR head ${head.slice(0, 12)}, but it is on no remote branch in mate's own clone${fetched ? ` (could not refresh from origin: ${fetched})` : ''}, so it was not accepted. Have the crew member push it and report done again.`;
 }
 
 /**
  * Take in what the satellite owns of one remote task, once per change: status and summary while this record is at work or finished,
  * statusSeen, pr, prHead (checked against this machine's clone), sessionStarted, transcriptPath, turnStartedAt and exitCode. Never
- * pid. A finished turn it had not shown yet is unseen again, so the watcher wakes amigo for it.
+ * pid. A finished turn it had not shown yet is unseen again, so the watcher wakes mate for it.
  */
 export function importTask(id: string, s: RemoteTaskState, env: NodeJS.ProcessEnv): void {
   const before = requireTask(id, env);
@@ -476,7 +476,7 @@ export function syncRemote(env: NodeJS.ProcessEnv = process.env, now: number = D
       const s = exported.tasks.find((x) => x.id === t.id);
       if (!s) {
         if (t.status === 'running' || t.status === 'verifying') {
-          mutateTask(t.id, (cur) => (cur.status === 'running' || cur.status === 'verifying' ? { status: 'failed', seen: false, summary: `${machine} has no record of ${t.id} (its amigo home was reset?): its tab closed or never opened` } : null), env);
+          mutateTask(t.id, (cur) => (cur.status === 'running' || cur.status === 'verifying' ? { status: 'failed', seen: false, summary: `${machine} has no record of ${t.id} (its mate home was reset?): its tab closed or never opened` } : null), env);
           failed.push(t.id);
         }
         continue;

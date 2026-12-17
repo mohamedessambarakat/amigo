@@ -11,8 +11,8 @@ import { crewNow, keepMemberNumber, runnerAlive, type Task } from './tasks.ts';
 import { destroyWorktree, idleWorktrees, treehousePath } from './worktree.ts';
 
 /**
- * `amigo clear`: what finished work leaves on disk, in groups the Boss picks from. Only leftovers are ever listed: settings, projects,
- * the backlog, boss.md, learnings.md, open tasks and whatever they use are not, and treehouse itself refuses a worktree that is leased,
+ * `mate clear`: what finished work leaves on disk, in groups the user picks from. Only leftovers are ever listed: settings, projects,
+ * the backlog, learnings.md, open tasks and whatever they use are not, and treehouse itself refuses a worktree that is leased,
  * in use, dirty or unmerged. What a task could still need is judged again at the moment it is removed.
  */
 export const GROUPS = ['tasks', 'worktrees', 'scratch', 'chats', 'reports', 'unknown'] as const;
@@ -33,7 +33,7 @@ export interface Group {
   title: string;
   /** What clearing it costs. */
   note: string;
-  /** Picked unless the Boss says otherwise. */
+  /** Picked unless the user says otherwise. */
   ticked: boolean;
   items: Item[];
 }
@@ -197,10 +197,10 @@ export function leftovers(env: NodeJS.ProcessEnv = process.env): { groups: Group
   const titles: Record<GroupName, [string, string, boolean, Item[]]> = {
     tasks: ['Finished tasks', 'records, briefs and logs', true, tasks],
     worktrees: ['Idle worktrees', 'the next task there starts slower; ignored files such as .env go too', true, worktrees],
-    scratch: ['Scratch, drafts, archive', "finished one-off tasks' files, amigo's old drafts and archives", true, scratch],
+    scratch: ['Scratch, drafts, archive', "finished one-off tasks' files, mate's old drafts and archives", true, scratch],
     chats: ["Workers' Claude chats", 'cannot be reopened afterwards', false, workerChats(finished, env)],
     reports: ['Survey reports', 'backlog items may link to them', false, reports],
-    unknown: ['Folders with no task record', 'amigo cannot tell what they are for', false, unknown],
+    unknown: ['Folders with no task record', 'mate cannot tell what they are for', false, unknown],
   };
   const groups = GROUPS.map((name): Group => {
     const [title, note, ticked, items] = titles[name];
@@ -211,8 +211,8 @@ export function leftovers(env: NodeJS.ProcessEnv = process.env): { groups: Group
 
 /**
  * Claude Code's transcripts of crew sessions, one item per folder: the sessions of finished tasks, and any other in a folder only crew
- * members work in (this home's scratch folders and worktrees, and those of its earlier layouts). amigo's own sessions run in the home
- * itself, and the Boss's anywhere else, so neither is ever listed; nor is a session an open task can resume. A folder name is only a
+ * members work in (this home's scratch folders and worktrees, and those of its earlier layouts). mate's own sessions run in the home
+ * itself, and the user's anywhere else, so neither is ever listed; nor is a session an open task can resume. A folder name is only a
  * hint (different paths can share one), so a session counts as a crew member's only when its transcript names such a place itself.
  */
 function workerChats(finished: Map<string, Task>, env: NodeJS.ProcessEnv): Item[] {
@@ -222,9 +222,9 @@ function workerChats(finished: Map<string, Task>, env: NodeJS.ProcessEnv): Item[
   const inUse = (): Set<string> => new Set(splitTasks(env).open.flatMap((t) => [...(t.sessionId ? [t.sessionId] : []), ...(t.transcriptPath ? [sessionOf(t.transcriptPath)] : [])]));
   const busy = inUse();
   const places = [scratchDir('', env), worktreePoolDir(env), join(home(env), 'worktrees'), join(home(env), 'scratch')];
-  // The default home's name before the rename.
-  const formerHome = join(os.homedir(), '.octomaxxing');
-  if (home(env) === join(os.homedir(), '.amigo')) places.push(join(formerHome, 'worktrees'), join(formerHome, 'scratch'));
+  // The default home's names before the renames.
+  const formerHomes = [join(os.homedir(), '.octomaxxing'), join(os.homedir(), '.amigo')];
+  if (home(env) === join(os.homedir(), '.mate')) places.push(...formerHomes.flatMap((h) => [join(h, 'worktrees'), join(h, 'scratch'), join(h, 'state', 'worktrees'), join(h, 'state', 'scratch')]));
   const prefixes = places.map((p) => `${transcriptFolder(p.replace(/[\\/]+$/, ''))}-`);
   const items: Item[] = [];
   for (const folder of entries(root)) {
@@ -282,13 +282,13 @@ const sum = (items: Item[]): number => items.reduce((n, i) => n + i.bytes, 0);
 export const itemLine = (i: Item): string => `${i.label}  ${size(i.bytes)}${i.at ? `, ${age(i.at)}` : ''}`;
 export const groupLine = (g: Group): string => `${g.title.padEnd(28)}${String(g.items.length).padStart(4)}  ${size(sum(g.items)).padStart(8)}   ${g.note}`;
 
-/** Everything listed, for --dry-run and for amigo itself. */
+/** Everything listed, for --dry-run and for mate itself. */
 export function leftoversText({ groups, notes }: ReturnType<typeof leftovers>): string {
   if (!groups.length) return ['Nothing to clear.', ...notes].join('\n');
   return [
     ...groups.flatMap((g) => [`${g.name}: ${g.title}, ${g.items.length} item(s), ${size(sum(g.items))} - ${g.note}`, ...g.items.map((i) => `  ${itemLine(i)}`)]),
     ...notes,
-    `Nothing was deleted. In a terminal, amigo clear asks what to remove; otherwise: amigo clear <group>... [--keep <item>]... --yes`,
+    `Nothing was deleted. In a terminal, mate clear asks what to remove; otherwise: mate clear <group>... [--keep <item>]... --yes`,
   ].join('\n');
 }
 
@@ -301,10 +301,10 @@ const listedPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'clea
 
 /** A listing counts for this long, and for one clear. */
 const LISTED_MS = 24 * 60 * 60_000;
-/** An item as it was shown: one that has changed since (a chat added to its folder, a draft rewritten) is no longer what the Boss saw. */
+/** An item as it was shown: one that has changed since (a chat added to its folder, a draft rewritten) is no longer what the user saw. */
 const shown = (group: GroupName, i: Item): string => `${group}:${i.label}:${i.bytes}:${Math.round(i.at)}`;
 
-/** Remember what a listing showed: `--yes` deletes nothing the Boss has not seen. */
+/** Remember what a listing showed: `--yes` deletes nothing the user has not seen. */
 export function rememberListed(items: Picked[], env: NodeJS.ProcessEnv): void {
   writeJsonAtomic(listedPath(env), { at: Date.now(), items: items.map((p) => shown(p.group, p.item)) });
 }
@@ -315,7 +315,7 @@ export const forgetListed = (env: NodeJS.ProcessEnv): void => rmSync(listedPath(
 /** The picked items, split by whether the last listing showed them as they are now. Throws when there is no recent listing. */
 export function onlyListed(picked: Picked[], env: NodeJS.ProcessEnv): { listed: Picked[]; changed: Picked[] } {
   const last = readJson<{ at: number; items: string[] } | null>(listedPath(env), null);
-  if (!last || Date.now() - last.at > LISTED_MS) throw new Error('List first: amigo clear --dry-run. --yes deletes only what the last listing showed.');
+  if (!last || Date.now() - last.at > LISTED_MS) throw new Error('List first: mate clear --dry-run. --yes deletes only what the last listing showed.');
   const seen = new Set(last.items);
   const listed = picked.filter((p) => seen.has(shown(p.group, p.item)));
   return { listed, changed: picked.filter((p) => !listed.includes(p)) };
@@ -328,7 +328,7 @@ export const allItems = (groups: Group[]): Picked[] => groups.flatMap((g) => g.i
 export function pickItems(groups: Group[], names: string[], keep: string[]): Picked[] {
   for (const n of names) if (!GROUPS.includes(n as GroupName)) throw new Error(`Unknown group "${n}": ${GROUPS.join(', ')}`);
   const picked = groups.filter((g) => names.includes(g.name)).flatMap((g) => g.items.map((item) => ({ group: g.name, item })));
-  for (const k of keep) if (!picked.some((p) => p.item.label === k)) throw new Error(`--keep ${k}: no such item in ${names.join(', ')} (see amigo clear --dry-run). Nothing was deleted.`);
+  for (const k of keep) if (!picked.some((p) => p.item.label === k)) throw new Error(`--keep ${k}: no such item in ${names.join(', ')} (see mate clear --dry-run). Nothing was deleted.`);
   return picked.filter((p) => !keep.includes(p.item.label));
 }
 

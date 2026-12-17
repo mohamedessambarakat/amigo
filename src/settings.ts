@@ -2,13 +2,20 @@ import os from 'node:os';
 import { join } from 'node:path';
 
 /**
- * The parts of config.json the Boss tunes: which model does which kind of work (`categories`), amigo's own model (`amigo`), phone
+ * The parts of config.json the user tunes: which model does which kind of work (`categories`), mate's own model (`mate`), phone
  * notifications, and how many crew members run at once. Types and validation only; config.ts reads the file. Anything malformed
- * or misspelled throws with the field's name: the Boss's settings are never guessed or quietly ignored.
+ * or misspelled throws with the field's name: the user's settings are never guessed or quietly ignored.
  */
 
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** Every effort any agent takes. Which ones an agent takes is effortsFor (config.ts checks each setting against its agent). */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 export type Effort = (typeof EFFORTS)[number];
+/** Claude Code's --effort levels. */
+export const CLAUDE_EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** Codex's model_reasoning_effort levels, as its config reference lists them (each model takes a subset). */
+export const CODEX_EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+/** The efforts an agent of this kind takes; another agent CLI gets none passed, so any is recorded. */
+export const effortsFor = (kind: 'claude' | 'codex' | 'other'): readonly Effort[] => (kind === 'claude' ? CLAUDE_EFFORTS : kind === 'codex' ? CODEX_EFFORTS : EFFORTS);
 
 export const CATEGORIES = ['simple', 'normal', 'hard', 'premium'] as const;
 export type CategoryName = (typeof CATEGORIES)[number];
@@ -19,20 +26,20 @@ export interface Profile {
   agent: string;
   model?: string;
   effort?: Effort;
-  /** What this model does best, in plain words: how amigo chooses between a category's models. */
+  /** What this model does best, in plain words: how mate chooses between a category's models. */
   bestFor?: string;
 }
 
 export interface Category {
-  /** The work that belongs here, in plain words. amigo judges it; code never matches the prose. */
+  /** The work that belongs here, in plain words. mate judges it; code never matches the prose. */
   when: string;
-  /** The models for it. amigo picks by `bestFor`; the first one is the default. */
+  /** The models for it. mate picks by `bestFor`; the first one is the default. */
   use: Profile[];
 }
 
 export type Categories = Record<CategoryName, Category>;
 
-/** The session the Boss talks to. Fields left out follow the defaults of the agent and its CLI. */
+/** The session the user talks to. Fields left out follow the defaults of the agent and its CLI. */
 export interface LeadSettings {
   agent?: string;
   model?: string;
@@ -116,7 +123,7 @@ export function validateTopic(v: unknown, where: string): string {
 }
 
 const isAbsoluteAnywhere = (p: string): boolean => p.startsWith('~/') || p.startsWith('~\\') || /^([A-Za-z]:[\\/]|\/)/.test(p);
-const expandHome = (p: string): string => (p.startsWith('~/') || p.startsWith('~\\') ? join(os.homedir(), p.slice(2)) : p);
+export const expandHome = (p: string): string => (p.startsWith('~/') || p.startsWith('~\\') ? join(os.homedir(), p.slice(2)) : p);
 
 export function validateLaneCapacity(v: unknown, where: string): LaneConfig {
   const o = fields(v, where, ['cap', 'minAvailGb', 'minDiskGb', 'maxLoad1', 'maxLanes', 'reserveFlags', 'admitSpawns']);
@@ -145,7 +152,7 @@ export function validateLaneCapacity(v: unknown, where: string): LaneConfig {
   };
 }
 
-/** A reserve flag's path with ~ resolved. The config keeps it as written, so saving the file never rewrites the Boss's text. */
+/** A reserve flag's path with ~ resolved. The config keeps it as written, so saving the file never rewrites the user's text. */
 export const flagPath = (f: { path: string }): string => expandHome(f.path);
 
 /** `{"<project>": <at most this many of its crew members at once>}`. */

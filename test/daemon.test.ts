@@ -22,14 +22,14 @@ function nmHome(state: string, extra: NodeJS.ProcessEnv = {}) {
   writeFileSync(stateFile, state);
   const e: NodeJS.ProcessEnv = {
     ...env,
-    AMIGO_NO_MISTAKES: fakeNm,
+    MATE_NO_MISTAKES: fakeNm,
     FAKE_NM_STATE: stateFile,
     FAKE_NM_LOG: log,
-    AMIGO_NM_AUTOSTART: '1',
-    AMIGO_NM_STATUS_TIMEOUT_MS: '3000',
-    AMIGO_NM_START_WAIT_MS: '20000',
-    AMIGO_NM_DOWN_GAP_MS: '1',
-    AMIGO_NM_DAEMON_SECS: '0',
+    MATE_NM_AUTOSTART: '1',
+    MATE_NM_STATUS_TIMEOUT_MS: '3000',
+    MATE_NM_START_WAIT_MS: '20000',
+    MATE_NM_DOWN_GAP_MS: '1',
+    MATE_NM_DAEMON_SECS: '0',
     CLAUDE_CODE_SESSION_ID: 'lead-session',
     ...extra,
   };
@@ -67,7 +67,7 @@ describe('no-mistakes daemon', () => {
         cleanup(h.dir);
       }
     }
-    const h = nmHome('hang', { AMIGO_NM_STATUS_TIMEOUT_MS: '500' });
+    const h = nmHome('hang', { MATE_NM_STATUS_TIMEOUT_MS: '500' });
     try {
       const r = readDaemon(h.env);
       assert.equal(r?.state, 'unknown');
@@ -77,8 +77,8 @@ describe('no-mistakes daemon', () => {
     }
   });
 
-  it('confirms a down daemon across reads, then starts it once, without amigo or Claude variables, in the home NM_HOME', async () => {
-    const h = nmHome('stale', { AMIGO_NM_DOWN_GAP_MS: '60000' });
+  it('confirms a down daemon across reads, then starts it once, without mate or Claude variables, in the home NM_HOME', async () => {
+    const h = nmHome('stale', { MATE_NM_DOWN_GAP_MS: '60000' });
     try {
       const t0 = Date.now();
       const first = tendDaemon(h.env, t0);
@@ -93,18 +93,18 @@ describe('no-mistakes daemon', () => {
         last = tendDaemon(h.env, t0 + 62_000 + i);
       }
       assert.equal(last?.kind, 'restarted', JSON.stringify(last));
-      assert.match(describeTend(last!, []), /was down \(.*no longer running.*\); amigo started it again/);
+      assert.match(describeTend(last!, []), /was down \(.*no longer running.*\); mate started it again/);
       assert.equal(tendDaemon(h.env).kind, 'none', 'reported once');
       assert.equal(h.starts().length, 1);
       assert.equal(h.starts()[0]!.nmHome, h.env.NM_HOME);
-      assert.deepEqual(h.starts()[0]!.leaked, [], 'the daemon never inherits AMIGO_* or CLAUDE* variables');
+      assert.deepEqual(h.starts()[0]!.leaked, [], 'the daemon never inherits MATE_* or CLAUDE* variables');
     } finally {
       cleanup(h.dir);
     }
   });
 
   it('leaves a live, unreadable or service-managed daemon alone', async () => {
-    for (const [state, extra] of [['up', {}], ['hang', { AMIGO_NM_STATUS_TIMEOUT_MS: '500' }], ['garbled', {}], ['down', { AMIGO_NM_AUTOSTART: '0' }]] as const) {
+    for (const [state, extra] of [['up', {}], ['hang', { MATE_NM_STATUS_TIMEOUT_MS: '500' }], ['garbled', {}], ['down', { MATE_NM_AUTOSTART: '0' }]] as const) {
       const h = nmHome(state, extra);
       try {
         const seen = await drive(h.env);
@@ -132,8 +132,8 @@ describe('no-mistakes daemon', () => {
       starting.kill();
     }
     try {
-      // Another tender (the watcher, amigo daemon, a spawn) holds the lock: a non-waiting caller gives up instead of starting.
-      mkdirSync(join(h.env.AMIGO_HOME as string, 'state', 'locks'), { recursive: true });
+      // Another tender (the watcher, mate daemon, a spawn) holds the lock: a non-waiting caller gives up instead of starting.
+      mkdirSync(join(h.env.MATE_HOME as string, 'state', 'locks'), { recursive: true });
       writeFileSync(lockPath('nm-daemon', h.env), `${process.pid} other-tender`);
       build(h.env, 'nm1');
       assert.deepEqual(scan(h.env).filter((w) => w.key === 'daemon:no-mistakes'), []);
@@ -143,7 +143,7 @@ describe('no-mistakes daemon', () => {
     }
   });
 
-  it('the watcher tends the daemon only while open no-mistakes builds use it, and wakes amigo once it answers', async () => {
+  it('the watcher tends the daemon only while open no-mistakes builds use it, and wakes mate once it answers', async () => {
     const h = nmHome('stale');
     try {
       build(h.env, 'lo1', { mode: 'local-only' });
@@ -159,7 +159,7 @@ describe('no-mistakes daemon', () => {
         await sleep(100);
       }
       assert.equal(wakes.length, 1);
-      assert.match(wakes[0]!.reason, /^check: no-mistakes daemon was down .* amigo started it again .*\(nm1\) to reattach: `no-mistakes axi run`/);
+      assert.match(wakes[0]!.reason, /^check: no-mistakes daemon was down .* mate started it again .*\(nm1\) to reattach: `no-mistakes axi run`/);
       assert.equal(h.state(), 'up');
       assert.deepEqual(scan(h.env).filter((w) => w.key === 'daemon:no-mistakes'), [], 'a running daemon wakes nobody');
       assert.equal(h.starts().length, 1);
@@ -169,7 +169,7 @@ describe('no-mistakes daemon', () => {
   });
 
   it('a failed start is reported once; a daemon that keeps dying is reported once and no longer started', async () => {
-    const f = nmHome('down', { FAKE_NM_START_FAILS: '1', AMIGO_NM_START_WAIT_MS: '1500' });
+    const f = nmHome('down', { FAKE_NM_START_FAILS: '1', MATE_NM_START_WAIT_MS: '1500' });
     try {
       const seen = await drive(f.env);
       assert.equal(seen.at(-1)?.kind, 'failed');
@@ -187,7 +187,7 @@ describe('no-mistakes daemon', () => {
       }
       const seen = await drive(k.env);
       assert.equal(seen.at(-1)?.kind, 'keeps-dying');
-      assert.match(describeTend(seen.at(-1)!, []), /keeps dying: amigo started it 3 times in 30 min/);
+      assert.match(describeTend(seen.at(-1)!, []), /keeps dying: mate started it 3 times in 30 min/);
       assert.equal((await drive(k.env, (t) => t.kind === 'pending' && t.note === 'already reported')).at(-1)?.kind, 'pending');
       assert.equal(k.starts().length, 3);
     } finally {
@@ -195,12 +195,12 @@ describe('no-mistakes daemon', () => {
     }
   });
 
-  it('amigo daemon reports and starts through the same path', () => {
+  it('mate daemon reports and starts through the same path', () => {
     const h = nmHome('down');
     try {
       const r = cli(h.env, ['daemon']);
       assert.equal(r.code, 0, r.err);
-      assert.match(r.out, /amigo started it again/);
+      assert.match(r.out, /mate started it again/);
       assert.match(cli(h.env, ['daemon']).out, /daemon is running \(daemon running \(pid 4242\)\)/);
     } finally {
       cleanup(h.dir);
@@ -222,7 +222,7 @@ describe('no-mistakes daemon', () => {
       mkdirSync(odd);
       const shim = join(odd, 'no-mistakes.cmd');
       writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${fakeNm}" %*\r\n`);
-      const env = { ...h.env, AMIGO_NO_MISTAKES: shim };
+      const env = { ...h.env, MATE_NO_MISTAKES: shim };
       assert.equal(readDaemon(env)?.state, 'down');
       assert.equal((await drive(env)).at(-1)?.kind, 'restarted');
       assert.equal(h.state(), 'up');
@@ -232,7 +232,7 @@ describe('no-mistakes daemon', () => {
   });
 
   it('the started daemon outlives a terminal job that kills its members on close', { skip: !win && 'Windows only' }, async (t) => {
-    // A PowerShell that puts itself in a kill-on-close job (as a herdr terminal is), runs amigo's launcher in node, and exits.
+    // A PowerShell that puts itself in a kill-on-close job (as a herdr terminal is), runs mate's launcher in node, and exits.
     const jobRunner = String.raw`$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -265,7 +265,7 @@ exit $LASTEXITCODE`;
       return { h, launch: JSON.parse(r.stdout.trim().split(/\r?\n/).at(-1)!) as ReturnType<typeof launchStart> };
     };
     const detached = run({});
-    const inJob = run({ AMIGO_NM_NO_BREAKAWAY: '1' });
+    const inJob = run({ MATE_NM_NO_BREAKAWAY: '1' });
     try {
       assert.ok(detached.launch.ok && inJob.launch.ok, JSON.stringify([detached.launch, inJob.launch]));
       await sleep(6000);
@@ -278,7 +278,7 @@ exit $LASTEXITCODE`;
     }
   });
 
-  it('ensureDaemon is what amigo daemon runs: it waits out the confirmation and the start', () => {
+  it('ensureDaemon is what mate daemon runs: it waits out the confirmation and the start', () => {
     const h = nmHome('refused');
     try {
       assert.equal(ensureDaemon(h.env).kind, 'restarted');

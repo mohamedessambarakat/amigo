@@ -4,7 +4,7 @@ import { ghPath } from './github.ts';
 import { appendStatus, formatStatusLine, latestEvent, readStatus, TERMINAL_VERBS, type StatusEvent } from './status.ts';
 import { FINISHED, mutateTask, requireTask, type Status, type Task } from './tasks.ts';
 
-/** What a status verb makes of the task record: a terminal verb ends the turn and waits on amigo; working and paused mean under way. */
+/** What a status verb makes of the task record: a terminal verb ends the turn and waits on mate; working and paused mean under way. */
 export function statusFor(state: string): Status | null {
   switch (state) {
     case 'done':
@@ -40,7 +40,7 @@ const live = (s: Status): boolean => s === 'running' || FINISHED.includes(s);
 
 /**
  * Take in status lines this record has not seen yet: the newest one that is a state sets the task's status and summary. A done
- * appended by hand goes through the same gate `amigo report` applies; a refused one reads as blocked with the reason.
+ * appended by hand goes through the same gate `mate report` applies; a refused one reads as blocked with the reason.
  */
 export function ingestStatus(id: string, env: NodeJS.ProcessEnv = process.env, accepted?: { line: number; patch: Partial<Task> }): Task {
   const events = readStatus(id, env);
@@ -80,13 +80,13 @@ export function eventsThisTurn(t: Task, env: NodeJS.ProcessEnv): StatusEvent[] {
 }
 
 /**
- * `amigo report <state> <text>`, run by a crew member: append one status line and apply it. A done goes through the Definition
+ * `mate report <state> <text>`, run by a crew member: append one status line and apply it. A done goes through the Definition
  * of done gate first and is refused (nothing appended) with the reason, which the crew member reads and fixes.
  */
 export function reportStatus(id: string, state: string, text: string, opts: { key?: string } = {}, env: NodeJS.ProcessEnv = process.env): string {
   const t = requireTask(id, env);
   if (t.status === 'closed' || t.status === 'closing') throw new Error(`Task ${id} is ${t.status}`);
-  if (t.remote) throw new Error(`${id} runs on ${t.machine}: it reports there (its own amigo report), and this machine reads the report from it`);
+  if (t.remote) throw new Error(`${id} runs on ${t.machine}: it reports there (its own mate report), and this machine reads the report from it`);
   const line = formatStatusLine(state, text, { key: opts.key });
   const patch = state === 'done' ? acceptDone(t, text.trim(), ghPeek(t, env), env) : {};
   appendStatus(id, line, env);

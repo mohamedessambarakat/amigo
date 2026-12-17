@@ -2,7 +2,7 @@ import { emitKeypressEvents } from 'node:readline';
 import { createInterface } from 'node:readline/promises';
 import { clearItems, groupLine, itemLine, size, type Group, type Picked } from './clear.ts';
 
-/** The terminal checklist of `amigo clear`: groups to tick, each of which opens into its items. The state is plain data, so keys are testable. */
+/** The terminal checklist of `mate clear`: groups to tick, each of which opens into its items. The state is plain data, so keys are testable. */
 export interface Checklist {
   groups: Group[];
   /** The ticked items, by group and position. */
@@ -63,7 +63,7 @@ export function render(c: Checklist, width: number, height: number): string[] {
   const from = Math.max(0, Math.min(c.cursor - Math.floor(room / 2), body.length - room));
   const chosen = picked(c);
   return [
-    'What should amigo clear?',
+    'What should mate clear?',
     ...body.slice(from, from + room),
     '',
     `${chosen.length} item(s) picked, ${size(chosen.reduce((n, p) => n + p.item.bytes, 0))}`,

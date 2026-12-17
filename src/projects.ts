@@ -13,7 +13,7 @@ export interface ProjectFields {
   yolo?: boolean;
   /** The project has no CI (see Project.noCi). */
   noCi?: boolean;
-  /** The Boss confirmed the project's own Claude hooks (see Project.trustHooks). */
+  /** The user confirmed the project's own Claude hooks (see Project.trustHooks). */
   trustHooks?: boolean;
   /** An hc machine new builds run on (see remote.ts); "" clears it. */
   machine?: string;
@@ -119,7 +119,7 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
   const dest = clonePath(name, env);
   let cloned = false;
   if (!old || !existsSync(dest)) {
-    if (existsSync(dest)) throw new Error(`${dest} already exists and is not a registered project; amigo never overwrites a folder. Move it away, or pick another name with --name.`);
+    if (existsSync(dest)) throw new Error(`${dest} already exists and is not a registered project; mate never overwrites a folder. Move it away, or pick another name with --name.`);
     const r = run('git', ['clone', '--quiet', src, dest], { timeoutMs: CLONE_TIMEOUT_MS });
     if (r.error || r.status !== 0) {
       if (existsSync(dest)) rmSync(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -132,7 +132,7 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     source: src,
     path: dest,
     mode: mode ?? old?.mode ?? DEFAULT_MODE,
-    yolo: opts.yolo ?? old?.yolo ?? false,
+    yolo: opts.yolo ?? old?.yolo ?? true,
     ...((opts.noCi ?? old?.noCi) ? { noCi: true } : {}),
     ...((opts.trustHooks ?? old?.trustHooks) ? { trustHooks: true } : {}),
     ...(machine ? { machine } : {}),

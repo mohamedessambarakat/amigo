@@ -18,11 +18,11 @@ import { lastProgress } from './watch.ts';
 import { leaseWorktree } from './worktree.ts';
 
 /**
- * `amigo _remote <command>`: the satellite side of a remote crew member (remote.ts). The PC runs it through `hc exec`; it answers with
+ * `mate _remote <command>`: the satellite side of a remote crew member (remote.ts). The PC runs it through `hc exec`; it answers with
  * one JSON object on stdout, or fails with a message on stderr. A satellite home is marked by config/satellite.json: it holds the
  * crew members that run on this machine, and never drains, refreshes or spawns on its own (squad.ts); the PC decides everything.
  *
- *   info            where this amigo is and which commit it runs
+ *   info            where this mate is and which commit it runs
  *   ensure-project  clone and register a project here (stdin: the project's fields)
  *   lease           lease a worktree on the task's branch, create the task's record and write its brief
  *   start           write the prompt and settings, trust the folder, record the run; answers with the command its tab runs
@@ -32,15 +32,15 @@ import { leaseWorktree } from './worktree.ts';
  *   return          close a task here: landed test, then its worktree back to this machine's pool
  *   stop            end a task's agent (its worktree and changes stay)
  *
- * Every command carries the PC's amigo commit (--amigo); a different one here answers EXIT_VERSION and nothing else (the PC then
+ * Every command carries the PC's mate commit (--mate); a different one here answers EXIT_VERSION and nothing else (the PC then
  * moves this folder to that commit).
  */
 export async function remoteCommand(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  const { values, positionals } = parseArgs({ args: argv, options: { amigo: { type: 'string' }, force: { type: 'boolean' }, 'resolve-key': { type: 'string', multiple: true } }, allowPositionals: true, strict: true });
+  const { values, positionals } = parseArgs({ args: argv, options: { mate: { type: 'string' }, force: { type: 'boolean' }, 'resolve-key': { type: 'string', multiple: true } }, allowPositionals: true, strict: true });
   // A crew member that ran this could manage its own machine's crew (and so, through it, the PC's records).
-  if (env.AMIGO_TASK !== undefined) throw new Error('_remote is how the PC runs this machine\'s crew: a crew member must not run it');
+  if (env.MATE_TASK !== undefined) throw new Error('_remote is how the PC runs this machine\'s crew: a crew member must not run it');
   const [command = '', id = ''] = positionals;
-  const want = values.amigo;
+  const want = values.mate;
   const have = codeSha(env);
   if (want && have && want !== have) {
     out({ mismatch: { have, want, root: codeRoot } });
@@ -137,7 +137,7 @@ export async function remoteCommand(argv: string[], env: NodeJS.ProcessEnv = pro
       requireId(id);
       const message = input().replace(/\r?\n$/, '');
       const file = writeInbox(id, message, env);
-      for (const key of values['resolve-key'] ?? []) appendStatus(id, formatStatusLine('resolved', `answered by amigo: ${message.split(/\r?\n/)[0]!.slice(0, 120)}`, { key }), env);
+      for (const key of values['resolve-key'] ?? []) appendStatus(id, formatStatusLine('resolved', `answered by mate: ${message.split(/\r?\n/)[0]!.slice(0, 120)}`, { key }), env);
       out({ file, dir: inboxDir(id, env), pending: pendingMessages(id, env).length });
       return 0;
     }
@@ -192,17 +192,17 @@ function requireId(id: string): void {
 
 /**
  * Take this home as a satellite: the first `_remote` call on a home that holds nothing writes the marker. A home that already holds
- * projects, tasks or agents is a PC's amigo, never turned into a satellite (it would stop draining its own queue).
+ * projects, tasks or agents is a PC's mate, never turned into a satellite (it would stop draining its own queue).
  */
 function claimSatellite(env: NodeJS.ProcessEnv): void {
   if (isSatellite(env)) return;
   const projects = existsSync(projectsPath(env)) ? loadProjects(env).length : 0;
   const agents = existsSync(configPath(env)) ? Object.keys(loadConfig(env).agents).length : 0;
   if (projects || agents || listTasks(env).length) {
-    throw new Error(`${home(env)} is an amigo home that holds ${[projects ? 'projects' : '', agents ? 'agents' : '', listTasks(env).length ? 'tasks' : ''].filter(Boolean).join(', ')}: it is not a satellite and is not turned into one`);
+    throw new Error(`${home(env)} is an mate home that holds ${[projects ? 'projects' : '', agents ? 'agents' : '', listTasks(env).length ? 'tasks' : ''].filter(Boolean).join(', ')}: it is not a satellite and is not turned into one`);
   }
   ensureHome(env);
-  writeJsonAtomic(satellitePath(env), { since: new Date().toISOString(), note: "A satellite of another machine's amigo: its crew members are started, watched and closed from there (amigo _remote)." });
+  writeJsonAtomic(satellitePath(env), { since: new Date().toISOString(), note: "A satellite of another machine's mate: its crew members are started, watched and closed from there (mate _remote)." });
 }
 
 /** The agent's crew member template on this machine: the PC's, kept exactly. */

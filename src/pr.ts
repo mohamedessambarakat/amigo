@@ -4,7 +4,7 @@ import { run, safeGitEnv } from './proc.ts';
 import type { Task } from './tasks.ts';
 
 /**
- * GitHub pull requests: the live reads `amigo merge` and the after-PR watch rely on (GitHub
+ * GitHub pull requests: the live reads `mate merge` and the after-PR watch rely on (GitHub
  * only). Every condition is read live, never taken from recorded metadata.
  */
 export interface PrRef {
@@ -50,7 +50,7 @@ export interface PrView {
 const VIEW_FIELDS = 'state,isDraft,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,statusCheckRollup,mergeCommit';
 
 function gh(args: string[], cwd: string, env: NodeJS.ProcessEnv): { ok: boolean; out: string; err: string } {
-  // gh may run git in cwd (the clone): it gets amigo's safe git config like every other program that does.
+  // gh may run git in cwd (the clone): it gets mate's safe git config like every other program that does.
   const r = runGh(args, cwd, safeGitEnv(env));
   if (r.error) return { ok: false, out: '', err: `gh failed to start: ${r.error.message}` };
   return { ok: r.status === 0, out: r.stdout, err: (r.stderr || r.stdout).trim() };
@@ -248,7 +248,7 @@ export function verifyMergeable(view: PrView, required: RequiredChecks, opts: { 
   if (view.isDraft !== false) refusals.push('the pull request is a draft');
   if (view.mergeStateStatus === 'DIRTY') refusals.push('mergeStateStatus is DIRTY (conflicts)');
   if (!view.statusCheckRollup.length && !opts.noCi) {
-    refusals.push(`no checks have reported at head ${view.headRefOid} (CI may not have started yet; a project with no CI is registered with amigo add <source> --no-ci)`);
+    refusals.push(`no checks have reported at head ${view.headRefOid} (CI may not have started yet; a project with no CI is registered with mate add <source> --no-ci)`);
   }
   const red = checksNotGreen(view.statusCheckRollup).filter((n) => n !== opts.allowRed);
   for (const n of red) refusals.push(`check '${n}' is not green`);
@@ -284,6 +284,11 @@ function addedOrChanged(files: unknown, fail: (why: string) => Error): string[] 
   const list = files as { filename?: unknown; status?: unknown }[];
   if (list.some((f) => !f || typeof f.filename !== 'string' || !f.filename || typeof f.status !== 'string')) throw fail('unexpected answer');
   return list.filter((f) => f.status !== 'removed').map((f) => f.filename as string);
+}
+
+/** Every path a file list touches: added, changed, removed, and both names of a rename (the risky-change check needs them all). */
+function touchedPaths(files: unknown[]): string[] {
+  return (files as { filename: string; previous_filename?: unknown }[]).flatMap((f) => [f.filename, ...(typeof f.previous_filename === 'string' ? [f.previous_filename] : [])]);
 }
 
 /** The added lines of the files of a list that carry a patch (GitHub leaves it out for binary and very large files; removed files add nothing). */
@@ -326,7 +331,7 @@ function ghJson(args: string[], fail: (why: string) => Error, cwd: string, env: 
  * commits, whose conflict resolutions only the clone can show (see localAdded). Throws when any list
  * cannot be read in full: a merge never proceeds on a guess.
  */
-export function prLandedFiles(ref: PrRef, base: string, head: string, cwd: string, env: NodeJS.ProcessEnv): { files: string[]; history: string[]; added: AddedText[]; unscanned: Unscanned[]; merges: string[] } {
+export function prLandedFiles(ref: PrRef, base: string, head: string, cwd: string, env: NodeJS.ProcessEnv): { files: string[]; touched: string[]; history: string[]; added: AddedText[]; unscanned: Unscanned[]; merges: string[] } {
   const fail = (why: string) => new Error(`could not read the files and commits of ${ref.url} (${base.slice(0, 12)}...${head.slice(0, 12)}): ${why}`);
   if (!SHA.test(base) || !SHA.test(head)) throw fail('its base or head commit is unknown');
   const cmp = ghJson(['api', `repos/${ref.owner}/${ref.repo}/compare/${base}...${head}`, '--jq', '{total: .total_commits, commits: [.commits[]?.sha], merges: [.commits[]? | select((.parents | length) > 1) | .sha], files: .files}'], fail, cwd, env) as { total?: unknown; commits?: unknown; merges?: unknown; files?: unknown };
@@ -359,7 +364,7 @@ export function prLandedFiles(ref: PrRef, base: string, head: string, cwd: strin
     }
     return names;
   });
-  return { files, history, added, unscanned, merges: [...merges] };
+  return { files, touched: touchedPaths(cmp.files as unknown[]), history, added, unscanned, merges: [...merges] };
 }
 
 /** Merge with the verified head pinned: a push that lands between the read and the merge fails the merge. */

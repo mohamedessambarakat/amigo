@@ -15,8 +15,8 @@ import { runCheck, runProgram } from './verify.ts';
 export const LIVE_TITLE = 'briefing: live checks';
 export const WATCH_TITLE = 'Briefing checks';
 
-/** How long one live command may run before it is stopped. AMIGO_LIVE_TIMEOUT_MS overrides it (tests). */
-export const liveTimeoutMs = (env: NodeJS.ProcessEnv): number => Number(env.AMIGO_LIVE_TIMEOUT_MS) || 60_000;
+/** How long one live command may run before it is stopped. MATE_LIVE_TIMEOUT_MS overrides it (tests). */
+export const liveTimeoutMs = (env: NodeJS.ProcessEnv): number => Number(env.MATE_LIVE_TIMEOUT_MS) || 60_000;
 
 /** What a GitHub project gets when it names no live commands: open pull requests and recent CI runs (read only). */
 export const DEFAULT_LIVE: readonly (readonly string[])[] = [
@@ -36,7 +36,7 @@ export function defaultLive(project: Project, env: NodeJS.ProcessEnv): LiveComma
   return DEFAULT_LIVE.map((args) => ({ kind: 'gh' as const, file: gh, args: [...args], label: `gh ${args.join(' ')}` }));
 }
 
-/** The live commands to run for a project: its own `liveCommands` (shell commands that start in the project folder at every amigo start), else the defaults. */
+/** The live commands to run for a project: its own `liveCommands` (shell commands that start in the project folder at every mate start), else the defaults. */
 export function livePlan(project: Project, env: NodeJS.ProcessEnv): { commands: LiveCommand[] } {
   if (project.liveCommands === undefined) return { commands: defaultLive(project, env) };
   if (!project.liveCommands.length) return { commands: [] };
@@ -76,16 +76,16 @@ export function watchBrief(projects: Project[]): string {
 
 const indent = (text: string): string => text.split(/\r?\n/).map((l) => `    ${l}`).join('\n');
 
-/** The environment shell live commands run in: a test's fake gh (AMIGO_GH) is found first when they say `gh`. */
+/** The environment shell live commands run in: a test's fake gh (MATE_GH) is found first when they say `gh`. */
 function shellEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const gh = env.AMIGO_GH ? ghPath(env) : null;
+  const gh = env.MATE_GH ? ghPath(env) : null;
   if (!gh) return env;
   const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
   return { ...env, [key]: [dirname(gh), env[key] ?? ''].filter(Boolean).join(delimiter) };
 }
 
 /**
- * `amigo _live <notice id>`: the detached process the briefing starts. Runs every project's live commands in the project's
+ * `mate _live <notice id>`: the detached process the briefing starts. Runs every project's live commands in the project's
  * own folder (never in a crew member's worktree), each with a time limit, then fills in the notice the inbox will show.
  * It beats while it works, so a slow run is never taken for a dead one.
  */
@@ -121,7 +121,7 @@ export async function runLiveChecks(noticeId: string, env: NodeJS.ProcessEnv): P
 
 /** Start the detached process that runs the live checks. */
 function startLiveProcess(noticeId: string, env: NodeJS.ProcessEnv): void {
-  const child = spawn(process.execPath, [cliPath, '_live', noticeId], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...env, AMIGO_HOME: home(env) } });
+  const child = spawn(process.execPath, [cliPath, '_live', noticeId], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...env, MATE_HOME: home(env) } });
   child.unref();
 }
 
@@ -132,13 +132,13 @@ export interface Briefing {
 }
 
 /**
- * What the start of amigo does: begin the live checks in the background (one notice in the inbox when they finish), spawn one
+ * What the start of mate does: begin the live checks in the background (one notice in the inbox when they finish), spawn one
  * scratch crew member for the projects' `watch` items, and return the briefing text. With dryRun nothing is started.
  * The crew member is told to change nothing; that is a rule given to it, not something enforced here.
  */
 export function startBriefing(agent: string | undefined, env: NodeJS.ProcessEnv, opts: { dryRun?: boolean } = {}): Briefing {
   const projects = loadProjects(env);
-  // A herdr-app or hc other than the tested one may have changed the commands amigo relies on.
+  // A herdr-app or hc other than the tested one may have changed the commands mate relies on.
   const notes: string[] = backendVersionWarnings(env);
   const plans = projects.map((p) => livePlan(p, env));
   const hasLive = plans.some((plan) => plan.commands.length > 0);

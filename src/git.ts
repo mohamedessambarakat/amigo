@@ -22,33 +22,33 @@ const comparable = (p: string): string => {
 export const samePath = (a: string, b: string): boolean => comparable(a) === comparable(b);
 
 /**
- * Why a project's `live` folder (the Boss's own checkout, where git runs with its hooks) cannot be amigo's own, or null: it must not
- * be inside amigo's projects folder or worktree pool, nor share the git directory of the project's clone (the clone itself, or one of
+ * Why a project's `live` folder (the user's own checkout, where git runs with its hooks) cannot be mate's own, or null: it must not
+ * be inside mate's projects folder or worktree pool, nor share the git directory of the project's clone (the clone itself, or one of
  * its worktrees), which crew members write.
  */
 export function liveProblem(clone: string, live: string, env: NodeJS.ProcessEnv = process.env): string | null {
-  if (insidePath(live, projectsDir(env)) || insidePath(live, env.TREEHOUSE_ROOT || worktreePoolDir(env))) return "it is inside amigo's own projects folder or worktree pool";
+  if (insidePath(live, projectsDir(env)) || insidePath(live, env.TREEHOUSE_ROOT || worktreePoolDir(env))) return "it is inside mate's own projects folder or worktree pool";
   const common = (dir: string): string | null => {
     const r = run('git', ['-C', dir, 'rev-parse', '--git-common-dir']);
     return r.status === 0 && r.stdout.trim() ? resolve(dir, r.stdout.trim()) : null;
   };
   const mine = common(clone);
   const theirs = common(live);
-  if (mine && theirs && samePath(mine, theirs)) return "it shares the git directory of amigo's own clone of the project (it is the clone, or one of its worktrees)";
+  if (mine && theirs && samePath(mine, theirs)) return "it shares the git directory of mate's own clone of the project (it is the clone, or one of its worktrees)";
   return null;
 }
 
 /** The refspec every fetch into a clone names: origin's branches into refs/remotes/origin. */
 export const DEFAULT_FETCH_REFSPEC = '+refs/heads/*:refs/remotes/origin/*';
 
-/** The source a registered project's clone was made from (the registry's, never the clone's own config), or null for a clone amigo does not manage. */
+/** The source a registered project's clone was made from (the registry's, never the clone's own config), or null for a clone mate does not manage. */
 export function registeredSource(clone: string, env: NodeJS.ProcessEnv = process.env): string | null {
   return loadProjects(env).find((p) => samePath(p.path, clone))?.source ?? null;
 }
 
 /**
  * The arguments that name what a fetch into `clone` fetches: the registered source URL and the default refspec, so the clone's
- * configured remote.origin.url and fetch refspecs are never used (a crew member can write them). A clone amigo does not manage keeps `origin`.
+ * configured remote.origin.url and fetch refspecs are never used (a crew member can write them). A clone mate does not manage keeps `origin`.
  */
 export function originFetchArgs(clone: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const source = registeredSource(clone, env);
@@ -64,8 +64,8 @@ export const insidePath = (path: string, parent: string): boolean => {
 
 /**
  * A crew member controls its worktree, including the `.git` file in it. Pointing that file at a git dir the crew member made lets that
- * dir's config (core.fsmonitor, filter.*.clean, diff.external ...) run a program the moment amigo runs git there,
- * outside the crew member's sandbox. So before amigo runs git in a worktree, `.git` must be a regular file naming a git dir
+ * dir's config (core.fsmonitor, filter.*.clean, diff.external ...) run a program the moment mate runs git there,
+ * outside the crew member's sandbox. So before mate runs git in a worktree, `.git` must be a regular file naming a git dir
  * that `git worktree add` made under the repo's own .git/worktrees, whose commondir leads back to the repo and which points
  * back at this worktree. Throws otherwise. A "worktree" that is the repo itself (a project without worktrees) is trusted.
  */
@@ -115,7 +115,7 @@ const unsafeUrl = (v: string): boolean => /^[A-Za-z0-9+.-]+::/.test(v) || /^[\\/
 const bool = (v: string): boolean => /^(true|false|yes|no|on|off|0|1)$/i.test(v);
 
 /**
- * The local and worktree-scope config amigo runs git with: an allowlist of EXACT KEYS, never a whole section, because a section holds
+ * The local and worktree-scope config mate runs git with: an allowlist of EXACT KEYS, never a whole section, because a section holds
  * keys that name a program or redirect a write (`gc.recentObjectsHook`, `gc.repackFilterTo`, `credential.helper`,
  * `core.sshCommand`, `diff.external`, `core.worktree`, `http.cookiefile`, an alias for a remote helper ...) or change how output reads
  * (`color.ui`, `log.diffMerges`). Anything not here is refused. Each rule gets the lower-cased key (subsection names keep their case in
@@ -124,7 +124,7 @@ const bool = (v: string): boolean => /^(true|false|yes|no|on|off|0|1)$/i.test(v)
  * path) and `branch.<n>.remote|merge`. Added, and clearly inert: `core.precomposeunicode|longpaths|autocrlf|eol` (platform settings
  * git itself writes), `extensions.worktreeconfig|objectformat`, `remote.<n>.pushurl`, `branch.<n>.rebase`,
  * `user.name|email`, `init.defaultbranch`, an LFS install (the exact filter values, `lfs.repositoryformatversion`).
- *   - core.hooksPath and a boolean core.fsmonitor are allowed because every git call amigo makes overrides them (see SAFE_GIT_CONFIG): husky sets the first.
+ *   - core.hooksPath and a boolean core.fsmonitor are allowed because every git call mate makes overrides them (see SAFE_GIT_CONFIG): husky sets the first.
  *   - Remote URLs must not name a `<x>::` helper transport or a UNC share; at run time only https, http, ssh and file are allowed at all.
  */
 const ALLOWED_CONFIG: readonly ((key: string, value: string) => boolean)[] = [
@@ -145,7 +145,7 @@ const ALLOWED_CONFIG: readonly ((key: string, value: string) => boolean)[] = [
 /**
  * Why git must not run in the repo whose git arguments are `gitArgs`, or null when its own config (the shared <clone>/.git/config,
  * and a worktree's config.worktree) is all on the ALLOWED_CONFIG list. A crew member can write that config from any worktree, and a
- * setting that is not on the list may make git run a program, or write outside the clone, as amigo's lead, the next time amigo
+ * setting that is not on the list may make git run a program, or write outside the clone, as mate's lead, the next time mate
  * checks out, merges, diffs or fetches there. Names the first such key.
  */
 export function configProblem(gitArgs: string[], where: string, clone?: string, env: NodeJS.ProcessEnv = process.env): string | null {
@@ -169,7 +169,7 @@ export function configProblem(gitArgs: string[], where: string, clone?: string, 
       return `refusing to run git in ${where}: its git config sets ${key}, ${changed}, so a fetch would not be the project's own. Inspect it in ${tokens[i] === 'worktree' ? 'config.worktree' : '.git/config'}, and if it is not wanted put it back with \`git -C "${where}" config ${key} <the registered value>\`, then try again. Nothing was run.`;
     }
     if (!ALLOWED_CONFIG.some((allowed) => allowed(key.toLowerCase(), value))) {
-      return `refusing to run git in ${where}: its git config sets ${key}, which is not on amigo's list of settings it runs git with (a setting like it can make git run a program, or write outside the clone, as the lead; a crew member can write that config from its worktree). Inspect it in ${tokens[i] === 'worktree' ? 'config.worktree' : '.git/config'}, and if it is not wanted remove it with \`git -C "${where}" config --unset-all ${key}\`, then try again. Nothing was run.`;
+      return `refusing to run git in ${where}: its git config sets ${key}, which is not on mate's list of settings it runs git with (a setting like it can make git run a program, or write outside the clone, as the lead; a crew member can write that config from its worktree). Inspect it in ${tokens[i] === 'worktree' ? 'config.worktree' : '.git/config'}, and if it is not wanted remove it with \`git -C "${where}" config --unset-all ${key}\`, then try again. Nothing was run.`;
     }
   }
   return null;
@@ -208,7 +208,7 @@ export function findAdminDir(repo: string, worktree: string): string {
 }
 
 /**
- * The arguments for one git call in a crew member's worktree. The git dir is named outright (amigo's own record, else the
+ * The arguments for one git call in a crew member's worktree. The git dir is named outright (mate's own record, else the
  * repo's), so git never reads <worktree>/.git: swapping that file between the guard and git cannot plant a config or filter.
  * A "worktree" that is the repo itself is trusted and found the usual way.
  */
@@ -242,7 +242,7 @@ export function worktreeGit(repo: string, worktree: string, args: string[], opts
  * File names that usually hold secrets: .env files (.env, .env.local, .env-prod, .env_local, .envrc, prod.env; not .env.example,
  * .env.sample and .env.template), private keys (.pem, .key, .p8, .ppk, id_rsa, id_ecdsa_sk ...), certificates and keystores,
  * credential files (credentials.json, *-key.json, serviceAccountKey.json, credentials, .netrc, .npmrc, .pypirc, .git-credentials),
- * *.tfvars and kubeconfig. amigo never merges or lands work that adds or changes one (see secretRefusal).
+ * *.tfvars and kubeconfig. mate never merges or lands work that adds or changes one (see secretRefusal).
  */
 export function looksSecret(path: string): boolean {
   const name = path.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
@@ -327,7 +327,7 @@ export function addedFromPatch(path: string, patch: string): AddedText {
 /**
  * The refusal for work whose final files (`paths`) or any of whose commits (`history`) add or change secret-looking files, or
  * whose added lines (`added`, from every commit) hold what looks like a secret, or null when none does. Names the files and the kind
- * of secret, never the secret; a file in `unscanned` (its added lines could not be read) refuses too. Not a waivable check: --boss does not bypass it.
+ * of secret, never the secret; a file in `unscanned` (its added lines could not be read) refuses too. Not a waivable check: --approved does not bypass it.
  */
 export function secretRefusal(what: string, paths: string[], history: string[] = [], added: readonly AddedText[] = [], unscanned: readonly string[] = []): string | null {
   const now = [...new Set(paths.filter(looksSecret))];
@@ -338,9 +338,9 @@ export function secretRefusal(what: string, paths: string[], history: string[] =
     now.length ? `it adds or changes files that may hold secrets: ${now.join(', ')}` : '',
     past.length ? `its history contains files that may hold secrets, even where a later commit deletes them: ${past.join(', ')}` : '',
     inside.length ? `lines it adds look like secrets (in its commits, even where a later commit deletes them): ${inside.map((i) => `${i.path} (${i.kind})`).join(', ')}` : '',
-    unscanned.length ? `${[...new Set(unscanned)].join(', ')} could not be scanned for secrets (GitHub sent no patch for it, as for a very large file): the Boss looks at it first` : '',
+    unscanned.length ? `${[...new Set(unscanned)].join(', ')} could not be scanned for secrets (GitHub sent no patch for it, as for a very large file): the user looks at it first` : '',
   ].filter(Boolean);
-  return `refusing to land ${what}: ${found.join('; ')}. Have the crew member remove them from the branch, rewriting its commits when the history holds them (and rotate the secret if it was real), then merge again. This check is not waivable, not even with --boss; the Boss can still merge by hand on GitHub. Nothing was merged.`;
+  return `refusing to land ${what}: ${found.join('; ')}. Have the crew member remove them from the branch, rewriting its commits when the history holds them (and rotate the secret if it was real), then merge again. This check is not waivable, not even with --approved; the user can still merge by hand on GitHub. Nothing was merged.`;
 }
 
 /** The kinds of change a build's branch can be named after: the commit types. */

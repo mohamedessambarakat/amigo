@@ -12,14 +12,14 @@ import { appendWake } from '../src/wakes.ts';
 import { cleanup, cli, makeHome } from './helpers.ts';
 
 const withoutSession = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env).filter(([k]) => !/^CLAUDE/i.test(k)));
-const fast = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...withoutSession(env), AMIGO_POLL_SECS: '0.1', AMIGO_SIGNAL_GRACE_SECS: '0', AMIGO_GUARD_SYNC_WAIT_MS: '200', AMIGO_NO_MISTAKES: 'missing-nm', AMIGO_TASKS_AXI: 'missing-axi', AMIGO_GH: 'missing-gh' });
+const fast = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...withoutSession(env), MATE_POLL_SECS: '0.1', MATE_SIGNAL_GRACE_SECS: '0', MATE_GUARD_SYNC_WAIT_MS: '200', MATE_NO_MISTAKES: 'missing-nm', MATE_TASKS_AXI: 'missing-axi', MATE_GH: 'missing-gh' });
 const MINE = `${process.pid}:mine`;
-/** A Claude session started by an amigo command (launcher token MINE unless given). */
+/** A Claude session started by an mate command (launcher token MINE unless given). */
 const asSession = (env: NodeJS.ProcessEnv, pid = process.pid, session = 's1', launcher: string | undefined = MINE): NodeJS.ProcessEnv => ({
   ...env,
   CLAUDE_PID: String(pid),
   CLAUDE_CODE_SESSION_ID: session,
-  ...(launcher ? { AMIGO_LAUNCHER: launcher } : {}),
+  ...(launcher ? { MATE_LAUNCHER: launcher } : {}),
 });
 /** Set config.json's rotateAtTokens in the home. */
 const rotateAtConfig = (env: NodeJS.ProcessEnv, n: number) => {
@@ -52,7 +52,7 @@ function fakeLead(dir: string, env: NodeJS.ProcessEnv, script: string[]): void {
     [
       "import { appendFileSync, copyFileSync, readFileSync, writeFileSync } from 'node:fs';",
       "import { join } from 'node:path';",
-      "const state = join(process.env.AMIGO_HOME, 'state');",
+      "const state = join(process.env.MATE_HOME, 'state');",
       "appendFileSync(join(state, 'fake-runs'), 'x');",
       "const n = readFileSync(join(state, 'fake-runs'), 'utf8').length;",
       "copyFileSync(process.argv[process.argv.indexOf('--append-system-prompt-file') + 1], join(state, 'prompt-' + n + '.md'));",
@@ -62,7 +62,7 @@ function fakeLead(dir: string, env: NodeJS.ProcessEnv, script: string[]): void {
   );
   const shim = join(dir, win ? 'claude.cmd' : 'claude');
   writeFileSync(shim, win ? `@echo off\r\n"${process.execPath}" "${fake}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
-  writeFileSync(join(home(env), 'config', 'config.json'), JSON.stringify({ agents: { claude: { amigo: [shim, '{prompt}'], member: [shim, '{prompt}'] } } }));
+  writeFileSync(join(home(env), 'config', 'config.json'), JSON.stringify({ agents: { claude: { lead: [shim, '{prompt}'], member: [shim, '{prompt}'] } } }));
 }
 
 describe('context rotation', () => {
@@ -88,7 +88,7 @@ describe('context rotation', () => {
       assert.equal((await turnEndGuard({ session_id: 's1', transcript_path: transcript(dir, 119_000) }, env)).code, 0, 'below the point');
       const first = await turnEndGuard({ session_id: 's1', transcript_path: transcript(dir, 121_000) }, env);
       assert.equal(first.code, 2);
-      assert.match(first.stderr ?? '', /context is at 121K tokens, past the rotation point \(120K\).*\/remember.*amigo rotate/);
+      assert.match(first.stderr ?? '', /context is at 121K tokens, past the rotation point \(120K\).*\/remember.*mate rotate/);
       assert.equal((await turnEndGuard({ session_id: 's1', transcript_path: transcript(dir, 140_000) }, env)).code, 0, 'asked already');
       assert.equal((await turnEndGuard({ session_id: 's1', transcript_path: transcript(dir, 146_000) }, env)).code, 2, '25K more: ask again');
       const other = sleeper();
@@ -98,7 +98,7 @@ describe('context rotation', () => {
       } finally {
         other.kill();
       }
-      // A session an older amigo command started (no launcher token) cannot be restarted, so it is never asked.
+      // A session an older mate command started (no launcher token) cannot be restarted, so it is never asked.
       const old = asSession(fast(base), process.pid, 's5', '');
       acquireSessionLock(old, identity(old));
       assert.equal((await turnEndGuard({ session_id: 's5', transcript_path: transcript(dir, 200_000) }, old)).code, 0, 'no launcher');
@@ -125,15 +125,15 @@ describe('context rotation', () => {
     const env = asSession(fast(base));
     try {
       assert.throws(() => requestRotation(identity(env), env), /does not hold the session lock/);
-      assert.throws(() => requestRotation(identity(env), { ...env, AMIGO_LAUNCHER: '' }), /started by an amigo command that can restart it/);
+      assert.throws(() => requestRotation(identity(env), { ...env, MATE_LAUNCHER: '' }), /started by an mate command that can restart it/);
       acquireSessionLock(env, identity(env));
       assert.match(requestRotation(identity(env), env), /Rotation set/);
-      // A session of another amigo command never marks this rotation.
-      await turnEndGuard({ session_id: 'other', transcript_path: transcript(dir, 190_000) }, { ...env, CLAUDE_CODE_SESSION_ID: 'other', AMIGO_LAUNCHER: `${process.pid}:other` });
+      // A session of another mate command never marks this rotation.
+      await turnEndGuard({ session_id: 'other', transcript_path: transcript(dir, 190_000) }, { ...env, CLAUDE_CODE_SESSION_ID: 'other', MATE_LAUNCHER: `${process.pid}:other` });
       assert.equal(rotationStopped(env, MINE), false);
       assert.equal((await turnEndGuard({ session_id: 's1', transcript_path: transcript(dir, 190_000) }, env)).code, 0);
       assert.equal(rotationStopped(env, MINE), true);
-      assert.equal(rotationStopped(env, `${process.pid}:other`), false, 'only its own amigo command ends the session');
+      assert.equal(rotationStopped(env, `${process.pid}:other`), false, 'only its own mate command ends the session');
       assert.equal(lockState(env, identity(env)).state, 'owned', 'the lock is kept: it goes stale when the session ends');
       assert.equal(takeRotation(env, `${process.pid}:other`), false, "another command's record is left alone");
       assert.equal(takeRotation(env, MINE), true);
@@ -148,19 +148,19 @@ describe('context rotation', () => {
 
   it('a session stopped for a rotation is not woken by the async Stop hook, and crew tabs never get the launcher token', async () => {
     const { dir, env: base } = makeHome();
-    const env = { ...asSession(fast(base)), AMIGO_HEARTBEAT_SECS: '0' };
+    const env = { ...asSession(fast(base)), MATE_HEARTBEAT_SECS: '0' };
     try {
       acquireSessionLock(env, identity(env));
       appendWake('signal', 'task:1', 'signal: 1 done: shipped', env);
       writeRecord(env, MINE);
       assert.equal((await autoArm({ session_id: 's1' }, env, 'stop')).code, 0, 'no wake into a session about to be ended');
-      assert.ok(!tabEnvArgs(env).some((a) => a.startsWith('AMIGO_LAUNCHER=')));
+      assert.ok(!tabEnvArgs(env).some((a) => a.startsWith('MATE_LAUNCHER=')));
     } finally {
       cleanup(dir);
     }
   });
 
-  it('a record whose amigo command is gone is dropped; a live one is kept', () => {
+  it('a record whose mate command is gone is dropped; a live one is kept', () => {
     const { dir, env: base } = makeHome();
     const env = fast(base);
     const live = sleeper();
@@ -184,7 +184,7 @@ describe('context rotation', () => {
     const { dir, env: base } = makeHome();
     const env = asSession(fast(base), process.pid, 'c1');
     try {
-      const hook = (source: string) => cli(env, ['_amigo-hook', 'session-start'], JSON.stringify({ session_id: 'c1', source }));
+      const hook = (source: string) => cli(env, ['_mate-hook', 'session-start'], JSON.stringify({ session_id: 'c1', source }));
       assert.match(hook('startup').out, /^LOCK: this session controls/);
       assert.match(hook('resume').out, /already ran in this session/);
       const compacted = hook('compact').out;
@@ -196,14 +196,14 @@ describe('context rotation', () => {
     }
   });
 
-  it('the amigo command ends its session marked for rotation and starts a fresh one with the rotation briefing', () => {
+  it('the mate command ends its session marked for rotation and starts a fresh one with the rotation briefing', () => {
     const { dir, env: base } = makeHome();
     const env = fast(base);
-    // Run 1 marks its own rotation stopped (as the turn-end guard would) and keeps running: the amigo command must end it.
+    // Run 1 marks its own rotation stopped (as the turn-end guard would) and keeps running: the mate command must end it.
     fakeLead(dir, env, [
       'if (n === 1) {',
       '  const now = new Date().toISOString();',
-      "  writeFileSync(join(state, 'rotate.json'), JSON.stringify({ launcher: process.env.AMIGO_LAUNCHER, session: 's', requestedAt: now, stoppedAt: now }));",
+      "  writeFileSync(join(state, 'rotate.json'), JSON.stringify({ launcher: process.env.MATE_LAUNCHER, session: 's', requestedAt: now, stoppedAt: now }));",
       '  setInterval(() => {}, 1000);',
       '} else process.exit(0);',
     ]);
@@ -221,7 +221,7 @@ describe('context rotation', () => {
     }
   });
 
-  it("another amigo command's rotation, live or left over, never ends or restarts this one's session", () => {
+  it("another mate command's rotation, live or left over, never ends or restarts this one's session", () => {
     const { dir, env: base } = makeHome();
     const env = fast(base);
     const live = sleeper();

@@ -18,7 +18,7 @@ export interface CheckResult {
 
 /** Run one process, killing it (and what it started) after timeoutMs. Output goes to a file, so a stuck child cannot hold a pipe open. */
 function runWith(command: string, start: (fd: number) => ChildProcess, timeoutMs: number): Promise<CheckResult> {
-  const file = join(os.tmpdir(), `amigo-check-${process.pid}-${Math.random().toString(36).slice(2, 8)}.log`);
+  const file = join(os.tmpdir(), `mate-check-${process.pid}-${Math.random().toString(36).slice(2, 8)}.log`);
   const fd = openSync(file, 'w');
   const started = Date.now();
   return new Promise((resolve) => {

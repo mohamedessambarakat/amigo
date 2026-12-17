@@ -9,22 +9,22 @@ import { taskDir } from './paths.ts';
  *   <state> [at=<epoch>] [key=<slug>]: <one short line>
  *
  * working         a material phase change; nonterminal, the crew member keeps going
- * needs-decision  a decision belongs above the crew member; it stops until amigo answers
- * blocked         it is stuck and amigo must act
+ * needs-decision  a decision belongs above the crew member; it stops until mate answers
+ * blocked         it is stuck and mate must act
  * paused          a declared wait expected to clear on its own (its own pipeline run, CI, a long command); `until <UTC time>`
  *                 names when to recheck
  * done            the Definition of done gate it reached (a build's ready line names its PR or branch)
  * failed          it cannot finish
  * resolved        closes an open needs-decision or blocked with the same key (or the keyless one)
- * note            extra facts for amigo (a no-mistakes run's pipeline changes); never a state
+ * note            extra facts for mate (a no-mistakes run's pipeline changes); never a state
  *
- * The file is append-only and durable: it outlives the crew member's session, so a restarted amigo can read every crew
- * member's last word. `amigo report` writes these lines for the crew member; a line appended by hand counts the same.
+ * The file is append-only and durable: it outlives the crew member's session, so a restarted mate can read every crew
+ * member's last word. `mate report` writes these lines for the crew member; a line appended by hand counts the same.
  */
 export const STATUS_VERBS = ['working', 'needs-decision', 'blocked', 'paused', 'done', 'failed', 'resolved', 'note'] as const;
 export type StatusVerb = (typeof STATUS_VERBS)[number];
 
-/** Verbs that end the crew member's turn and wait on amigo. */
+/** Verbs that end the crew member's turn and wait on mate. */
 export const TERMINAL_VERBS: readonly StatusVerb[] = ['needs-decision', 'blocked', 'done', 'failed'];
 
 export interface StatusEvent {
@@ -69,7 +69,7 @@ export function parseStatusLine(raw: string, line = 0): StatusEvent | null {
 function readText(file: string): string {
   const buf = readFileSync(file);
   if (!buf.includes(0)) return buf.toString('utf8').replace(/^﻿/, '');
-  // Mixed encodings are possible (amigo report writes UTF-8, a shell may append UTF-16): split on newlines first.
+  // Mixed encodings are possible (mate report writes UTF-8, a shell may append UTF-16): split on newlines first.
   return buf
     .toString('latin1')
     .split('\n')

@@ -1,7 +1,7 @@
 // A stand-in for hc in the remote crew member tests. `exec --on fake-mac [--json] [--timeout N] [-i] -- argv...` runs argv here, as the
-// machine would: with HOME and AMIGO_HOME in a second temporary "Mac home" (FAKE_HC_MAC_HOME), its own environment (FAKE_HC_ENV, JSON)
-// and none of the PC's AMIGO_* variables. Every exec is logged to FAKE_HC_LOG. FAKE_HC_DOWN names a file: while it exists the machine does not answer.
-// FAKE_HC_SAT_SHA is the commit the satellite's amigo "runs" (AMIGO_CODE_SHA there); `git -C <its code folder> fetch|cat-file|checkout` is simulated:
+// machine would: with HOME and MATE_HOME in a second temporary "Mac home" (FAKE_HC_MAC_HOME), its own environment (FAKE_HC_ENV, JSON)
+// and none of the PC's MATE_* variables. Every exec is logged to FAKE_HC_LOG. FAKE_HC_DOWN names a file: while it exists the machine does not answer.
+// FAKE_HC_SAT_SHA is the commit the satellite's mate "runs" (MATE_CODE_SHA there); `git -C <its code folder> fetch|cat-file|checkout` is simulated:
 // checkout moves that commit (kept in <mac home>/code-sha), and FAKE_HC_NO_SHA makes cat-file answer that the commit is not on origin.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -43,11 +43,11 @@ if (process.env.FAKE_HC_DOWN && existsSync(process.env.FAKE_HC_DOWN)) fail('mach
 
 const macHome = process.env.FAKE_HC_MAC_HOME;
 mkdirSync(macHome, { recursive: true });
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(AMIGO_|TREEHOUSE_|FAKE_HC_|GIT_)/i.test(k)));
-Object.assign(env, { HOME: macHome, USERPROFILE: macHome, AMIGO_HOME: join(macHome, '.amigo'), AMIGO_REMOTE_CLI: process.env.FAKE_HC_CLI, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL ?? '' }, JSON.parse(process.env.FAKE_HC_ENV ?? '{}'));
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(MATE_|TREEHOUSE_|FAKE_HC_|GIT_)/i.test(k)));
+Object.assign(env, { HOME: macHome, USERPROFILE: macHome, MATE_HOME: join(macHome, '.mate'), MATE_REMOTE_CLI: process.env.FAKE_HC_CLI, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL ?? '' }, JSON.parse(process.env.FAKE_HC_ENV ?? '{}'));
 const shaFile = join(macHome, 'code-sha');
 const sha = existsSync(shaFile) ? readFileSync(shaFile, 'utf8').trim() : process.env.FAKE_HC_SAT_SHA;
-if (sha) env.AMIGO_CODE_SHA = sha;
+if (sha) env.MATE_CODE_SHA = sha;
 
 const send = (code, stdout, stderr, timedOut = false) => {
   if (json) {
@@ -59,10 +59,10 @@ const send = (code, stdout, stderr, timedOut = false) => {
   process.exit(code);
 };
 
-// Where amigo lives on the machine: what amigo's probe (a POSIX sh script) would print there.
-if (argv[0] === 'sh' && argv[1] === '-c' && /AMIGO_REMOTE_CLI/.test(argv[2] ?? '')) send(0, `${macHome}\n${env.AMIGO_HOME}\n${process.env.FAKE_HC_CLI}\n`, '');
+// Where mate lives on the machine: what mate's probe (a POSIX sh script) would print there.
+if (argv[0] === 'sh' && argv[1] === '-c' && /MATE_REMOTE_CLI/.test(argv[2] ?? '')) send(0, `${macHome}\n${env.MATE_HOME}\n${process.env.FAKE_HC_CLI}\n`, '');
 
-// The machine's own git commands for matching amigo's version.
+// The machine's own git commands for matching mate's version.
 const root = dirname(dirname(process.env.FAKE_HC_CLI ?? ''));
 if (argv[0] === 'git' && argv[1] === '-C' && argv[2] === root) {
   const verb = argv[3];

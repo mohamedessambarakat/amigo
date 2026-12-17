@@ -3,25 +3,25 @@ import os from 'node:os';
 import { basename, dirname, join, resolve, sep, win32 } from 'node:path';
 import { sleepSync, withLock, writeJsonAtomic } from './fsx.ts';
 import { cliPath, lockPath } from './paths.ts';
-import { amigoHooks } from './supervise.ts';
+import { mateHooks } from './supervise.ts';
 
 /**
- * Claude Code crew members run as interactive sessions in their tab: named amigo-<id>, with hooks that record each turn's
- * STATUS line, and able to message amigo and be messaged by it. Amigo is reached by the messaging address of the
- * session that spawned the crew member, so it can be named anything; AMIGO_NAME is only the label `amigo` gives it.
+ * Claude Code crew members run as interactive sessions in their tab: named mate-<id>, with hooks that record each turn's
+ * STATUS line, and able to message mate and be messaged by it. Mate is reached by the messaging address of the
+ * session that spawned the crew member, so it can be named anything; MATE_NAME is only the label `mate` gives it.
  */
-export const AMIGO_NAME = 'amigo';
+export const MATE_NAME = 'mate';
 
-/** The messaging address of the Claude session this command runs in (amigo, when it runs `amigo spawn`). */
+/** The messaging address of the Claude session this command runs in (mate, when it runs `mate spawn`). */
 export function sessionAddress(env: NodeJS.ProcessEnv): string | undefined {
   const socket = env.CLAUDE_CODE_MESSAGING_SOCKET?.trim();
   return socket ? `uds:${socket}` : undefined;
 }
-export const memberName = (id: string): string => `amigo-${id}`;
+export const memberName = (id: string): string => `mate-${id}`;
 
 /**
- * Variables a running Claude session sets for the commands it runs. `amigo spawn` and `send` run in amigo's
- * shell, so without this every crew member inherits them and starts as a child of amigo's session: it then never writes its
+ * Variables a running Claude session sets for the commands it runs. `mate spawn` and `send` run in mate's
+ * shell, so without this every crew member inherits them and starts as a child of mate's session: it then never writes its
  * own transcript (~/.claude/projects/<cwd>/<session id>.jsonl), and `--resume` of it fails with "No conversation found
  * with session ID". User settings such as CLAUDE_CONFIG_DIR or CLAUDE_CODE_USE_BEDROCK are kept.
  */
@@ -73,48 +73,51 @@ export function claudeMemberTemplate(template: string[], o: { id: string; sessio
   return [cmd, '--name', memberName(o.id), o.resume ? '--resume' : '--session-id', o.sessionId, '--settings', o.settingsFile, ...rest.filter((a) => a !== '-p' && a !== '--print')];
 }
 
-/** Short visible first prompt when `amigo` launches Claude Code (the full lead instructions go via --append-system-prompt-file). */
-export const AMIGO_FIRST_PROMPT = 'Brief me.';
+/** Short visible first prompt when `mate` launches Claude Code (the full lead instructions go via --append-system-prompt-file). */
+export const MATE_FIRST_PROMPT = 'Brief me.';
 
 /**
- * Amigo's extra flags when `amigo` starts Claude Code: its name, its settings file (amigoSettings), and the lead
+ * Mate's extra flags when `mate` starts Claude Code: its name, its settings file (mateSettings), and the lead
  * instructions via --append-system-prompt-file. Replacing {prompt} here with the short prompt also keeps Windows .cmd
  * shims from substituting the pointer line in buildLaunch.
  */
-export function claudeAmigoTemplate(template: string[], settingsFile: string, promptFile: string): string[] {
+export function claudeMateTemplate(template: string[], settingsFile: string, promptFile: string): string[] {
   const [cmd, ...rest] = template as [string, ...string[]];
   const hasPrompt = rest.some((a) => a.includes('{prompt}'));
-  const args = hasPrompt ? rest.map((a) => a.replace(/\{prompt\}/g, AMIGO_FIRST_PROMPT)) : [...rest, AMIGO_FIRST_PROMPT];
-  return [cmd, '--name', AMIGO_NAME, '--settings', settingsFile, '--append-system-prompt-file', promptFile, ...args];
+  const args = hasPrompt ? rest.map((a) => a.replace(/\{prompt\}/g, MATE_FIRST_PROMPT)) : [...rest, MATE_FIRST_PROMPT];
+  return [cmd, '--name', MATE_NAME, '--settings', settingsFile, '--append-system-prompt-file', promptFile, ...args];
 }
 
-/** Amigo's settings: accept messages from crew members, and the supervision hooks (supervise.ts). */
-export function amigoSettings(): Record<string, unknown> {
-  return { crossSessionInbound: 'accept', hooks: amigoHooks() };
+/** Mate's settings: accept messages from crew members, and the supervision hooks (supervise.ts). */
+export function mateSettings(): Record<string, unknown> {
+  return { crossSessionInbound: 'accept', statusLine: statusLine(), hooks: mateHooks() };
 }
+
+/** mate's status line: it keeps Claude Code's usage reading for the quota-aware pick (quota.ts), then shows the user's own. */
+const statusLine = (): Record<string, unknown> => ({ type: 'command', command: `node "${cliPath.replace(/\\/g, '/')}" _statusline`, padding: 0 });
 
 /**
- * Hook commands run in whatever shell Claude Code uses, so they start with a bare `node` (on PATH wherever amigo
+ * Hook commands run in whatever shell Claude Code uses, so they start with a bare `node` (on PATH wherever mate
  * runs) and a quoted script path with forward slashes, which bash, cmd.exe and PowerShell all read the same way.
  */
 export function memberSettings(contextTokens: number, stopTimeoutSeconds = 15): Record<string, unknown> {
   const hook = (name: string, timeout = 15) => [{ hooks: [{ type: 'command', command: `node "${cliPath.replace(/\\/g, '/')}" _hook ${name}`, timeout }] }];
-  // A --settings file wins over ~/.claude/settings.json, so the crew's window holds whatever the user set for his own sessions.
-  return { crossSessionInbound: 'accept', ...(contextTokens ? { autoCompactWindow: contextTokens } : {}), hooks: { UserPromptSubmit: hook('prompt'), Stop: hook('stop', Math.max(15, stopTimeoutSeconds)), StopFailure: hook('stop-failure') } };
+  // A --settings file wins over ~/.claude/settings.json, so the crew's window holds whatever the user set for their own sessions.
+  return { crossSessionInbound: 'accept', statusLine: statusLine(), ...(contextTokens ? { autoCompactWindow: contextTokens } : {}), hooks: { UserPromptSubmit: hook('prompt'), Stop: hook('stop', Math.max(15, stopTimeoutSeconds)), StopFailure: hook('stop-failure') } };
 }
 
 /** The crew member part only Claude crew members get. */
-export function claudeMemberNotes(id: string, amigoAddress: string | undefined): string {
+export function claudeMemberNotes(id: string, mateAddress: string | undefined): string {
   const lines = [
-    `## Your session\n\nYou are the Claude Code session \`${memberName(id)}\`, open in a terminal tab the user can see and type in. Your session stays open after each turn: amigo or the user may send you more.`,
+    `## Your session\n\nYou are the Claude Code session \`${memberName(id)}\`, open in a terminal tab the user can see and type in. Your session stays open after each turn: mate or the user may send you more.`,
   ];
-  if (amigoAddress) {
-    lines.push(`When a turn ends (done, blocked or a question), first message amigo, the session that started you: ${send(amigoAddress)}, just carry on. Then end with your STATUS line.`);
+  if (mateAddress) {
+    lines.push(`When a turn ends (done, blocked or a question), first message mate, the session that started you: ${send(mateAddress)}, just carry on. Then end with your STATUS line.`);
   }
   return lines.join('\n\n');
 }
 
-// ---------- the Stop hook's check that the crew member reported to amigo ----------
+// ---------- the Stop hook's check that the crew member reported to mate ----------
 
 interface TranscriptEntry {
   type?: string;
@@ -123,8 +126,8 @@ interface TranscriptEntry {
   message?: { content?: unknown };
 }
 
-/** Did the latest turn (everything after the last real prompt) send a message to amigo's address? */
-export function turnMessagedAmigo(jsonl: string, amigoAddress: string): boolean {
+/** Did the latest turn (everything after the last real prompt) send a message to mate's address? */
+export function turnMessagedMate(jsonl: string, mateAddress: string): boolean {
   const entries: TranscriptEntry[] = [];
   for (const line of jsonl.split('\n')) {
     if (!line.trim()) continue;
@@ -138,16 +141,16 @@ export function turnMessagedAmigo(jsonl: string, amigoAddress: string): boolean 
     const e = entries[i]!;
     const content = e.message?.content;
     const parts: { type?: string; name?: string; input?: { to?: unknown } }[] = Array.isArray(content) ? content : typeof content === 'string' ? [{ type: 'text' }] : [];
-    if (e.type === 'assistant' && parts.some((p) => p.type === 'tool_use' && p.name === 'SendMessage' && p.input?.to === amigoAddress)) return true;
+    if (e.type === 'assistant' && parts.some((p) => p.type === 'tool_use' && p.name === 'SendMessage' && p.input?.to === mateAddress)) return true;
     if (e.type === 'user' && !e.isMeta && parts.length > 0 && parts.some((p) => p.type !== 'tool_result')) return false;
   }
   return false;
 }
 
-export function transcriptMessagedAmigo(path: string | undefined, amigoAddress: string): boolean {
+export function transcriptMessagedMate(path: string | undefined, mateAddress: string): boolean {
   if (!path) return true;
   try {
-    return turnMessagedAmigo(readFileSync(path, 'utf8'), amigoAddress);
+    return turnMessagedMate(readFileSync(path, 'utf8'), mateAddress);
   } catch {
     return true; // an unreadable transcript must not trap the crew member
   }
@@ -158,10 +161,10 @@ const send = (to: string): string =>
 const STATUS_LINE = 'end your final message with one line: STATUS: done|blocked|question - <one-line summary>';
 
 /** Why the Stop hook sends the crew member back: only what its turn was missing. */
-export function reportReason(messaged: boolean, hasStatus: boolean, amigoAddress = ''): string {
-  if (!messaged && !hasStatus) return `Before stopping: (1) ${send(amigoAddress)}, just stop. (2) Then ${STATUS_LINE}.`;
-  if (!messaged) return `Before stopping, ${send(amigoAddress)}, just stop. Then end with your STATUS line again.`;
-  return `Before stopping, ${STATUS_LINE} (your message to amigo already went out; do not send it again).`;
+export function reportReason(messaged: boolean, hasStatus: boolean, mateAddress = ''): string {
+  if (!messaged && !hasStatus) return `Before stopping: (1) ${send(mateAddress)}, just stop. (2) Then ${STATUS_LINE}.`;
+  if (!messaged) return `Before stopping, ${send(mateAddress)}, just stop. Then end with your STATUS line again.`;
+  return `Before stopping, ${STATUS_LINE} (your message to mate already went out; do not send it again).`;
 }
 
 // ---------- workspace trust ----------
@@ -186,16 +189,16 @@ const pathForms = (p: string): string[] => {
 };
 
 /**
- * ~/.claude.json, or AMIGO_CLAUDE_JSON. With AMIGO_HOME in the temp folder (tests) the override is required,
+ * ~/.claude.json, or MATE_CLAUDE_JSON. With MATE_HOME in the temp folder (tests) the override is required,
  * so a test can never write the user's real file.
  */
 export function claudeJsonPath(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.AMIGO_CLAUDE_JSON) return env.AMIGO_CLAUDE_JSON;
+  if (env.MATE_CLAUDE_JSON) return env.MATE_CLAUDE_JSON;
   const temps = pathForms(os.tmpdir()).map((t) => t.toLowerCase());
   // Whole folder names only: C:\Temp2 is not in C:\Temp. A drive root (C:\, /) already ends in a separator.
   const inside = (h: string, t: string) => h === t || h.startsWith(t.endsWith(sep) ? t : t + sep);
-  if (env.AMIGO_HOME && pathForms(env.AMIGO_HOME).some((h) => temps.some((t) => inside(h.toLowerCase(), t)))) {
-    throw new Error('AMIGO_HOME is in the temp folder but AMIGO_CLAUDE_JSON is not set; refusing to touch the real ~/.claude.json');
+  if (env.MATE_HOME && pathForms(env.MATE_HOME).some((h) => temps.some((t) => inside(h.toLowerCase(), t)))) {
+    throw new Error('MATE_HOME is in the temp folder but MATE_CLAUDE_JSON is not set; refusing to touch the real ~/.claude.json');
   }
   return join(os.homedir(), '.claude.json');
 }
@@ -253,12 +256,12 @@ function editClaudeJson(change: (c: Record<string, unknown>) => Record<string, u
       writeJsonAtomic(file, next);
       sleepSync(200);
     }
-    if (change(readClaudeJson(file)) !== null) process.stderr.write(`amigo: warning: another Claude session keeps rewriting ${file}; a crew member may show the trust dialog\n`);
+    if (change(readClaudeJson(file)) !== null) process.stderr.write(`mate: warning: another Claude session keeps rewriting ${file}; a crew member may show the trust dialog\n`);
   });
   return true;
 }
 
-/** Mark a crew member's folder trusted so its session opens without the workspace trust dialog. True when amigo added the trust. */
+/** Mark a crew member's folder trusted so its session opens without the workspace trust dialog. True when mate added the trust. */
 export function trustFolder(dir: string, env: NodeJS.ProcessEnv = process.env): boolean {
   return editClaudeJson((c) => mergeTrust(c, dir), env);
 }

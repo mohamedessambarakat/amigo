@@ -21,14 +21,14 @@ function seed(env: NodeJS.ProcessEnv, id: string, patch: Partial<Task> = {}): vo
 }
 
 describe('crew members cannot reach managing commands by blanking their environment', () => {
-  const blanked = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, AMIGO_TASK: '', CLAUDE_PID: '', CLAUDE_CODE_SESSION_ID: '' });
+  const blanked = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, MATE_TASK: '', CLAUDE_PID: '', CLAUDE_CODE_SESSION_ID: '' });
 
-  it('an empty AMIGO_TASK still counts as a crew member', () => {
+  it('an empty MATE_TASK still counts as a crew member', () => {
     const { dir, env } = makeHome();
     try {
-      const r = cli(blanked(env), ['merge', '7', '--boss', '--allow-red', 'ci']);
+      const r = cli(blanked(env), ['merge', '7', '--approved', '--allow-red', 'ci']);
       assert.notEqual(r.code, 0);
-      assert.match(r.err, /running inside a crew member's session: only amigo can merge/);
+      assert.match(r.err, /running inside a crew member's session: only mate can merge/);
     } finally {
       cleanup(dir);
     }
@@ -38,20 +38,20 @@ describe('crew members cannot reach managing commands by blanking their environm
     const { dir, env } = makeHome();
     try {
       const scratchId = idFrom(cli(env, ['spawn', '--scratch'], 'Title: Held\nMODE:hold').out);
-      const scratch = join(env.AMIGO_HOME as string, 'state', 'scratch', scratchId);
+      const scratch = join(env.MATE_HOME as string, 'state', 'scratch', scratchId);
       mkdirSync(scratch, { recursive: true });
       const worktree = join(dir, 'elsewhere', 'wt');
       mkdirSync(worktree, { recursive: true });
       seed(env, '9-leased', { worktree, repo: join(dir, 'repo'), branch: 'fix/x' });
-      const slot = join(env.AMIGO_HOME as string, 'state', 'worktrees', 'slot-1', 'deep');
+      const slot = join(env.MATE_HOME as string, 'state', 'worktrees', 'slot-1', 'deep');
       mkdirSync(slot, { recursive: true });
       for (const cwd of [scratch, worktree, slot]) {
-        const r = cli(env, ['merge', '7', '--boss', '--allow-red', 'ci'], undefined, cwd);
+        const r = cli(env, ['merge', '7', '--approved', '--allow-red', 'ci'], undefined, cwd);
         assert.notEqual(r.code, 0, cwd);
-        assert.match(r.err, /running inside (crew member \S+|a crew member's session): only amigo can merge/, cwd);
+        assert.match(r.err, /running inside (crew member \S+|a crew member's session): only mate can merge/, cwd);
       }
-      // The Boss at a plain terminal elsewhere is never locked out.
-      assert.doesNotMatch(cli(env, ['merge', '7', '--boss'], undefined, dir).err, /crew member's session/);
+      // The user at a plain terminal elsewhere is never locked out.
+      assert.doesNotMatch(cli(env, ['merge', '7', '--approved'], undefined, dir).err, /crew member's session/);
     } finally {
       releaseHeld(env);
       cleanup(dir);
@@ -62,13 +62,13 @@ describe('crew members cannot reach managing commands by blanking their environm
     const { dir, env } = makeHome();
     try {
       const scratchId = idFrom(cli(env, ['spawn', '--scratch'], 'Title: Held\nMODE:hold').out);
-      const scratch = join(env.AMIGO_HOME as string, 'state', 'scratch', scratchId);
+      const scratch = join(env.MATE_HOME as string, 'state', 'scratch', scratchId);
       mkdirSync(scratch, { recursive: true });
       const asks: [string[], RegExp][] = [
-        [['answer', 'item', '--release'], /only amigo can record the Boss's answer/],
-        [['hold', 'item', '--reason', 'x'], /only amigo can hold work for the Boss/],
-        [['backlog', 'add', 'x'], /only amigo can change or read the backlog/],
-        [['complete', scratchId, 'other-item'], /you may only run "complete|only amigo can complete/],
+        [['answer', 'item', '--release'], /only mate can record the user's answer/],
+        [['hold', 'item', '--reason', 'x'], /only mate can hold work for the user/],
+        [['backlog', 'add', 'x'], /only mate can change or read the backlog/],
+        [['complete', scratchId, 'other-item'], /you may only run "complete|only mate can complete/],
       ];
       for (const [args, why] of asks) {
         const blank = cli(blanked(env), args);
@@ -79,7 +79,7 @@ describe('crew members cannot reach managing commands by blanking their environm
         assert.match(folder.err, /running inside (crew member \S+|a crew member's session)/, `${args.join(' ')} from a crew folder`);
       }
       // A crew member named by its variable keeps the one thing it may do: attest its own empty inventory.
-      assert.doesNotMatch(cli({ ...env, AMIGO_TASK: scratchId }, ['complete', scratchId, '--none']).err, /you may only run/);
+      assert.doesNotMatch(cli({ ...env, MATE_TASK: scratchId }, ['complete', scratchId, '--none']).err, /you may only run/);
     } finally {
       releaseHeld(env);
       cleanup(dir);
@@ -89,7 +89,7 @@ describe('crew members cannot reach managing commands by blanking their environm
   it('rotate is a managing command', () => {
     const { dir, env } = makeHome();
     try {
-      assert.match(cli({ ...env, AMIGO_TASK: 'x' }, ['rotate']).err, /only amigo can rotate/);
+      assert.match(cli({ ...env, MATE_TASK: 'x' }, ['rotate']).err, /only mate can rotate/);
     } finally {
       cleanup(dir);
     }
@@ -103,13 +103,13 @@ function prProject(extra: NodeJS.ProcessEnv = {}, mode = 'direct-PR') {
   const prFile = join(dir, 'pr.json');
   const repo = makeRepo(join(dir, 'repo'));
   const bare = addOrigin(dir, repo);
-  const env: NodeJS.ProcessEnv = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, AMIGO_MERGE_RETRY_MS: '50', ...extra };
+  const env: NodeJS.ProcessEnv = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, MATE_MERGE_RETRY_MS: '50', ...extra };
   const source = githubSource(bare);
   assert.equal(cli(env, ['add', source, '--name', 'repo', '--mode', mode, '--yolo']).code, 0);
   return { dir, env, prFile, bare, source, clone: cloneOf(env, 'repo') };
 }
 
-const BRIEF = "Title: Write the file\n## Boss's intent\nwrite the member output file\n## amigo spec\nKeep it to one file.\n";
+const BRIEF = "Title: Write the file\n## Intent\nwrite the member output file\n## mate spec\nKeep it to one file.\n";
 const BRANCH = 'feat/write-the-file';
 const openPr = (head: string, more: object = {}): string =>
   JSON.stringify({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: head, headRefName: BRANCH, baseRefName: 'main', baseRefOid: 'b'.repeat(40), statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-11-22T10:00:00Z' }], ...more });
@@ -162,8 +162,8 @@ describe('a PR is tied to the task that reported it', () => {
       assert.notEqual(r.code, 0);
       assert.match(r.err, new RegExp(`its head moved from ${accepted} to ${moved} after .*done was accepted.*report done again`));
       assert.equal(ghCalls(join(p.dir, 'gh.log')).find((c) => c.args[1] === 'merge'), undefined, 'gh pr merge never ran');
-      // Naming another head than the accepted one is the Boss's call: yolo may not.
-      assert.match(cli(p.env, ['merge', id, '--expected-head', moved]).err, /--expected-head names a head other than the accepted one.*needs a current, explicit instruction from the Boss/);
+      // Naming another head than the accepted one is the user's call: yolo may not.
+      assert.match(cli(p.env, ['merge', id, '--expected-head', moved]).err, /--expected-head names a head other than the accepted one.*needs a current, explicit instruction from the user/);
       assert.equal(ghCalls(join(p.dir, 'gh.log')).find((c) => c.args[1] === 'merge'), undefined);
       // The accepted head merges.
       writeFileSync(p.prFile, openPr(accepted));
@@ -178,10 +178,10 @@ describe('a PR is tied to the task that reported it', () => {
     try {
       const unpushed = idFrom(cli(p.env, ['spawn', '--project', 'repo'], 'Title: Unpushed\nMODE:nopush').out);
       assert.equal((await waitFor(unpushed, p.env, ['done', 'blocked', 'failed'])).status, 'blocked');
-      assert.match(cli(p.env, ['merge', unpushed, '--boss', '--pr', 'https://github.com/other/repo/pull/7', '--expected-head', 'a'.repeat(40)]).err, /pull request of other\/repo, not of repo's repository example\/repo/);
+      assert.match(cli(p.env, ['merge', unpushed, '--approved', '--pr', 'https://github.com/other/repo/pull/7', '--expected-head', 'a'.repeat(40)]).err, /pull request of other\/repo, not of repo's repository example\/repo/);
       writeFileSync(p.prFile, openPr('a'.repeat(40), { headRefName: 'evil/branch' }));
-      assert.match(cli(p.env, ['merge', unpushed, '--boss', '--pr', 'https://github.com/example/repo/pull/7', '--expected-head', 'a'.repeat(40)]).err, /head branch is evil\/branch, not this task's branch/);
-      assert.match(cli(p.env, ['merge', unpushed, '--boss', '--pr', 'https://github.com/example/repo/pull/7']).err, /no accepted PR head/);
+      assert.match(cli(p.env, ['merge', unpushed, '--approved', '--pr', 'https://github.com/example/repo/pull/7', '--expected-head', 'a'.repeat(40)]).err, /head branch is evil\/branch, not this task's branch/);
+      assert.match(cli(p.env, ['merge', unpushed, '--approved', '--pr', 'https://github.com/example/repo/pull/7']).err, /no accepted PR head/);
     } finally {
       cleanup(p.dir);
     }
@@ -204,7 +204,7 @@ describe('a no-mistakes done is judged against the PR the pipeline pushed', () =
       assert.notEqual(live, local, 'the pipeline pushed a commit this worktree does not have');
       assert.equal(t.prHead, live, 'the live PR head is what was accepted, never the old local HEAD');
       // A yolo self-merge needs the pipeline's passed run for the head it merges.
-      const merged = cli({ ...p.env, AMIGO_NO_MISTAKES: join(codeRoot, 'test', 'fake-no-mistakes.mjs'), FAKE_NM_STATE: 'up', FAKE_NM_RUN: `${BRANCH}|https://github.com/example/repo/pull/7` }, ['merge', id]);
+      const merged = cli({ ...p.env, MATE_NO_MISTAKES: join(codeRoot, 'test', 'fake-no-mistakes.mjs'), FAKE_NM_STATE: 'up', FAKE_NM_RUN: `${BRANCH}|https://github.com/example/repo/pull/7` }, ['merge', id]);
       assert.equal(merged.code, 0, merged.err);
       assert.equal(getTask(id, p.env)?.merge?.head, live);
     } finally {
@@ -241,7 +241,7 @@ describe('a no-mistakes pipeline rebase moves the PR head off the worktree HEAD'
 
   /** A no-mistakes project with an accepted done; the PR's head is whatever the pushed branch holds. */
   async function accepted() {
-    const p = prProject({ AMIGO_NO_MISTAKES: fakeNm, FAKE_NM_STATE: 'up' }, 'no-mistakes');
+    const p = prProject({ MATE_NO_MISTAKES: fakeNm, FAKE_NM_STATE: 'up' }, 'no-mistakes');
     writeFileSync(p.prFile, JSON.stringify({ ...JSON.parse(openPr('x')), headRefOid: undefined }));
     const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], NM).out);
     const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
@@ -333,7 +333,7 @@ describe('a no-mistakes pipeline rebase moves the PR head off the worktree HEAD'
       const live = rebase(p, 'drop');
       const r = cli(p.env, ['report', 'done', DONE, '--task', id]);
       assert.notEqual(r.code, 0);
-      assert.match(r.err, new RegExp(`done refused: .*${live.slice(0, 12)}.*missing changes from your HEAD.*the Boss looks`));
+      assert.match(r.err, new RegExp(`done refused: .*${live.slice(0, 12)}.*missing changes from your HEAD.*the user looks`));
       assert.doesNotMatch(r.err, /git checkout --detach/, 'detaching would make a head that lost the crew member\'s work the accepted one');
       const vouched = cli({ ...p.env, FAKE_NM_RUN: `${BRANCH}|${URL}`, FAKE_NM_RUN_MODE: 'table' }, ['report', 'done', DONE, '--task', id]);
       assert.notEqual(vouched.code, 0, 'no-mistakes vouching for that head does not outweigh lost changes');
@@ -351,7 +351,7 @@ describe('a no-mistakes pipeline rebase moves the PR head off the worktree HEAD'
       const nm = (more: NodeJS.ProcessEnv) => cli({ ...p.env, ...more }, ['report', 'done', DONE, '--task', id]);
       const other = nm({ FAKE_NM_RUN: `${BRANCH}|${URL}`, FAKE_NM_NESTED: '1' }); // the run's own head_sha is another head; the live one sits in a nested block
       assert.notEqual(other.code, 0);
-      assert.match(other.err, /pushed another head.*[Ss]omething other than the pipeline moved the branch.*the Boss/);
+      assert.match(other.err, /pushed another head.*[Ss]omething other than the pipeline moved the branch.*the user/);
       assert.doesNotMatch(other.err, /git checkout --detach/);
       const none = nm({ FAKE_NM_RUN: `other/branch|${URL}` });
       assert.match(none.err, /reports no run of feat\/write-the-file for this PR.*[Ss]omething other than the pipeline moved the branch/);
@@ -596,7 +596,7 @@ describe('a close taken over never tears out a slot that is no longer the task\'
       // The first close returned the slot and was killed before it recorded that; the pool leased the slot to another task, now on its own branch.
       git(done.worktree as string, 'checkout', '-q', '-b', 'fix/another-task');
       const dead = deadPid();
-      const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
+      const file = join(p.env.MATE_HOME as string, 'state', 'tasks', id, 'task.json');
       writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: dead, started: null, previous: 'done' } }));
       const r = cli(p.env, ['close', id]);
       assert.equal(r.code, 0, r.err);
@@ -663,7 +663,7 @@ describe('a crew member found by its folder reports only its own task', () => {
     try {
       const own = idFrom(cli(env, ['spawn', '--scratch'], 'Title: Mine\nMODE:hold').out);
       const other = idFrom(cli(env, ['spawn', '--scratch'], 'Title: Other\nMODE:hold').out);
-      const folder = join(env.AMIGO_HOME as string, 'state', 'scratch', own);
+      const folder = join(env.MATE_HOME as string, 'state', 'scratch', own);
       mkdirSync(folder, { recursive: true });
       const r = cli(env, ['report', 'done', 'x', '--task', other], undefined, folder);
       assert.notEqual(r.code, 0);
@@ -696,11 +696,11 @@ describe('a taken-over close and a detached worktree', () => {
       git(p.clone, 'fetch', '-q', 'origin');
       // The slot went on to another task, which detached at that newer main commit.
       git(wt, 'checkout', '-q', '--detach', newer);
-      const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
+      const file = join(p.env.MATE_HOME as string, 'state', 'tasks', id, 'task.json');
       writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: deadPid(), started: null, previous: 'done' } }));
       const r = cli(p.env, ['close', id]);
       assert.equal(r.code, 0, r.err);
-      assert.match(r.out, /Warning: .*detached at [0-9a-f]{12}.*not this task's.*The Boss should check/);
+      assert.match(r.out, /Warning: .*detached at [0-9a-f]{12}.*not this task's.*The user should check/);
       assert.doesNotMatch(r.out, /--force/);
       assert.equal(ghCalls(join(p.dir, 'treehouse.log')).filter((c) => c.args[0] === 'return').length, 0, 'treehouse return never ran');
       assert.equal(git(wt, 'rev-parse', 'HEAD').trim(), newer);
@@ -721,7 +721,7 @@ describe('a taken-over close and a detached worktree', () => {
       git(p.clone, 'push', '-q', 'origin', `${other}:refs/heads/fix/other-task`);
       for (const at of [other, git(p.clone, 'rev-parse', 'origin/main').trim()]) {
         git(wt, 'checkout', '-q', '--detach', at);
-        const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
+        const file = join(p.env.MATE_HOME as string, 'state', 'tasks', id, 'task.json');
         writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: deadPid(), started: null, previous: 'done' } }));
         const r = cli(p.env, ['close', id]);
         assert.equal(r.code, 0, r.err);
@@ -738,7 +738,7 @@ describe('a taken-over close and a detached worktree', () => {
   });
 
   const closingByDeadCloser = (p: { env: NodeJS.ProcessEnv }, id: string) => {
-    const file = join(p.env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json');
+    const file = join(p.env.MATE_HOME as string, 'state', 'tasks', id, 'task.json');
     writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'closing', closer: { pid: deadPid(), started: null, previous: 'done' } }));
   };
   const returns = (p: { dir: string }) => ghCalls(join(p.dir, 'treehouse.log')).filter((c) => c.args[0] === 'return').length;
@@ -774,7 +774,7 @@ describe('a taken-over close and a detached worktree', () => {
       closingByDeadCloser(p, id);
       const r = cli(p.env, ['close', id]);
       assert.equal(r.code, 0, r.err);
-      assert.match(r.out, new RegExp(`Warning: .*detached at ${extra.slice(0, 12)}.*not this task's.*The Boss should check`));
+      assert.match(r.out, new RegExp(`Warning: .*detached at ${extra.slice(0, 12)}.*not this task's.*The user should check`));
       assert.doesNotMatch(r.out, /treehouse return --force/);
       assert.equal(returns(p), 0);
       assert.equal(git(wt, 'rev-parse', 'HEAD').trim(), extra, 'the commit is untouched');
@@ -792,7 +792,7 @@ describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run f
 
   /** A yolo no-mistakes project with an accepted done. Merges run with `run` (the fake's environment) on top of it. */
   async function ready(mode = 'no-mistakes') {
-    const p = prProject({ AMIGO_NO_MISTAKES: fakeNm, FAKE_NM_STATE: 'up' }, mode);
+    const p = prProject({ MATE_NO_MISTAKES: fakeNm, FAKE_NM_STATE: 'up' }, mode);
     writeFileSync(p.prFile, JSON.stringify({ ...JSON.parse(openPr('x')), headRefOid: undefined }));
     const id = idFrom(cli(p.env, ['spawn', '--project', 'repo'], mode === 'no-mistakes' ? NM : BRIEF).out);
     const t = await waitFor(id, p.env, ['done', 'blocked', 'failed']);
@@ -800,7 +800,7 @@ describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run f
     return { p, id, head: git(p.bare, 'rev-parse', BRANCH).trim() };
   }
   const merge = (p: { env: NodeJS.ProcessEnv }, id: string, more: NodeJS.ProcessEnv, ...args: string[]) => cli({ ...p.env, ...more }, ['merge', id, ...args]);
-  const REFUSED = /refusing a yolo self-merge of .*: .*Ask the Boss; if the Boss says "merge it", run `amigo merge .* --boss`\. Nothing was merged\./s;
+  const REFUSED = /refusing a yolo self-merge of .*: .*Ask the user; if the user says "merge it", run `mate merge .* --approved`\. Nothing was merged\./s;
   const nothingMerged = (p: { env: NodeJS.ProcessEnv; dir: string }, id: string) => {
     assert.equal(getTask(id, p.env)?.merge, undefined, 'nothing was recorded');
     assert.equal(ghCalls(join(p.dir, 'gh.log')).find((c) => c.args[1] === 'merge'), undefined, 'gh pr merge never ran');
@@ -849,7 +849,7 @@ describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run f
       assert.notEqual(unreadable.code, 0);
       assert.match(unreadable.err, REFUSED);
       assert.match(unreadable.err, /no-mistakes axi status failed: error: repo not initialized/);
-      const missing = merge(p, id, { AMIGO_NO_MISTAKES: join(p.dir, 'not-installed.mjs'), FAKE_NM_RUN: RUN });
+      const missing = merge(p, id, { MATE_NO_MISTAKES: join(p.dir, 'not-installed.mjs'), FAKE_NM_RUN: RUN });
       assert.match(missing.err, REFUSED);
       assert.match(missing.err, /no-mistakes could not be run in the worktree/);
       nothingMerged(p, id);
@@ -858,7 +858,7 @@ describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run f
     }
   });
 
-  it('refuses a run that did not pass cleanly, or whose status amigo cannot read (no status line, no steps table, no outcome), in either status shape', async () => {
+  it('refuses a run that did not pass cleanly, or whose status mate cannot read (no status line, no steps table, no outcome), in either status shape', async () => {
     const { p, id } = await ready();
     try {
       const running = { FAKE_NM_RUN_STATUS: 'running', FAKE_NM_OUTCOME: 'none' };
@@ -914,12 +914,12 @@ describe('a yolo self-merge of a no-mistakes build needs a passed pipeline run f
     }
   });
 
-  it('--boss bypasses the gate, even with no run and unreadable status', async () => {
+  it('--approved bypasses the gate, even with no run and unreadable status', async () => {
     const { p, id, head } = await ready();
     try {
-      const r = merge(p, id, {}, '--boss');
+      const r = merge(p, id, {}, '--approved');
       assert.equal(r.code, 0, r.err);
-      assert.equal(getTask(id, p.env)?.merge?.authority, 'boss');
+      assert.equal(getTask(id, p.env)?.merge?.authority, 'user');
       assert.equal(getTask(id, p.env)?.merge?.head, head);
     } finally {
       cleanup(p.dir);

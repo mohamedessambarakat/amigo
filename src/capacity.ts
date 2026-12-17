@@ -40,10 +40,10 @@ function sampledLoad(ms = 250): number {
   return total > 0 ? ((total - (b.idle - a.idle)) / total) * os.cpus().length : 0;
 }
 
-/** This machine's readings. AMIGO_FREE_MB, AMIGO_LOAD1, AMIGO_CORES and AMIGO_DISK_FREE_MB stand in for a probe (tests). */
+/** This machine's readings. MATE_FREE_MB, MATE_LOAD1, MATE_CORES and MATE_DISK_FREE_MB stand in for a probe (tests). */
 export function readVitals(env: NodeJS.ProcessEnv = process.env): Vitals {
-  const cores = envNum(env, 'AMIGO_CORES') ?? os.availableParallelism();
-  let load1 = envNum(env, 'AMIGO_LOAD1');
+  const cores = envNum(env, 'MATE_CORES') ?? os.availableParallelism();
+  let load1 = envNum(env, 'MATE_LOAD1');
   let load5 = load1;
   if (load1 === null) {
     if (process.platform === 'win32') {
@@ -52,7 +52,7 @@ export function readVitals(env: NodeJS.ProcessEnv = process.env): Vitals {
       [load1, load5] = os.loadavg() as [number, number];
     }
   }
-  let diskFreeMb = envNum(env, 'AMIGO_DISK_FREE_MB');
+  let diskFreeMb = envNum(env, 'MATE_DISK_FREE_MB');
   if (diskFreeMb === null) {
     try {
       const s = statfsSync(existsSync(home(env)) ? home(env) : os.homedir());
@@ -146,7 +146,7 @@ export function projectCapacityProblem(config: Config, project: string, tasks: T
   return holders.length >= cap ? `${project} is at its capacity of ${cap} (held by ${holders.join(', ')})` : null;
 }
 
-/** `amigo capacity`: one machine-readable line, then a short summary. */
+/** `mate capacity`: one machine-readable line, then a short summary. */
 export function capacityReport(tasks: Task[], env: NodeJS.ProcessEnv = process.env): string {
   const { laneCapacity: lane, projectCapacity } = loadConfig(env);
   const v = readVitals(env);

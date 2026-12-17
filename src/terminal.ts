@@ -1,3 +1,4 @@
+import { sleepSync } from './fsx.ts';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,10 +9,10 @@ import { home, stateDir } from './paths.ts';
 import { killTree, run, type RunResult } from './proc.ts';
 
 /**
- * The terminal backend: every terminal action amigo takes goes through one TerminalBackend. There are two: the herdr desktop app
+ * The terminal backend: every terminal action mate takes goes through one TerminalBackend. There are two: the herdr desktop app
  * (`herdr-app`, driven through `herdr-app do` and herdr-core's `hc`), and `test`, a fake for the test suite that runs a crew
- * member's command as a detached process. amigo runs only inside herdr-app: started anywhere else it refuses (see
- * terminalBackend). AMIGO_TERMINAL is internal: `test` selects the fake, and `herdr-app` is carried into crew member tabs so
+ * member's command as a detached process. mate runs only inside herdr-app: started anywhere else it refuses (see
+ * terminalBackend). MATE_TERMINAL is internal: `test` selects the fake, and `herdr-app` is carried into crew member tabs so
  * they do not detect the app again.
  */
 export type BackendName = 'herdr-app' | 'test';
@@ -33,20 +34,20 @@ export interface Endpoint {
 
 /**
  * live: the terminal runs. finished: its program ended but the terminal is still known. absent: no such terminal. foreign: the
- * terminal exists but carries another task's (or another home's) labels, so amigo never types into it or closes it. unreadable:
+ * terminal exists but carries another task's (or another home's) labels, so mate never types into it or closes it. unreadable:
  * the backend did not answer.
  */
 export type Liveness = 'live' | 'finished' | 'absent' | 'foreign' | 'unreadable';
 /** busy: the agent in the terminal is working on a turn. idle: it settled. unknown: no agent status is reported. */
 export type Busy = 'busy' | 'idle' | 'unknown';
-/** How long an agent's status word must stand before amigo types into it: see EndpointState.input. */
+/** How long an agent's status word must stand before mate types into it: see EndpointState.input. */
 export const AGENT_SETTLE_MS = 3000;
 /**
  * Whether typed input reaches the agent now. ready: its status word (working, idle, done or error) has stood for
  * AGENT_SETTLE_MS. settling: it said that word only a moment ago; Claude Code says idle, or briefly working, while it still
  * starts. dialog: it waits on a dialog (a permission or a question), which hc does not type into. no-status: the terminal
  * reports no agent status: its shell or an agent still starting, where text typed in is lost or left unsent and hc send waits
- * for the busy starting screen to go quiet, past amigo's timeout; or an agent herdr-app never recognises, which never says
+ * for the busy starting screen to go quiet, past mate's timeout; or an agent herdr-app never recognises, which never says
  * more. The caller tells these two apart by how long ago the crew member started. Measured on herdr-app 0.1.16 with hc 0.1.21.
  */
 export type InputState = 'ready' | 'settling' | 'dialog' | 'no-status';
@@ -71,7 +72,7 @@ export interface Placement {
   label: string;
   /** A crew member with its own worktree gets a space of its own, which herdr-app closes when the crew member's tab does. */
   ownSpace: boolean;
-  /** Otherwise a tab in the first of these spaces that still exists (the reviewed crew member's, then amigo's); none left means a new space. */
+  /** Otherwise a tab in the first of these spaces that still exists (the reviewed crew member's, then mate's); none left means a new space. */
   spaces: string[];
 }
 
@@ -96,11 +97,11 @@ export interface OpenRequest {
   remoteArgv?: string[];
 }
 
-/** Every terminal action amigo takes. */
+/** Every terminal action mate takes. */
 export interface TerminalBackend {
   readonly name: BackendName;
-  /** The space amigo itself runs in, where crew members without a worktree open. Null when it is not known. */
-  amigoSpace(): string | null;
+  /** The space mate itself runs in, where crew members without a worktree open. Null when it is not known. */
+  mateSpace(): string | null;
   /** Open a crew member's terminal running req.argv. Throws with the backend's own message when it cannot. */
   open(req: OpenRequest): Endpoint;
   /** Type one line into the endpoint and submit it. Throws unless the endpoint is this task's and live. */
@@ -117,28 +118,28 @@ export interface TerminalBackend {
 
 export type Runner = (cmd: string, args: string[]) => RunResult;
 
-/** How long a herdr-app or hc command may take before amigo gives up on it: a hung herdr must not hang amigo. */
+/** How long a herdr-app or hc command may take before mate gives up on it: a hung herdr must not hang mate. */
 export const HERDR_TIMEOUT_MS = 3000;
 /**
- * hc routes by these variables: inherited from amigo's own terminal they would wrap every message amigo sends as coming
+ * hc routes by these variables: inherited from mate's own terminal they would wrap every message mate sends as coming
  * from that terminal (<hc from="tNN">), and HC_SOCKET could point at another core. herdr-app and hc never get them.
  */
 export const HC_ROUTING_ENV = ['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'HC_SCOPE', 'HC_SOCKET'] as const;
 const quickRun: Runner = (cmd, args) => run(cmd, args, { timeoutMs: HERDR_TIMEOUT_MS, unset: HC_ROUTING_ENV });
 
 /**
- * The program that runs hc: AMIGO_HC (a path or command name; a .js/.mjs script runs through Node: the tests' fake hc), else `hc`.
+ * The program that runs hc: MATE_HC (a path or command name; a .js/.mjs script runs through Node: the tests' fake hc), else `hc`.
  * Returns the file and the arguments that go before hc's own.
  */
 export function hcInvocation(env: NodeJS.ProcessEnv = process.env): { file: string; pre: string[] } {
-  const set = env.AMIGO_HC?.trim();
+  const set = env.MATE_HC?.trim();
   if (!set) return { file: 'hc', pre: [] };
   return /\.(m?js)$/i.test(set) ? { file: process.execPath, pre: [set] } : { file: set, pre: [] };
 }
 
-/** quickRun, with AMIGO_HC standing in for the hc program when it is set. */
+/** quickRun, with MATE_HC standing in for the hc program when it is set. */
 function runnerFor(env: NodeJS.ProcessEnv): Runner {
-  if (!env.AMIGO_HC?.trim()) return quickRun;
+  if (!env.MATE_HC?.trim()) return quickRun;
   const { file, pre } = hcInvocation(env);
   return (cmd, args) => (cmd === 'hc' ? quickRun(file, [...pre, ...args]) : quickRun(cmd, args));
 }
@@ -148,25 +149,25 @@ const warnLine = (line: string): void => {
 };
 
 /** The labels that tie a terminal to a task of this home, so a recorded address never steers input into someone else's terminal. */
-export const TASK_LABEL = 'amigo.task';
-export const HOME_LABEL = 'amigo.home';
+export const TASK_LABEL = 'mate.task';
+export const HOME_LABEL = 'mate.home';
 
 /** A short tag for this home: two homes (a test home and the real one) may hold the same task id. */
 export function homeTag(env: NodeJS.ProcessEnv): string {
-  return `amigo-${createHash('sha256').update(home(env)).digest('hex').slice(0, 8)}`;
+  return `mate-${createHash('sha256').update(home(env)).digest('hex').slice(0, 8)}`;
 }
 
-const REFUSAL = 'amigo runs only inside the herdr desktop app (herdr-app). Open a terminal in herdr-app and start amigo there';
+const REFUSAL = 'mate runs only inside the herdr desktop app (herdr-app). Open a terminal in herdr-app and start mate there';
 
 /**
- * The backend for this process. AMIGO_TERMINAL=test is the fake; a carried herdr-app is trusted (a crew member's tab is a
- * herdr-app terminal); otherwise this process must run inside a herdr-app terminal, or amigo refuses with the reason.
+ * The backend for this process. MATE_TERMINAL=test is the fake; a carried herdr-app is trusted (a crew member's tab is a
+ * herdr-app terminal); otherwise this process must run inside a herdr-app terminal, or mate refuses with the reason.
  */
 export function terminalBackend(env: NodeJS.ProcessEnv, opts: { runner?: Runner; platform?: NodeJS.Platform; insideApp?: (id: string) => boolean; warn?: (line: string) => void; now?: () => number } = {}): TerminalBackend {
-  if (env.AMIGO_TERMINAL === 'test') return testBackend(env);
+  if (env.MATE_TERMINAL === 'test') return testBackend(env);
   const runner = opts.runner ?? runnerFor(env);
   const warn = opts.warn ?? warnLine;
-  if (env.AMIGO_TERMINAL !== 'herdr-app') {
+  if (env.MATE_TERMINAL !== 'herdr-app') {
     const why: string[] = [];
     const inside = opts.insideApp ?? ((id: string) => insideAppTerminal(id, runner, process.pid, opts.platform ?? process.platform, (w) => why.push(w)));
     if (!env.HC_TERMINAL_ID) throw new Error(`${REFUSAL}: this terminal is not one of herdr-app's (no HC_TERMINAL_ID).`);
@@ -183,17 +184,17 @@ export function terminalBackend(env: NodeJS.ProcessEnv, opts: { runner?: Runner;
  * and leaves again; its output goes to a pipe, not a console. The second walks one Win32_Process snapshot.
  */
 const processScript = (pid: number): string => [
-  "Add-Type -Name C -Namespace AmigoConsole -MemberDefinition '",
+  "Add-Type -Name C -Namespace MateConsole -MemberDefinition '",
   '[DllImport("kernel32.dll")] public static extern bool FreeConsole();',
   '[DllImport("kernel32.dll")] public static extern bool AttachConsole(uint pid);',
   '[DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] list, uint count);',
   "'",
-  '[void][AmigoConsole.C]::FreeConsole()',
+  '[void][MateConsole.C]::FreeConsole()',
   "$cl = 'none'",
-  `if ([AmigoConsole.C]::AttachConsole(${pid})) {`,
+  `if ([MateConsole.C]::AttachConsole(${pid})) {`,
   "  $l = New-Object 'uint32[]' 1024",
-  '  $n = [AmigoConsole.C]::GetConsoleProcessList($l, 1024)',
-  '  [void][AmigoConsole.C]::FreeConsole()',
+  '  $n = [MateConsole.C]::GetConsoleProcessList($l, 1024)',
+  '  [void][MateConsole.C]::FreeConsole()',
   "  if ($n -ge 1 -and $n -le 1024) { $cl = $l[0..($n - 1)] -join ' ' }",
   '}',
   '$cl',
@@ -215,7 +216,7 @@ export function ancestry(pid: number, parent: Map<number, number>): number[] {
  * Whether this process runs in the terminal whose program is `program`: it shares that terminal (on Windows the same console, a
  * herdr-core terminal being a pseudo console; elsewhere the same controlling tty), or the program is one of its ancestors. The
  * second covers an agent's own shell tool, which runs commands in a console or tty of its own: Claude Code started in the
- * terminal runs `amigo spawn` that way. A window opened from the terminal also descends from it; it then still opens its crew
+ * terminal runs `mate spawn` that way. A window opened from the terminal also descends from it; it then still opens its crew
  * members in herdr-app, which is what matters.
  */
 function runsInTerminal(program: number, pid: number, platform: NodeJS.Platform, runner: Runner, unchecked: (why: string) => void): boolean {
@@ -288,7 +289,7 @@ const psQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
 
 /**
  * The tab runs a small script, so the shell never parses the command line itself. The tab always closes when the crew member
- * ends, error or not: nothing waits for a key. Errors stay visible in `amigo status`, `inbox` and `attach`.
+ * ends, error or not: nothing waits for a key. Errors stay visible in `mate status`, `inbox` and `attach`.
  */
 export function tabScript(argv: string[], platform: NodeJS.Platform): string {
   // The file is UTF-8; without chcp, cmd.exe reads it in the OEM code page and mangles non-ASCII paths.
@@ -335,6 +336,23 @@ function herdrCli(runner: Runner, bin: string, args: string[]): CliAnswer {
 }
 
 const hcCli = (runner: Runner, args: string[]): CliAnswer => herdrCli(runner, 'hc', args);
+
+/**
+ * Type one line into a terminal by its herdr-core address and submit it: how a Codex lead, which has no hook that can wake it,
+ * hears a wake. Throws with hc's message when it fails.
+ */
+/** hc send waits for the agent's screen to settle before it pastes, which takes a Codex session longer than HERDR_TIMEOUT_MS. */
+const TYPE_TIMEOUT_MS = 20_000;
+const typeRun: Runner = (cmd, args) => run(cmd, args, { timeoutMs: TYPE_TIMEOUT_MS, unset: HC_ROUTING_ENV });
+
+export function typeInto(terminal: string, text: string, runner: Runner = typeRun): void {
+  const r = hcCli(runner, ['send', '--json', terminal, '--', text]);
+  if ('error' in r) throw new Error(`Could not type into terminal ${terminal}: ${r.error}`);
+  // Codex takes hc's paste as a draft and leaves it in its input box: one more Enter submits it (seen with Codex 0.177).
+  sleepSync(300);
+  const enter = hcCli(runner, ['keys', '--json', terminal, 'enter']);
+  if ('error' in enter) throw new Error(`Could not submit the line typed into terminal ${terminal}: ${enter.error}`);
+}
 /** hc's exit status for a terminal it does not know. */
 const HC_NOT_FOUND = 3;
 
@@ -355,13 +373,13 @@ export function versionWarnings(runner: Runner = quickRun): string[] {
     const want = TESTED_VERSIONS[bin];
     const have = found[bin];
     if (have === want) return [];
-    return [have ? `${bin} ${have} is installed, but amigo was tested with ${want}: crew member tabs may misbehave until amigo is checked against it.` : `${bin} did not report its version (${bin} --version); amigo was tested with ${want}.`];
+    return [have ? `${bin} ${have} is installed, but mate was tested with ${want}: crew member tabs may misbehave until mate is checked against it.` : `${bin} did not report its version (${bin} --version); mate was tested with ${want}.`];
   });
 }
 
 /** The version warnings for this process's backend: none for the test fake. */
 export function backendVersionWarnings(env: NodeJS.ProcessEnv, runner: Runner = quickRun): string[] {
-  return env.AMIGO_TERMINAL === 'test' ? [] : versionWarnings(runner);
+  return env.MATE_TERMINAL === 'test' ? [] : versionWarnings(runner);
 }
 
 const livenessOf = (state: unknown): Liveness => (state === 'live' ? 'live' : state === 'finished' ? 'finished' : 'unreadable');
@@ -383,12 +401,12 @@ function herdrAppBackend(env: NodeJS.ProcessEnv, runner: Runner, warn: (line: st
   };
   return {
     name: 'herdr-app',
-    amigoSpace() {
-      if (env.AMIGO_HERDR_SPACE) return env.AMIGO_HERDR_SPACE;
+    mateSpace() {
+      if (env.MATE_HERDR_SPACE) return env.MATE_HERDR_SPACE;
       if (!env.HC_TERMINAL_ID) return null;
       const r = hcCli(runner, ['get', env.HC_TERMINAL_ID, '--json']);
       if ('error' in r) {
-        if (!r.answered) warn(`amigo: could not find the herdr-app space of terminal ${env.HC_TERMINAL_ID} (${r.error}); crew members without a worktree get a space of their own`);
+        if (!r.answered) warn(`mate: could not find the herdr-app space of terminal ${env.HC_TERMINAL_ID} (${r.error}); crew members without a worktree get a space of their own`);
         return null;
       }
       return str(obj(r.result.labels)['herdr.space']);
@@ -467,7 +485,7 @@ function herdrAppBackend(env: NodeJS.ProcessEnv, runner: Runner, warn: (line: st
     close(ep) {
       const before = read(ep).liveness;
       if (before === 'absent') return;
-      if (before === 'foreign') throw new Error(`Terminal ${ep.terminal} does not carry ${ep.task}'s labels: amigo does not close it`);
+      if (before === 'foreign') throw new Error(`Terminal ${ep.terminal} does not carry ${ep.task}'s labels: mate does not close it`);
       if (before === 'unreadable') throw new Error(`Terminal ${ep.terminal} of ${ep.task} could not be read, so it was not closed`);
       // The app closes the tab and ends its terminal; when the tab is already gone, hc ends and removes the terminal.
       if (ep.tab) app(['tab.close', '--id', ep.tab, '--confirmed', 'true']);
@@ -512,10 +530,10 @@ interface FakeRecord {
   finished?: boolean;
 }
 
-// A test fake kept in production on purpose: tests spawn the real CLI, which can only select it through AMIGO_TERMINAL=test.
+// A test fake kept in production on purpose: tests spawn the real CLI, which can only select it through MATE_TERMINAL=test.
 /**
  * The test backend: a crew member's "tab" is its command run as a detached process. Its records live in <home>/test-terminals
- * (one JSON file per terminal, and the lines sent to it in <terminal>.input), so any amigo process of the test home sees them.
+ * (one JSON file per terminal, and the lines sent to it in <terminal>.input), so any mate process of the test home sees them.
  */
 function testBackend(env: NodeJS.ProcessEnv): TerminalBackend {
   const dir = join(stateDir(env), 'test-terminals');
@@ -556,7 +574,7 @@ function testBackend(env: NodeJS.ProcessEnv): TerminalBackend {
   };
   return {
     name: 'test',
-    amigoSpace: () => null,
+    mateSpace: () => null,
     open(req) {
       const terminal = `tt${randomBytes(4).toString('hex')}`;
       // A remote crew member's "tab" is the machine's command run through hc exec (test/fake-hc.mjs): killing this process ends it.
@@ -588,7 +606,7 @@ function testBackend(env: NodeJS.ProcessEnv): TerminalBackend {
     close(ep) {
       const l = liveness(ep);
       if (l === 'absent') return;
-      if (l === 'foreign') throw new Error(`Terminal ${ep.terminal} does not carry ${ep.task}'s labels: amigo does not close it`);
+      if (l === 'foreign') throw new Error(`Terminal ${ep.terminal} does not carry ${ep.task}'s labels: mate does not close it`);
       const rec = load(ep.terminal);
       if (rec?.pid && running(ep.terminal, rec) && !pidReused(rec.pid, rec.openedAt)) killTree(rec.pid);
       rmSync(recordFile(ep.terminal), { force: true });

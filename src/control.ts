@@ -5,7 +5,7 @@ import { remoteStop, syncRemote } from './remote.ts';
 import { terminalBackend, type Runner } from './terminal.ts';
 
 /**
- * The control plane for a crew member: a closed list of lifecycle verbs, separate from `amigo send`,
+ * The control plane for a crew member: a closed list of lifecycle verbs, separate from `mate send`,
  * which only ever delivers text to read. Every verb keeps the worktree and every uncommitted change.
  *
  * interrupt  press the agent's stop key: the turn ends, the session stays.
@@ -26,12 +26,12 @@ export function controlTask(id: string, verb: string, opts: { note?: string } = 
     backend.interrupt(t.endpoint);
     const after = backend.state(t.endpoint);
     if (after.liveness !== 'live') throw new Error(`Sent the stop key to ${id}, but its terminal is now ${after.liveness}`);
-    return [`Interrupted ${id}: its turn was stopped and the session kept. Steer it with amigo send ${id} <message>.`];
+    return [`Interrupted ${id}: its turn was stopped and the session kept. Steer it with mate send ${id} <message>.`];
   }
   if (verb === 'exit') {
     if (opts.note) throw new Error('exit takes no --note');
     // The record changes first, so the tab's wrapper reads the end as a stop, not a crash.
-    const before = mutateTask(id, () => ({ status: 'blocked', seen: true, summary: `Stopped by amigo (control exit). The worktree is kept; start it again with: amigo control ${id} relaunch --note "<what to do>"` }), env);
+    const before = mutateTask(id, () => ({ status: 'blocked', seen: true, summary: `Stopped by mate (control exit). The worktree is kept; start it again with: mate control ${id} relaunch --note "<what to do>"` }), env);
     // A remote crew member's process is on its machine: that machine stops it, and no pid of this machine is ever signalled for it.
     if (before.remote) {
       // The machine records the same stop, so its dying session does not turn it into a failure there (and then here).
@@ -44,8 +44,8 @@ export function controlTask(id: string, verb: string, opts: { note?: string } = 
     }
     return [`${id}'s agent was not running (already stopped). Marked it stopped; its worktree is kept.`];
   }
-  if (!opts.note?.trim()) throw new Error(`relaunch needs a note saying what to do: amigo control ${id} relaunch --note "<text>"`);
-  if (isActive(t) && runnerAlive(id, env)) throw new Error(`${id} is still running: amigo control ${id} exit first, or steer it with amigo send`);
+  if (!opts.note?.trim()) throw new Error(`relaunch needs a note saying what to do: mate control ${id} relaunch --note "<text>"`);
+  if (isActive(t) && runnerAlive(id, env)) throw new Error(`${id} is still running: mate control ${id} exit first, or steer it with mate send`);
   if (t.status === 'running' || t.status === 'queued') mutateTask(id, (cur) => (cur.status === 'running' || cur.status === 'queued' ? { status: 'blocked' } : null), env);
   const after = sendFollowUp(id, opts.note, env);
   drain(env);

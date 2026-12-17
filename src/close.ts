@@ -1,5 +1,7 @@
 import { rmSync } from 'node:fs';
 import { forgetFolder } from './claude.ts';
+import { isCodex, updateMemberProfile } from './codex.ts';
+import { loadConfig } from './config.ts';
 import { branchSha, deleteBranch, deleteBranchIfUnused, removeWorktree, worktreeRun } from './git.ts';
 import { landedCommit, landedWork } from './landing.ts';
 import { scratchDir } from './paths.ts';
@@ -23,7 +25,7 @@ const UNVERIFIABLE_CLOSER_MS = 60 * 60_000;
 
 /**
  * Whether a worktree is still this task's, or why it is not (null: it is). Its task's branch checked out is. A detached HEAD is
- * this task's only at the head amigo recorded for it: the accepted PR head or the merged head (a crew member detaches there to
+ * this task's only at the head mate recorded for it: the accepted PR head or the merged head (a crew member detaches there to
  * follow a pipeline rebase). Nothing weaker proves it: a commit that landed, or is an ancestor of the task's branch, can be another
  * task's live head or a main commit the branch was rebased onto. Another branch means the pool leased the slot on. Anything else is
  * left alone, whoever's it is.
@@ -36,7 +38,7 @@ function foreignWorktree(t: Task, worktree: string): string | null {
     if (branch) return `is no longer on ${t.branch} (it is on ${branch}: an earlier close gave it back and the pool leased it on); left alone`;
     const head = run(['rev-parse', '--verify', 'HEAD']);
     if (head === t.prHead || head === t.merge?.head) return null;
-    return `is detached at ${head.slice(0, 12)}, which is not this task's accepted PR head (${t.prHead ? t.prHead.slice(0, 12) : 'none recorded'}), so it may be another task's slot or hold work nowhere else: left alone. The Boss should check it (git -C <worktree> log, and treehouse's lease list) before anything returns it`;
+    return `is detached at ${head.slice(0, 12)}, which is not this task's accepted PR head (${t.prHead ? t.prHead.slice(0, 12) : 'none recorded'}), so it may be another task's slot or hold work nowhere else: left alone. The user should check it (git -C <worktree> log, and treehouse's lease list) before anything returns it`;
   } catch (err) {
     return `could not be inspected (${(err as Error).message}): left alone`;
   }
@@ -44,7 +46,7 @@ function foreignWorktree(t: Task, worktree: string): string | null {
 
 export interface CloseOptions {
   /**
-   * Discard authority: tear down even when the work has not landed, and stop a crew member still at work. Only on the Boss's
+   * Discard authority: tear down even when the work has not landed, and stop a crew member still at work. Only on the user's
    * explicit word; never to get past a refusal.
    */
   force?: boolean;
@@ -68,7 +70,7 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
   const survey = surveyCloseProblem(first, opts, env);
   if (survey) throw new Error(survey);
   const refuse = (why: string) =>
-    new Error(`${id} was not torn down: its work has not landed (${why}). Investigate: merge it (amigo merge ${id}), have the crew member push or commit it, or, only on the Boss's explicit word to discard it, amigo close ${id} --force.`);
+    new Error(`${id} was not torn down: its work has not landed (${why}). Investigate: merge it (mate merge ${id}), have the crew member push or commit it, or, only on the user's explicit word to discard it, mate close ${id} --force.`);
   // A survey's worktree is a laboratory: its edits are discarded and its report is the deliverable, so the landed-work test does not apply.
   // (A task a dead close left closing is judged after the claim instead: its worktree may no longer be its own, see below.)
   if (!opts.force && first.kind !== 'survey' && first.status !== 'closing' && first.worktree && first.repo) {
@@ -96,13 +98,13 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
       if (cur.status === 'closed') throw new Error(`Task ${id} is already closed`);
       if (cur.status === 'closing') {
         const unverifiable = cur.closer && cur.closer.started === null && Date.now() - Date.parse(cur.updatedAt) > UNVERIFIABLE_CLOSER_MS;
-        if (cur.closer && !unverifiable && holderAlive(cur.closer)) throw new Error(`Task ${id} is already closing (amigo close, pid ${cur.closer.pid})`);
+        if (cur.closer && !unverifiable && holderAlive(cur.closer)) throw new Error(`Task ${id} is already closing (mate close, pid ${cur.closer.pid})`);
         // The close that claimed it is gone (killed mid-teardown, or from before closers were recorded): finish its work.
         previous = cur.closer?.previous ?? 'done';
         previousCloser = true;
-        out.push(`Took over the close of ${id}: the earlier amigo close${cur.closer ? ` (pid ${cur.closer.pid})` : ''} is gone.`);
+        out.push(`Took over the close of ${id}: the earlier mate close${cur.closer ? ` (pid ${cur.closer.pid})` : ''} is gone.`);
       } else {
-        if ((cur.status === 'running' || cur.status === 'verifying') && !opts.force) throw new Error(`Task ${id} is still ${cur.status}. Wait for it, or stop it first: amigo control ${id} exit.`);
+        if ((cur.status === 'running' || cur.status === 'verifying') && !opts.force) throw new Error(`Task ${id} is still ${cur.status}. Wait for it, or stop it first: mate control ${id} exit.`);
         previous = cur.status;
       }
       return { status: 'closing', closer: { ...me, previous } };
@@ -135,7 +137,7 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
           backend.close({ backend: t.endpoint.backend, task: id, space: old.space, tab: old.tab, terminal: old.terminal });
         }
       } catch (err) {
-        throw new Error(`${id} was not torn down: its terminal could not be closed (${(err as Error).message}). Close it by hand, then run amigo close ${id} again.`);
+        throw new Error(`${id} was not torn down: its terminal could not be closed (${(err as Error).message}). Close it by hand, then run mate close ${id} again.`);
       }
     } else if (!t.remote && t.pid && runnerAlive(id, env)) killTree(t.pid);
     if (t.remote && t.repo && t.branch) {
@@ -172,7 +174,7 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
       try {
         if (t.kind === 'survey') out.push(...discardSurveyBranch(t.repo, t.branch));
         else if (deleteBranchIfUnused(t.repo, t.branch, t.baseSha)) out.push(`Removed the unused branch ${t.branch}.`);
-        else if (tip && opts.force) out.push(`Discarded the worktree on the Boss's word; branch ${t.branch} is kept in ${t.repo}.`);
+        else if (tip && opts.force) out.push(`Discarded the worktree on the user's word; branch ${t.branch} is kept in ${t.repo}.`);
         else if (tip && tipLanded) {
           deleteBranch(t.repo, t.branch);
           out.push(`Removed the local branch ${t.branch} (its work has landed).`);
@@ -194,6 +196,14 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
         forgetFolder(dir, env);
       } catch (err) {
         out.push(`Warning: could not remove ${dir} from ~/.claude.json: ${(err as Error).message}`);
+      }
+    }
+    // A Codex crew member's folder leaves the crew profile's trust table (the clone stays: the next crew member needs it).
+    if (t.cwd && isCodex(loadConfig(env).agents[t.agent]?.member ?? [])) {
+      try {
+        updateMemberProfile({ remove: [t.cwd] }, env);
+      } catch (err) {
+        out.push(`Warning: could not drop ${t.cwd} from the Codex crew profile: ${(err as Error).message}`);
       }
     }
     const closed = mutateTask(id, () => ({ status: 'closed', pid: null, closer: undefined, ...(committed ? { committed } : {}) }), env);

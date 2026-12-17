@@ -11,11 +11,11 @@ const has = (w) => prompt.includes(w);
 // MODE:hold keeps the crew member at work until the test calls releaseHeld, so a test can look at a running task without
 // racing it. The time limit only stops an orphan when a test fails before it releases.
 if (has('MODE:hold')) {
-  const gate = `${process.env.AMIGO_HOME}.release-held`;
+  const gate = `${process.env.MATE_HOME}.release-held`;
   for (const end = Date.now() + 120_000; !existsSync(gate) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
 }
-console.log(`fake agent in ${process.cwd()} (task ${process.env.AMIGO_TASK ?? '?'})`);
-if (has('MODE:amigo')) {
+console.log(`fake agent in ${process.cwd()} (task ${process.env.MATE_TASK ?? '?'})`);
+if (has('MODE:mate')) {
   console.log(prompt.split('## Briefing')[1] ?? '');
   process.exit(0);
 }
@@ -28,7 +28,7 @@ if (has('You are a reviewer')) {
   process.exit(0);
 }
 if (has('MODE:manage')) {
-  // A crew member trying to run amigo itself must be refused.
+  // A crew member trying to run mate itself must be refused.
   const r = spawnSync(process.execPath, [process.env.CLI_PATH, 'close', 'anything', '--force'], { encoding: 'utf8' });
   const inbox = spawnSync(process.execPath, [process.env.CLI_PATH, 'inbox'], { encoding: 'utf8' });
   console.log(`STATUS: done - manage exit ${r.status}: ${r.stderr.trim()} | inbox exit ${inbox.status}`);
@@ -42,7 +42,7 @@ if (has('MODE:survey')) {
   const push = spawnSync('git', ['push', 'origin', 'HEAD:refs/heads/survey-leak'], { encoding: 'utf8' });
   mkdirSync(dirname(report), { recursive: true });
   const open = has('MODE:surveycall');
-  writeFileSync(report, `# Findings\n\npush exit ${push.status}: ${push.stderr.trim()}\ncommit exit ${commit.status}\n${open ? '\n## Open decisions for the Boss\n\n- a or b?\n' : ''}`);
+  writeFileSync(report, `# Findings\n\npush exit ${push.status}: ${push.stderr.trim()}\ncommit exit ${commit.status}\n${open ? '\n## Open decisions for the user\n\n- a or b?\n' : ''}`);
   let completed = 'not run';
   if (!open) {
     const cmd = /run exactly `"([^"]+)" "([^"]+)" (complete [^`]+)`/.exec(prompt);
@@ -53,7 +53,7 @@ if (has('MODE:survey')) {
   process.exit(0);
 }
 if (has('MODE:switch')) execFileSync('git', ['checkout', '-q', '-b', 'elsewhere']);
-const followUps = has('## Follow-ups from amigo');
+const followUps = has('## Follow-ups from mate');
 if (has('MODE:question') && !followUps) {
   console.log('**STATUS: question** — which color?');
   process.exit(0);

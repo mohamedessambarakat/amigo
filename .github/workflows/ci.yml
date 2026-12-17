@@ -38,4 +38,4 @@ jobs:
         shell: bash
         run: |
           npm install -g .
-          AMIGO_HOME="$RUNNER_TEMP/amigo-home" amigo help
+          MATE_HOME="$RUNNER_TEMP/mate-home" mate help
