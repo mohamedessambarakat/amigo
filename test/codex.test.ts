@@ -79,7 +79,9 @@ describe('Codex profiles', () => {
       assert.deepEqual(first.argv.slice(first.argv.indexOf('-m'), first.argv.indexOf('-m') + 4), ['-m', 'hard-model', '-c', 'model_reasoning_effort=ultra']);
       assert.match(first.profileText, /_hook stop"/);
       assert.match(first.profileText, /trust_level = "trusted"/);
-      assert.equal(runs()[1].stopOut.trim(), '{}', 'a Stop hook answers Codex in JSON');
+      // The task is done inside the Stop hook; the fake records the hook's answer only after it returns.
+      for (const end = Date.now() + 10_000; !runs().some((r) => 'stopOut' in r) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(runs().find((r) => 'stopOut' in r)?.stopOut.trim(), '{}', 'a Stop hook answers Codex in JSON');
       assert.equal(getTask(id, env)!.sessionId, '0190a3c4-1111-7222-8333-944455556666', 'the session id from the first hook is kept');
 
       // A relaunch resumes that session with only the new message.
