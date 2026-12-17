@@ -1,6 +1,7 @@
 import { rmSync } from 'node:fs';
 import { forgetFolder } from './claude.ts';
-import { removeProfile } from './codex.ts';
+import { isCodex, updateMemberProfile } from './codex.ts';
+import { loadConfig } from './config.ts';
 import { branchSha, deleteBranch, deleteBranchIfUnused, removeWorktree, worktreeRun } from './git.ts';
 import { landedCommit, landedWork } from './landing.ts';
 import { scratchDir } from './paths.ts';
@@ -197,11 +198,13 @@ export function closeMember(id: string, opts: CloseOptions = {}, env: NodeJS.Pro
         out.push(`Warning: could not remove ${dir} from ~/.claude.json: ${(err as Error).message}`);
       }
     }
-    // A Codex crew member's profile (its hooks, model and folder trust) ends with it.
-    try {
-      removeProfile(id, env);
-    } catch (err) {
-      out.push(`Warning: could not remove ${id}'s Codex profile: ${(err as Error).message}`);
+    // A Codex crew member's folder leaves the crew profile's trust table (the clone stays: the next crew member needs it).
+    if (t.cwd && isCodex(loadConfig(env).agents[t.agent]?.member ?? [])) {
+      try {
+        updateMemberProfile({ remove: [t.cwd] }, env);
+      } catch (err) {
+        out.push(`Warning: could not drop ${t.cwd} from the Codex crew profile: ${(err as Error).message}`);
+      }
     }
     const closed = mutateTask(id, () => ({ status: 'closed', pid: null, closer: undefined, ...(committed ? { committed } : {}) }), env);
     out.push(`Closed ${id}.`);

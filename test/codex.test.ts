@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { codexTemplate, profileText, trustKey } from '../src/codex.ts';
+import { codexTemplate, profileText, trustKey, writeProfile } from '../src/codex.ts';
 import { validateConfig } from '../src/config.ts';
 import { pickByUsage, resolveDispatch } from '../src/dispatch.ts';
 import { decodeReason } from '../src/backlog.ts';
@@ -39,6 +39,22 @@ describe('Codex profiles', () => {
     assert.deepEqual(codexTemplate(['codex', 'exec', '--sandbox', 'workspace-write', '{prompt}'], { profile: 'mate-1-x', cwd: '/w', addDirs: ['/t'], resume: 'abc' }), ['codex', 'resume', 'abc', '-p', 'mate-1-x', '-C', '/w', '--add-dir', '/t', '--sandbox', 'workspace-write', '{prompt}']);
   });
 
+  it("keeps the hook approvals Codex saves in a profile when mate rewrites it", () => {
+    const { dir, env } = makeHome();
+    try {
+      writeProfile('lead', { hooks: { Stop: [{ command: '_mate-hook', name: 'guard', timeout: 60 }] }, instructions: 'one' }, env);
+      const file = join(env.MATE_CODEX_HOME as string, 'mate-lead.config.toml');
+      writeFileSync(file, `${readFileSync(file, 'utf8')}\n[hooks.state]\n\n[hooks.state.'x:stop:0:0']\ntrusted_hash = "sha256:abc"\n`);
+      writeProfile('lead', { hooks: { Stop: [{ command: '_mate-hook', name: 'guard', timeout: 60 }] }, instructions: 'two' }, env);
+      const text = readFileSync(file, 'utf8');
+      assert.match(text, /developer_instructions = "two"/);
+      assert.match(text, /\[hooks\.state\.'x:stop:0:0'\]\ntrusted_hash = "sha256:abc"/);
+      assert.equal(text.match(/\[hooks\.state\]/g)?.length, 1);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
   it('a Codex crew member runs live on its category model and effort, reports through its hooks, and resumes its own session', async () => {
     const { dir, env } = makeHome();
     try {
@@ -56,12 +72,12 @@ describe('Codex profiles', () => {
       const runs = () => readFileSync(join(home, 'codex-runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
       const first = runs()[0];
       assert.equal(first.task, id);
-      assert.equal(first.profile, `mate-${id}`);
+      assert.equal(first.profile, 'mate-member', 'one crew profile, so its hooks are approved once');
       assert.equal(first.cwd, getTask(id, env)!.cwd);
       assert.ok(first.argv.includes('--approve-for-me') && first.argv.includes('--add-dir'), first.argv.join(' '));
-      assert.match(first.profileText, /^model = "hard-model"$/m);
-      assert.match(first.profileText, /^model_reasoning_effort = "ultra"$/m);
+      assert.deepEqual(first.argv.slice(first.argv.indexOf('-m'), first.argv.indexOf('-m') + 4), ['-m', 'hard-model', '-c', 'model_reasoning_effort=ultra']);
       assert.match(first.profileText, /_hook stop"/);
+      assert.match(first.profileText, /trust_level = "trusted"/);
       assert.equal(runs()[1].stopOut.trim(), '{}', 'a Stop hook answers Codex in JSON');
       assert.equal(getTask(id, env)!.sessionId, '0190a3c4-1111-7222-8333-944455556666', 'the session id from the first hook is kept');
 
@@ -74,7 +90,8 @@ describe('Codex profiles', () => {
       assert.equal(runs().find((r) => r.resume)?.resume, '0190a3c4-1111-7222-8333-944455556666');
 
       assert.equal(cli(env, ['close', id]).code, 0);
-      assert.ok(!existsSync(join(env.MATE_CODEX_HOME as string, `mate-${id}.config.toml`)), 'close removes its profile');
+      const profile = readFileSync(join(env.MATE_CODEX_HOME as string, 'mate-member.config.toml'), 'utf8');
+      assert.ok(!profile.toLowerCase().includes(JSON.stringify(trustKey(getTask(id, env)!.cwd)).slice(1, -1).toLowerCase()), 'close drops its folder from the trust table');
     } finally {
       cleanup(dir);
     }

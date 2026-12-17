@@ -63,7 +63,7 @@ export interface WatchTunables {
   nmDaemon: number;
   /** Seconds to linger after a signal, so crew members finishing together make one wake. */
   signalGrace: number;
-  /** The longest one watcher cycle runs before it closes with a heartbeat (below the Stop hook's 8 h limit). */
+  /** The longest one watcher cycle runs before it closes with a heartbeat: an hour below the watcher hook's limit (supervise.ts). */
   maxCycle: number;
 }
 
@@ -83,7 +83,7 @@ export function tunables(env: NodeJS.ProcessEnv): WatchTunables {
     prPoll: num(env.MATE_PR_POLL_SECS, 120),
     nmDaemon: num(env.MATE_NM_DAEMON_SECS, 30),
     signalGrace: num(env.MATE_SIGNAL_GRACE_SECS, 5),
-    maxCycle: num(env.MATE_WATCH_MAX_SECS, 6 * 3600, 1),
+    maxCycle: num(env.MATE_WATCH_MAX_SECS, 7 * 24 * 3600 - 3600, 1),
   };
 }
 

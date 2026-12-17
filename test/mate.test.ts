@@ -166,7 +166,7 @@ describe('help and the bare command', () => {
       assert.match(profile, /^model_reasoning_effort = "xhigh"$/m);
       assert.match(profile, /^developer_instructions = "# You are mate\\n/m);
       assert.match(profile, /_mate-hook session-start"/);
-      assert.match(profile, /_mate-hook stop"\ntimeout = 28800\nasync = true/);
+      assert.match(profile, /_mate-hook stop"\ntimeout = 604800\nasync = true/);
       assert.match(profile, /Talking to crew members \(you are Codex\)/);
       // An effort Codex does not take is refused with the ones it does.
       writeFileSync(join(mateHome, 'config', 'config.json'), JSON.stringify({ ...config, lead: { agent: 'claude', effort: 'ultra' } }));
@@ -463,7 +463,7 @@ describe('the briefing text in the instructions', () => {
       assert.doesNotMatch(none.out, /Then wait for the user/);
       git(cloneOf(env, 'repo'), 'remote', 'set-url', 'origin', 'https://github.com/example/repo.git');
       const some = cli(env, ['brief', '--agent', 'fake']);
-      assert.match(some.out, /Live checks are running in the background: their result arrives in `mate inbox`; mention it when it arrives./);
+      assert.match(some.out, /Live checks are running in the background: their result arrives in `mate inbox`; mention it only if a check failed./);
 
       // Direct matePrompt check for opts.live true vs false.
       const promptWithLive = matePrompt('fake', env, '1 project registered.', { live: true });

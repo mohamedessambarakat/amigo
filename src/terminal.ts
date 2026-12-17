@@ -1,3 +1,4 @@
+import { sleepSync } from './fsx.ts';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -340,9 +341,17 @@ const hcCli = (runner: Runner, args: string[]): CliAnswer => herdrCli(runner, 'h
  * Type one line into a terminal by its herdr-core address and submit it: how a Codex lead, which has no hook that can wake it,
  * hears a wake. Throws with hc's message when it fails.
  */
-export function typeInto(terminal: string, text: string, runner: Runner = quickRun): void {
+/** hc send waits for the agent's screen to settle before it pastes, which takes a Codex session longer than HERDR_TIMEOUT_MS. */
+const TYPE_TIMEOUT_MS = 20_000;
+const typeRun: Runner = (cmd, args) => run(cmd, args, { timeoutMs: TYPE_TIMEOUT_MS, unset: HC_ROUTING_ENV });
+
+export function typeInto(terminal: string, text: string, runner: Runner = typeRun): void {
   const r = hcCli(runner, ['send', '--json', terminal, '--', text]);
   if ('error' in r) throw new Error(`Could not type into terminal ${terminal}: ${r.error}`);
+  // Codex takes hc's paste as a draft and leaves it in its input box: one more Enter submits it (seen with Codex 0.177).
+  sleepSync(300);
+  const enter = hcCli(runner, ['keys', '--json', terminal, 'enter']);
+  if ('error' in enter) throw new Error(`Could not submit the line typed into terminal ${terminal}: ${enter.error}`);
 }
 /** hc's exit status for a terminal it does not know. */
 const HC_NOT_FOUND = 3;

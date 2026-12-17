@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join, resolve, sep, win32 } from 'node:path';
-import { cliPath } from './paths.ts';
+import { withLock } from './fsx.ts';
+import { cliPath, lockPath } from './paths.ts';
 
 /**
  * Codex crew members (and a Codex lead) run as live interactive sessions in their tab, like Claude Code ones. What differs:
@@ -77,26 +78,53 @@ export function profileText(p: ProfileInput): string {
   return `${lines.join('\n')}\n`;
 }
 
+/**
+ * Tables Codex writes into a profile itself: the hook approvals ([hooks.state...], keyed by this file's path) and its own UI notes.
+ * They are kept when mate rewrites the file, so the user approves mate's hooks once, not at every start.
+ */
+function codexOwnTables(text: string): string {
+  const out: string[] = [];
+  let keep = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) keep = /^\s*\[(hooks\.state|tui)\b/.test(line);
+    if (keep) out.push(line);
+  }
+  return out.join('\n').trim();
+}
+
+/** The trust entries a profile holds, as written (trustKey form). */
+function trustedIn(text: string): string[] {
+  return [...text.matchAll(/^\[projects\.("(?:[^"\\]|\\.)*")\]$/gm)].map((m) => JSON.parse(m[1] as string) as string);
+}
+
 export function writeProfile(name: string, p: ProfileInput, env: NodeJS.ProcessEnv = process.env): string {
   const file = profilePath(name, env);
   mkdirSync(codexHome(env), { recursive: true });
-  writeFileSync(file, profileText(p));
+  const old = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const own = codexOwnTables(old);
+  writeFileSync(file, `${profileText(p)}${own ? `\n${own}\n` : ''}`);
   return profileName(name);
 }
 
-export function removeProfile(name: string, env: NodeJS.ProcessEnv = process.env): void {
-  rmSync(profilePath(name, env), { force: true });
+/** The one crew profile every Codex crew member uses: hooks (approved once by the user) and the folders mate trusts for them. */
+export const MEMBER_PROFILE = 'member';
+
+/**
+ * Add (or drop) folders in the crew profile's trust table, keeping what else it holds. Under a lock: crew members start in parallel.
+ * Model and effort are not here: they differ per task and go on the command line.
+ */
+export function updateMemberProfile(change: { add?: string[]; remove?: string[] }, env: NodeJS.ProcessEnv = process.env): string {
+  return withLock(lockPath('codex-member-profile', env), () => {
+    const file = profilePath(MEMBER_PROFILE, env);
+    const old = existsSync(file) ? readFileSync(file, 'utf8') : '';
+    const drop = new Set((change.remove ?? []).map((d) => trustKey(d)));
+    const trust = [...new Set([...trustedIn(old), ...(change.add ?? []).map((d) => trustKey(d))])].filter((k) => !drop.has(k));
+    return writeProfile(MEMBER_PROFILE, { hooks: memberHooks(), trust: trust.map(fromTrustKey) }, env);
+  });
 }
 
-/** Profiles of tasks that no longer exist (a close that died midway): mate clear offers them. */
-export function strayProfiles(open: Set<string>, env: NodeJS.ProcessEnv = process.env): string[] {
-  const dir = codexHome(env);
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .map((f) => /^mate-(.+)\.config\.toml$/.exec(f)?.[1])
-    .filter((id): id is string => Boolean(id) && id !== 'lead' && !open.has(id as string))
-    .map((id) => profilePath(id, env));
-}
+/** A trust key back to a folder path: trustKey of it gives the same key again. */
+const fromTrustKey = (key: string): string => key;
 
 /** A crew member's hooks: the turn start and the turn end, the same commands Claude crew members run. */
 export function memberHooks(stopTimeoutSeconds = 15): ProfileInput['hooks'] {
@@ -110,7 +138,7 @@ export function memberHooks(stopTimeoutSeconds = 15): ProfileInput['hooks'] {
  * The full Codex command for a crew member or the lead: the template's own flags (sandbox and approval, the user's choice), the
  * profile, the working folder and the extra writable folders. A resumed session is `codex resume <id> ...`.
  */
-export function codexTemplate(template: string[], o: { profile: string; cwd?: string; addDirs?: string[]; resume?: string }): string[] {
+export function codexTemplate(template: string[], o: { profile: string; cwd?: string; addDirs?: string[]; resume?: string; model?: string; effort?: string }): string[] {
   const [cmd, ...rest] = template as [string, ...string[]];
   const own = rest.filter((a) => a !== 'exec' && a !== 'e');
   const prompt = own.filter((a) => a.includes('{prompt}'));
@@ -122,10 +150,18 @@ export function codexTemplate(template: string[], o: { profile: string; cwd?: st
     o.profile,
     ...(o.cwd ? ['-C', o.cwd] : []),
     ...(o.addDirs ?? []).flatMap((d) => ['--add-dir', d]),
+    // Plain words, so the Windows .cmd shim needs no quoting for them (a model or effort with anything else is refused).
+    ...(o.model ? ['-m', plainWord(o.model, 'model')] : []),
+    ...(o.effort ? ['-c', `model_reasoning_effort=${plainWord(o.effort, 'effort')}`] : []),
     ...flags,
     ...prompt,
   ];
 }
+
+const plainWord = (v: string, what: string): string => {
+  if (!/^[A-Za-z0-9._-]+$/.test(v)) throw new Error(`Codex ${what} "${v}" must be letters, digits, dot, dash or underscore`);
+  return v;
+};
 
 /** Codex's session ids are UUIDs; a hook's value is checked before it is ever put on a command line. */
 export const validSessionId = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s);

@@ -18,12 +18,19 @@ import { supervisionNeed, watchCycle, watcherGrace, watcherHealthy } from './wat
  *
  * Only the session that holds the session lock arms; a crew member's session never runs these (it has its own hooks).
  */
+/**
+ * How long the watcher's hook may run: a week. A watcher cycle that finds nothing closes only near this limit (watch.ts maxCycle),
+ * and that close wakes the lead with nothing to say. The leads tested (Claude Sonnet and Opus, Codex) answer such a wake with a
+ * status line however the instructions are worded, so the cycle is made long enough that it practically never happens.
+ */
+export const WATCH_HOOK_SECS = 7 * 24 * 3600;
+
 export function mateHooks(): Record<string, unknown> {
   const hook = (name: string, timeout: number, extra: Record<string, unknown> = {}) => ({ type: 'command', command: `node "${cliPath.replace(/\\/g, '/')}" _mate-hook ${name}`, timeout, ...extra });
   return {
     SessionStart: [{ hooks: [hook('session-start', 180)] }],
-    Stop: [{ hooks: [hook('guard', 60), hook('stop', 28_800, { asyncRewake: true })] }],
-    StopFailure: [{ hooks: [hook('stop-failure', 28_800, { asyncRewake: true })] }],
+    Stop: [{ hooks: [hook('guard', 60), hook('stop', WATCH_HOOK_SECS, { asyncRewake: true })] }],
+    StopFailure: [{ hooks: [hook('stop-failure', WATCH_HOOK_SECS, { asyncRewake: true })] }],
   };
 }
 
@@ -37,7 +44,7 @@ export function leadHooks(kind: 'claude' | 'codex'): Record<string, unknown> {
     SessionStart: [{ command: '_mate-hook', name: 'session-start', timeout: 180 }],
     Stop: [
       { command: '_mate-hook', name: 'guard', timeout: 60 },
-      { command: '_mate-hook', name: 'stop', timeout: 28_800, async: true },
+      { command: '_mate-hook', name: 'stop', timeout: WATCH_HOOK_SECS, async: true },
     ],
   };
 }
@@ -108,7 +115,7 @@ const stopFailurePath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 
 
 const num = (v: string | undefined, fallback: number): number => (v !== undefined && v.trim() !== '' && Number(v) >= 0 ? Number(v) : fallback);
 
-export const WAKE_BANNER = 'Run `mate wake drain` first, handle every wake, then run the WAKE_ACK_REQUIRED command it prints. The next turn end re-arms the watcher by itself: never start it yourself.';
+export const WAKE_BANNER = 'Run `mate wake drain` first, handle every wake, then run the WAKE_ACK_REQUIRED command it prints. The next turn end re-arms the watcher by itself: never start it yourself. The user did not write this: if nothing here needs them (a decision, a review, a failure, finished work they asked for), end the turn without writing a single word.';
 
 /** Is this session the one that controls the home? A stale lock (its session is gone) is reclaimed here. */
 function controls(env: NodeJS.ProcessEnv, me: Identity): boolean {

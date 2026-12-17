@@ -317,8 +317,9 @@ describe('mate instructions', () => {
       assert.doesNotMatch(prompt, /\bBoss\b|All good/, 'no "Boss" and no "All good" turn endings');
       assert.match(prompt, /\*\*Never write to a project yourself\.\*\*/);
       assert.match(prompt, /\*\*Never tear down unlanded work\.\*\*/);
-      assert.match(prompt, /end the turn with no message at all/);
-      assert.match(prompt, /every message the user sends gets a reply/);
+      assert.match(prompt, /end the turn with an empty final message: write nothing at all/);
+      assert.match(prompt, /every message the user sends gets a reply, never an empty one/);
+      assert.match(prompt, /Silence is only for turns nobody asked for/);
       assert.match(prompt, /Never merge red/);
       assert.match(prompt, /`mate merge` refuses on its own when a change touches dependencies, CI, hooks, deploy or infrastructure files/);
       assert.match(prompt, /full `https:\/\/` PR URL/);

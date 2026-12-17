@@ -20,7 +20,7 @@ import {
 } from './claude.ts';
 import { buildLaunch, describeLaunch, type Launch } from './command.ts';
 import { MACHINE_RE, agentKind, leadKind, findProject, isSatellite, loadConfig, loadProjects, memoryFolder, pickAgent, remoteDeliveryProblem, type Config, type Project } from './config.ts';
-import { codexTemplate, isCodex, memberHooks, profileName, validSessionId, writeProfile, type ProfileInput } from './codex.ts';
+import { codexTemplate, isCodex, MEMBER_PROFILE, profileName, updateMemberProfile, validSessionId, writeProfile, type ProfileInput } from './codex.ts';
 import { installHomeSkills } from './skills.ts';
 import { headroom, usageFor } from './quota.ts';
 import { leadHooks } from './supervise.ts';
@@ -159,7 +159,7 @@ function memberLaunch(t: Task, config: Config, prompt: string, env: NodeJS.Proce
   const full = claudeFull
     ? [claudeFull[0] as string, ...claudeProfileArgs(t), ...claudeFull.slice(1)]
     : isCodex(template)
-      ? codexTemplate(template, { profile: profileName(t.id), cwd: t.cwd, addDirs: codexDirs(t, env), ...(resume ? { resume: t.sessionId as string } : {}) })
+      ? codexTemplate(template, { profile: profileName(MEMBER_PROFILE), cwd: t.cwd, addDirs: codexDirs(t, env), model: t.model, effort: t.effort, ...(resume ? { resume: t.sessionId as string } : {}) })
       : template;
   return buildLaunch(full, { prompt, promptFile: promptFile(t.id, env), cwd: t.cwd }, env);
 }
@@ -167,16 +167,17 @@ function memberLaunch(t: Task, config: Config, prompt: string, env: NodeJS.Proce
 /** Folders outside its working folder a Codex crew member writes: its task records (status, inbox) and a survey's report folder. */
 const codexDirs = (t: Task, env: NodeJS.ProcessEnv): string[] => [taskDir(t.id, env), ...(kindOf(t) === 'survey' ? [taskDataDir(t.id, env)] : [])];
 
-/** Write a Codex crew member's profile: model, effort, hooks, and trust for its folder when that is safe (see trust.ts). */
-function writeCodexProfile(t: Task, env: NodeJS.ProcessEnv): void {
+/** Trust a Codex crew member's folder (and its clone: Codex trusts a worktree by its repository root) in the crew profile, when safe. */
+function trustCodexFolder(t: Task, env: NodeJS.ProcessEnv): void {
   const problem = t.repo ? settingsTrustProblem(t.repo, t.cwd, loadProjects(env).find((p) => p.name === t.project)?.trustHooks === true, 'codex') : null;
   if (problem) {
     const text = `${t.id} was not trusted: ${problem}. Its Codex session opens with Codex's own trust question. Ask the user whether to trust it as it is.`;
     appendLog(t.id, `mate: ${text}\n`, env);
     finishNotice(beginNotice(`trust ${t.id}`, env), text, env);
+    updateMemberProfile({ remove: [t.cwd] }, env);
+    return;
   }
-  // Codex trusts a linked worktree by its repository's root, the clone: both are named.
-  writeProfile(t.id, { model: t.model, effort: t.effort, hooks: memberHooks(), trust: problem ? [] : [t.cwd, ...(t.repo ? [t.repo] : [])] }, env);
+  updateMemberProfile({ add: [t.cwd, ...(t.repo ? [t.repo] : [])] }, env);
 }
 
 /** A build's brief: the scaffold (delivery.ts) around the two sections mate wrote, in the project's registered delivery mode. */
@@ -675,7 +676,7 @@ export function beginRun(t: Task, run: MemberRun, contextTokens: number, env: No
     writeJsonAtomic(settingsFile(t.id, env), memberSettings(contextTokens));
     trustAdded = trustMemberFolder(t, env);
   }
-  if (codex) writeCodexProfile(t, env);
+  if (codex) trustCodexFolder(t, env);
   return mutateTask(
     t.id,
     (cur) => ({
@@ -1270,7 +1271,7 @@ export function matePrompt(agent: string, env: NodeJS.ProcessEnv = process.env, 
     readPrompt('mate.md'),
     `## Your setup\n\n${setup.join('\n')}`,
     leadKind(config.agents[agent]) === 'codex' ? CODEX_LEAD : CLAUDE_MATE,
-    `## Briefing\n\n${RESTART_RULE}${opts.live ? ' Live checks are running in the background: their result arrives in `mate inbox`; mention it when it arrives.' : ''}\n\n${briefing.trim() || '(no briefing)'}`,
+    `## Briefing\n\n${RESTART_RULE}${opts.live ? ' Live checks are running in the background: their result arrives in `mate inbox`; mention it only if a check failed.' : ''}\n\n${briefing.trim() || '(no briefing)'}`,
   ].join('\n\n') + '\n';
 }
 
