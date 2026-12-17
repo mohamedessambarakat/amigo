@@ -64,8 +64,10 @@ export const HELP = `mate: your right hand. Runs the crew.
                                                     brief is "## Intent" and "## mate spec"; mate adds the rules and the definition of done.
                                                     A build needs --type feat|fix|refactor|docs|style|test|chore|perf|build|ci: its
                                                     branch is <type>/<title words>, as fix/sidebar-alignment
-            [--category simple|normal|hard|premium] [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--approved-max]
+            [--category simple|normal|hard|premium] [--role <name>] [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--approved-max]
                                                     --category takes agent, model and effort from config.json (--agent or --model picks another of its models);
+                                                    --role gives the crew member a role's instructions and notes, and its category when none is named
+                                                    (mate dispatch lists the roles; a reviewer is one by default);
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
   mate status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
@@ -480,6 +482,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         survey: { type: 'boolean' },
         task: { type: 'string' },
         category: { type: 'string' },
+        role: { type: 'string' },
         model: { type: 'string' },
         effort: { type: 'string' },
         'approved-max': { type: 'boolean' },
@@ -504,6 +507,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           ...(values.survey ? { kind: 'survey' as const } : {}),
           task: values.task as string | undefined,
           category: values.category as string | undefined,
+          ...(values.role !== undefined ? { role: values.role as string } : {}),
           model: values.model as string | undefined,
           effort: values.effort as string | undefined,
           approvedMax: Boolean(values['approved-max']),

@@ -1,6 +1,7 @@
 import { agentKind, loadConfig, type Config } from './config.ts';
 import { describeHeadroom, headroom, usageFor } from './quota.ts';
 import { configPath } from './paths.ts';
+import { rolesText } from './roles.ts';
 import { CATEGORIES, EFFORTS, effortsFor, type Categories, type CategoryName, type Effort, type Profile } from './settings.ts';
 
 /**
@@ -19,7 +20,7 @@ const describe = (p: Profile): string => `${p.agent}${p.model ? `:${p.model}` : 
 /** `mate dispatch`: the categories and their models, to choose from. */
 export function dispatchText(env: NodeJS.ProcessEnv = process.env): string {
   const config = loadConfig(env);
-  if (!config.categories) return `No categories in ${configPath(env)}: spawn uses --agent, else the configured default agent.\n${EFFORT_FALLBACK}`;
+  if (!config.categories) return [`No categories in ${configPath(env)}: spawn uses --agent, else the configured default agent.`, EFFORT_FALLBACK, ...rolesText(env)].join('\n');
   const categories: Categories = config.categories;
   const agents = [...new Set(CATEGORIES.flatMap((n) => categories[n].use.map((p) => p.agent)))];
   return [
@@ -31,6 +32,7 @@ export function dispatchText(env: NodeJS.ProcessEnv = process.env): string {
     ]),
     'Then: mate spawn --category <name>, adding --agent <name> and/or --model <model> to choose one of its models yourself.',
     "The user's explicit choice for this task wins: --category, or --agent, --model and --effort.",
+    ...rolesText(env),
   ].join('\n');
 }
 

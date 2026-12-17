@@ -8,6 +8,7 @@ import { HC_ROUTING_ENV, hcInvocation } from './terminal.ts';
 import { run } from './proc.ts';
 import { statusFile } from './status.ts';
 import { FINISHED, beat, listTasks, mutateTask, requireTask, type RemoteInfo, type Task } from './tasks.ts';
+import { roleFor } from './roles.ts';
 
 /**
  * Remote crew members: a crew member that runs on another machine reached through hc (the Mac mini). mate is installed there too,
@@ -284,7 +285,7 @@ function machineTemplate(template: string[]): string[] {
 export function remoteStart(t: Task, project: Project, config: Config, env: NodeJS.ProcessEnv = process.env): RemoteStart {
   const agent = config.agents[t.agent];
   if (!agent) throw new Error(`Agent "${t.agent}" is no longer in config.json`);
-  const input = JSON.stringify({ project: projectFields(project), agent: t.agent, template: machineTemplate(agent.member), followUps: t.followUps, contextTokens: config.memberContextTokens, ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}) });
+  const input = JSON.stringify({ project: projectFields(project), agent: t.agent, template: machineTemplate(agent.member), followUps: t.followUps, contextTokens: config.memberContextTokens, ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.role ? { roleText: roleFor(t, env) } : {}) });
   return remoteCall<RemoteStart>(t.machine as string, 'start', [t.id], { input, timeoutSecs: 300 }, env);
 }
 
