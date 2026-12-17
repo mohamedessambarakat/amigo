@@ -11,12 +11,12 @@ import { resolveDispatch } from '../src/dispatch.ts';
 import { notify } from '../src/notify.ts';
 import { scan } from '../src/watch.ts';
 import { validateLaneCapacity, validateProjectCapacity } from '../src/settings.ts';
-import { answerBoss, holdForBoss } from '../src/holds.ts';
+import { answerUser, holdForUser } from '../src/holds.ts';
 import { resolveExecutable } from '../src/command.ts';
 import { getTask, type Task } from '../src/tasks.ts';
 import { addOrigin, cleanEnv, cleanup, cli, cloneOf, git, idFrom, makeHome, makeRepo, releaseHeld, startBacklog, tmpDir, waitFor } from './helpers.ts';
 
-const home = (env: NodeJS.ProcessEnv): string => env.AMIGO_HOME as string;
+const home = (env: NodeJS.ProcessEnv): string => env.MATE_HOME as string;
 
 function project(dir: string, env: NodeJS.ProcessEnv, mode?: string): { bare: string; clone: string } {
   const repo = makeRepo(join(dir, 'repo'));
@@ -34,13 +34,13 @@ describe('backlog plumbing', () => {
       'count: 3',
       'tasks[3]{id,state,kind,repo,title,hold_kind,hold_reason,hold_until,blocked_by,closed,body}:',
       '  1-fix,in_flight,build,demo,fix footer,"-","-","-",none,"-",""',
-      '  2-look,queued,survey,demo,look at x,captain,"Boss: a, or b",2026-12-01,"1-fix,3-x","-","Boss hold set: x\\nline \\"q\\", comma"',
+      '  2-look,queued,survey,demo,look at x,captain,"user: a, or b",2026-12-01,"1-fix,3-x","-","user hold set: x\\nline \\"q\\", comma"',
       '  3-x,done,build,"-","title, with \\"quotes\\"","-","-","-",none,2026-11-22,""',
       'help[1]:',
     ].join('\n');
     const [a, b, c] = parseList(out);
     assert.deepEqual([a?.id, a?.state, a?.holdKind, a?.blockedBy, a?.body], ['1-fix', 'in_flight', null, [], '']);
-    assert.deepEqual([b?.holdReason, b?.holdUntil, b?.blockedBy, b?.body], ['Boss: a, or b', '2026-12-01', ['1-fix', '3-x'], 'Boss hold set: x\nline "q", comma']);
+    assert.deepEqual([b?.holdReason, b?.holdUntil, b?.blockedBy, b?.body], ['user: a, or b', '2026-12-01', ['1-fix', '3-x'], 'user hold set: x\nline "q", comma']);
     assert.deepEqual([c?.title, c?.repo, c?.closed], ['title, with "quotes"', null, '2026-11-22']);
     assert.deepEqual(toonCells('a,"b,c",,d'), ['a', 'b,c', '', 'd']);
   });
@@ -48,9 +48,9 @@ describe('backlog plumbing', () => {
   it('encodes a hold reason tasks-axi would refuse, and decodes it back', () => {
     assert.equal(encodeReason('plain reason'), 'plain reason');
     const enc = encodeReason('pick (a) or (b)\nsecond line');
-    assert.match(enc, /^amigo-hold-v1:[A-Za-z0-9+/=]+$/);
+    assert.match(enc, /^mate-hold-v1:[A-Za-z0-9+/=]+$/);
     assert.equal(decodeReason(enc), 'pick (a) or (b)\nsecond line');
-    assert.equal(decodeReason('amigo-hold-v1:not base64!'), 'amigo-hold-v1:not base64!');
+    assert.equal(decodeReason('mate-hold-v1:not base64!'), 'mate-hold-v1:not base64!');
   });
 
   it('compares versions and judges what is dispatchable', () => {
@@ -67,7 +67,7 @@ describe('backlog plumbing', () => {
     const why = (id: string) => notDispatchable(all.find((i) => i.id === id) as BacklogItem, all, '2026-06-01');
     assert.equal(why('a'), null);
     assert.match(why('b') ?? '', /blocked by a/);
-    assert.match(why('c') ?? '', /held for the Boss: a or b\?/);
+    assert.match(why('c') ?? '', /held for the user: a or b\?/);
     assert.equal(why('d'), null, 'a hold whose date has passed no longer stops dispatch');
     assert.match(why('e') ?? '', /Done/);
   });
@@ -129,22 +129,22 @@ const categories = {
 
 describe('config.json settings', () => {
   it('refuses what it does not know or cannot use, naming the field', () => {
-    const c = validateConfig({ agents, ENABLE_NOTIFICATIONS: true, ntfyTopic: 'my-topic', amigo: { agent: 'fake', model: 'opus', effort: 'medium' }, categories });
-    assert.deepEqual([c.ENABLE_NOTIFICATIONS, c.ntfyTopic, c.amigo, c.categories], [true, 'my-topic', { agent: 'fake', model: 'opus', effort: 'medium' }, categories]);
+    const c = validateConfig({ agents, ENABLE_NOTIFICATIONS: true, ntfyTopic: 'my-topic', lead: { agent: 'fake', model: 'opus', effort: 'medium' }, categories });
+    assert.deepEqual([c.ENABLE_NOTIFICATIONS, c.ntfyTopic, c.lead, c.categories], [true, 'my-topic', { agent: 'fake', model: 'opus', effort: 'medium' }, categories]);
     assert.deepEqual(validateConfig(c), c, 'what is read can be saved and read again unchanged');
     assert.equal(validateConfig({ agents }).ENABLE_NOTIFICATIONS, false, 'off unless it is turned on');
     assert.throws(() => validateConfig({ agents, enable_notifications: true }), /unknown setting "enable_notifications"/);
     assert.throws(() => validateConfig({ agents, ENABLE_NOTIFICATIONS: 'true' }), /"ENABLE_NOTIFICATIONS" must be true or false/);
-    assert.doesNotThrow(() => validateConfig({ agents, checkTimeoutMin: 10 }), 'an older amigo wrote this one itself');
+    assert.doesNotThrow(() => validateConfig({ agents, checkTimeoutMin: 10 }), 'an older mate wrote this one itself');
     assert.throws(() => validateConfig({ agents: { fake: agents.fake }, categories }), /categories\.hard\.use\[0\]\.agent "codex" is not in "agents"/);
-    assert.throws(() => validateConfig({ agents, amigo: { agent: 'nope' } }), /amigo\.agent "nope" is not in "agents"/);
+    assert.throws(() => validateConfig({ agents, lead: { agent: 'nope' } }), /lead\.agent "nope" is not in "agents"/);
     assert.throws(() => validateConfig({ agents, categories: { simple: categories.simple } }), /categories\.normal is missing/);
     assert.throws(() => validateConfig({ agents, categories: { ...categories, hard: { when: 'x', use: [] } } }), /categories\.hard\.use must be a list with at least one model/);
     assert.throws(() => validateConfig({ agents, categories: { ...categories, hard: { when: 'x', use: [{ agent: 'a', effort: 'huge' }] } } }), /categories\.hard\.use\[0\]\.effort must be one of/);
     assert.throws(() => validateConfig({ agents, ntfyTopic: 'https://ntfy.sh/secret-name' }), (e: Error) => /ntfyTopic must be an ntfy topic name/.test(e.message) && !e.message.includes('secret-name'));
   });
 
-  it('a broken file refuses a command before it acts, wakes amigo once, and never shows the topic', async () => {
+  it('a broken file refuses a command before it acts, wakes mate once, and never shows the topic', async () => {
     const { dir, env } = makeHome();
     try {
       const id = idFrom(cli(env, ['spawn', '--scratch'], 'note').out);
@@ -191,26 +191,26 @@ describe('dispatch categories', () => {
     assert.throws(() => resolveDispatch({ category: 'huge' }, config), /Unknown category "huge"/);
   });
 
-  it('keeps max for the Boss: his word, or a category that declares it', () => {
+  it('keeps max for the user: his word, or a category that declares it', () => {
     assert.equal(resolveDispatch({ category: 'premium' }, config).effort, 'max');
-    assert.throws(() => resolveDispatch({ category: 'simple', effort: 'max' }, config), /--effort max needs the Boss/);
-    assert.throws(() => resolveDispatch({ agent: 'fake', effort: 'max' }, config), /--effort max needs the Boss/);
-    assert.equal(resolveDispatch({ agent: 'fake', effort: 'max', bossMax: true }, config).effort, 'max');
+    assert.throws(() => resolveDispatch({ category: 'simple', effort: 'max' }, config), /--effort max needs the user/);
+    assert.throws(() => resolveDispatch({ agent: 'fake', effort: 'max' }, config), /--effort max needs the user/);
+    assert.equal(resolveDispatch({ agent: 'fake', effort: 'max', approvedMax: true }, config).effort, 'max');
   });
 
-  it('an edited model changes the next launch, for crew members and for amigo itself', () => {
+  it('an edited model changes the next launch, for crew members and for mate itself', () => {
     const { dir, env } = makeHome();
     try {
       const claude = join(dir, process.platform === 'win32' ? 'claude.cmd' : 'claude');
-      const agents = { claude: { amigo: [claude, '{prompt}'], member: [claude, '{prompt}'] } };
+      const agents = { claude: { lead: [claude, '{prompt}'], member: [claude, '{prompt}'] } };
       const on = (model: string, effort: string) => Object.fromEntries(Object.entries(categories).map(([k, c]) => [k, { when: c.when, use: [{ agent: 'claude', model, effort }] }]));
-      setConfig(env, { agents, categories: on('haiku', 'medium'), amigo: { model: 'opus', effort: 'medium' } });
+      setConfig(env, { agents, categories: on('haiku', 'medium'), lead: { model: 'opus', effort: 'medium' } });
       const spawn = () => cli(env, ['spawn', '--scratch', '--category', 'simple', '--dry-run'], 'do it').out;
-      assert.match(spawn(), /--model haiku --effort medium --name amigo-/);
-      assert.match(cli(env, ['--dry-run']).out, /--model opus --effort medium --name amigo /);
-      setConfig(env, { categories: on('sonnet', 'high'), amigo: { model: 'fable' } });
-      assert.match(spawn(), /--model sonnet --effort high --name amigo-/);
-      assert.match(cli(env, ['--dry-run']).out, /--model fable --name amigo /);
+      assert.match(spawn(), /--model haiku --effort medium --name mate-/);
+      assert.match(cli(env, ['--dry-run']).out, /--model opus --effort medium --name mate /);
+      setConfig(env, { categories: on('sonnet', 'high'), lead: { model: 'fable' } });
+      assert.match(spawn(), /--model sonnet --effort high --name mate-/);
+      assert.match(cli(env, ['--dry-run']).out, /--model fable --name mate /);
       assert.match(cli(env, ['spawn', '--scratch'], 'do it').err, /Name the task's category/);
       const listed = cli(env, ['dispatch']).out;
       assert.match(listed, /simple: mechanical work\n {4}- claude:sonnet effort=high/);
@@ -247,7 +247,7 @@ describe('phone notifications', () => {
       });
     });
     await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-    const env = { ...base, AMIGO_NTFY_SERVER: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, NTFY_TOPIC: 'from-env' };
+    const env = { ...base, MATE_NTFY_SERVER: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, NTFY_TOPIC: 'from-env' };
     try {
       assert.match(await notify('failed', 'x', env), /Notifications are off/);
       assert.equal(got.length, 0);
@@ -256,8 +256,8 @@ describe('phone notifications', () => {
       setConfig(env, { ntfyTopic: 'secret-topic' });
       const said = await notify('pr', 'Footer fix waits:\n https://example.com/pull/1', env);
       assert.deepEqual(got, [
-        { url: '/from-env', title: 'amigo: failed or stuck', body: 'The footer fix failed' },
-        { url: '/secret-topic', title: 'amigo: PR waiting for your yes', body: 'Footer fix waits: https://example.com/pull/1' },
+        { url: '/from-env', title: 'mate: failed or stuck', body: 'The footer fix failed' },
+        { url: '/secret-topic', title: 'mate: PR waiting for your yes', body: 'Footer fix waits: https://example.com/pull/1' },
       ]);
       assert.doesNotMatch(said, /secret-topic/);
       await assert.rejects(notify('gossip', 'x', env), /notify needs a kind: decision, failed, pr/);
@@ -266,9 +266,9 @@ describe('phone notifications', () => {
       await assert.rejects(notify('pr', 'x', env), (e: Error) => /was not sent: .* answered 500/.test(e.message) && !e.message.includes('secret-topic'));
       setConfig(env, { ntfyTopic: '' });
       await assert.rejects(notify('pr', 'x', { ...env, NTFY_TOPIC: '' }), /no topic/);
-      const crew = cli({ ...env, AMIGO_TASK: '1-x' }, ['notify', 'pr', 'x']);
+      const crew = cli({ ...env, MATE_TASK: '1-x' }, ['notify', 'pr', 'x']);
       assert.equal(crew.code, 1);
-      assert.match(crew.err, /only amigo can notify/);
+      assert.match(crew.err, /only mate can notify/);
     } finally {
       server.closeAllConnections();
       server.close();
@@ -304,7 +304,7 @@ describe('backlog transitions', () => {
       assert.match(cli(env, ['close', id]).err, /its work has not landed/, 'unlanded work is not torn down');
       assert.equal(item(env, id)?.state, 'in_flight');
       // The merge lands the branch and its cleanup closes the task, which moves the item.
-      const merged = cli(env, ['merge', id, '--boss']);
+      const merged = cli(env, ['merge', id, '--approved']);
       assert.equal(merged.code, 0, merged.err);
       assert.match(merged.out, new RegExp(`Backlog: ${id} is Done`));
       assert.equal(item(env, id)?.state, 'done');
@@ -326,7 +326,7 @@ describe('backlog transitions', () => {
       assert.match(cli(env, ['spawn', '--task', 'later-one'], 'go').err, /cannot be dispatched: it is blocked by readme-fix/);
       const held = cli(env, ['hold', 'readme-fix', '--reason', 'which readme (old or new)?']);
       assert.equal(held.code, 0, held.err);
-      assert.match(cli(env, ['spawn', '--task', 'readme-fix'], 'go').err, /held for the Boss: which readme \(old or new\)\?/);
+      assert.match(cli(env, ['spawn', '--task', 'readme-fix'], 'go').err, /held for the user: which readme \(old or new\)\?/);
       const listed = cli(env, ['backlog', 'list', '--fields', 'hold_reason']);
       assert.match(listed.out, /"which readme \(old or new\)\?"/, 'the list shows the decoded reason');
       assert.equal(cli(env, ['answer', 'readme-fix', '--release', 'the new one']).code, 0);
@@ -370,14 +370,14 @@ describe('backlog transitions', () => {
       startBacklog(env);
       const r = cli({ ...env, FAKE_TASKS_AXI_VERSION: '0.2.5' }, ['spawn', '--scratch'], 'note');
       assert.equal(r.code, 1);
-      assert.match(r.err, /tasks-axi 0\.2\.5 is too old: amigo needs 0\.2\.6 or newer/);
+      assert.match(r.err, /tasks-axi 0\.2\.5 is too old: mate needs 0\.2\.6 or newer/);
     } finally {
       cleanup(dir);
     }
   });
 });
 
-describe('Boss holds', () => {
+describe('user holds', () => {
   it('hold creates or holds an item, keeps its stamp, defers with --until, and answer records his words', () => {
     const { dir, env } = makeHome();
     try {
@@ -387,7 +387,7 @@ describe('Boss holds', () => {
       const first = item(env, 'pick-db') as BacklogItem;
       assert.deepEqual([first.kind, first.repo, first.holdKind, first.holdReason], ['boss', 'repo', 'captain', 'postgres or sqlite?']);
       const stamp = first.body.split('\n')[0];
-      assert.match(stamp ?? '', /^Boss hold set: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+      assert.match(stamp ?? '', /^user hold set: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
       assert.equal(cli(env, ['hold', 'pick-db', '--reason', 'later', '--until', '2099-01-01']).code, 0);
       assert.equal(item(env, 'pick-db')?.body.split('\n')[0], stamp, 'repeating an active hold keeps its stamp');
       assert.equal(item(env, 'pick-db')?.holdUntil, '2099-01-01');
@@ -397,14 +397,14 @@ describe('Boss holds', () => {
       assert.equal(answered.code, 0, answered.err);
       const done = item(env, 'pick-db') as BacklogItem;
       assert.equal(done.state, 'done');
-      assert.match(done.body, /Resolution recorded by amigo\.\nDecision digest: [0-9a-f]{16}\nResolution mode: answered\nAnswered: .*\n\nBoss decision:\nsqlite, keep it simple/);
+      assert.match(done.body, /Resolution recorded by mate\.\nDecision digest: [0-9a-f]{16}\nResolution mode: answered\nAnswered: .*\n\nUser decision:\nsqlite, keep it simple/);
       assert.match(cli(env, ['answer', 'pick-db', 'sqlite, keep it simple']).out, /already records this answer/);
       assert.match(cli(env, ['answer', 'pick-db', 'postgres']).err, /already records a different answer/);
       assert.match(cli(env, ['hold', 'pick-db', '--reason', 'again?']).err, /is Done; a closed item is never reopened/);
       assert.equal(cli(env, ['backlog', 'add', 'plain', 'plain work']).code, 0);
-      assert.match(cli(env, ['answer', 'plain', 'yes']).err, /never held for the Boss/);
-      assert.throws(() => holdForBoss('plain', { reason: 'x', origin: 'plain' }, env), /cannot name itself as its origin/);
-      assert.throws(() => answerBoss('plain', 'x'.repeat(9000), {}, env), /over 8192 bytes/);
+      assert.match(cli(env, ['answer', 'plain', 'yes']).err, /never held for the user/);
+      assert.throws(() => holdForUser('plain', { reason: 'x', origin: 'plain' }, env), /cannot name itself as its origin/);
+      assert.throws(() => answerUser('plain', 'x'.repeat(9000), {}, env), /over 8192 bytes/);
     } finally {
       cleanup(dir);
     }
@@ -426,7 +426,7 @@ describe('surveys', () => {
       const report = readFileSync(join(home(env), 'data', id, 'report.md'), 'utf8');
       assert.match(report, /push exit [1-9]\d*: .*this is a survey: it never pushes/);
       assert.doesNotMatch(git(bare, 'branch', '--list'), /survey-leak/, 'nothing reached origin');
-      assert.match(t.summary ?? '', /complete: exit 0 .*no open Boss call/);
+      assert.match(t.summary ?? '', /complete: exit 0 .*no open user call/);
       assert.deepEqual(getTask(id, env)?.decisions?.holds, []);
       assert.notEqual(cli(env, ['close', id, '--commit']).code, 0, 'close takes no --commit');
       const closed = cli(env, ['close', id]);
@@ -440,17 +440,17 @@ describe('surveys', () => {
     }
   });
 
-  it('is not torn down until its open Boss calls are held and attested; a held work item survives close', async () => {
+  it('is not torn down until its open user calls are held and attested; a held work item survives close', async () => {
     const { dir, env } = makeHome();
     try {
       startBacklog(env);
       const id = idFrom(cli(env, ['spawn', '--scratch', '--survey'], 'Title: compare\nMODE:survey MODE:surveycall').out);
       await waitFor(id, env, ['done']);
       assert.equal(getTask(id, env)?.decisions, undefined, 'the survey did not attest an open call');
-      assert.match(cli(env, ['close', id]).err, /has not passed the Boss-call completion gate: its open Boss calls were never inventoried/);
+      assert.match(cli(env, ['close', id]).err, /has not passed the user-call completion gate: its open user calls were never inventoried/);
       // a crew member may attest only its own empty inventory
-      assert.match(cli({ ...env, AMIGO_TASK: id }, ['complete', id, 'x']).err, /you may only run "complete/);
-      assert.match(cli({ ...env, AMIGO_TASK: id }, ['hold', 'x', '--reason', 'y']).err, /only amigo can hold work/);
+      assert.match(cli({ ...env, MATE_TASK: id }, ['complete', id, 'x']).err, /you may only run "complete/);
+      assert.match(cli({ ...env, MATE_TASK: id }, ['hold', 'x', '--reason', 'y']).err, /only mate can hold work/);
       assert.match(cli(env, ['complete', id, 'nope']).err, /nope: there is no such backlog item/);
       assert.match(cli(env, ['complete', id, id]).err, /it is the survey itself/);
       // the call gates the survey's own follow-up work: hold that item
@@ -459,10 +459,10 @@ describe('surveys', () => {
       const attested = cli(env, ['complete', id, 'ab-call']);
       assert.equal(attested.code, 0, attested.err);
       assert.match(attested.out, /carried by ab-call/);
-      assert.equal(cli(env, ['hold', id, '--reason', 'ship the fix?']).code, 0, 'the survey item itself held for the Boss');
+      assert.equal(cli(env, ['hold', id, '--reason', 'ship the fix?']).code, 0, 'the survey item itself held for the user');
       const closed = cli(env, ['close', id]);
       assert.equal(closed.code, 0, closed.err);
-      assert.match(closed.out, new RegExp(`Backlog: ${id} stays open, still held for the Boss`));
+      assert.match(closed.out, new RegExp(`Backlog: ${id} stays open, still held for the user`));
       const kept = item(env, id) as BacklogItem;
       assert.deepEqual([kept.state, kept.holdKind], ['queued', 'captain']);
       assert.ok(item(env, 'ab-call')?.holdKind === 'captain', 'the call stays open after the survey is gone');
@@ -513,7 +513,7 @@ describe('capacity holds spawns back', () => {
 
   it('lane capacity with admit-spawns keeps a crew member queued beyond the cap', async () => {
     const { dir, env: base } = makeHome();
-    const env = { ...base, AMIGO_LOAD1: '0', AMIGO_CORES: '8', AMIGO_DISK_FREE_MB: '500000', AMIGO_FREE_MB: '60000' };
+    const env = { ...base, MATE_LOAD1: '0', MATE_CORES: '8', MATE_DISK_FREE_MB: '500000', MATE_FREE_MB: '60000' };
     try {
       setConfig(env, { laneCapacity: { cap: 1, admitSpawns: true } });
       const a = idFrom(cli(env, ['spawn', '--scratch'], 'MODE:hold').out);
@@ -538,17 +538,17 @@ const realAxi = resolveExecutable('tasks-axi', cleanEnv());
 describe('against the real tasks-axi', { skip: realAxi ? false : 'tasks-axi is not installed' }, () => {
   it('reads, holds, answers and closes through the installed tool', () => {
     const dir = tmpDir();
-    const env = { ...cleanEnv(), AMIGO_HOME: join(dir, 'home') };
+    const env = { ...cleanEnv(), MATE_HOME: join(dir, 'home') };
     try {
       mkdirSync(join(dir, 'home', 'data'), { recursive: true });
-      holdForBoss('db-call', { reason: 'pick (a) or "b"?\nsecond line', title: 'title, with "quotes"', project: 'repo' }, env);
+      holdForUser('db-call', { reason: 'pick (a) or "b"?\nsecond line', title: 'title, with "quotes"', project: 'repo' }, env);
       const it = listItems(env).find((i) => i.id === 'db-call') as BacklogItem;
       assert.deepEqual([it.title, it.state, it.kind, it.repo, it.holdKind, it.holdReason], ['title, with "quotes"', 'queued', 'boss', 'repo', 'captain', 'pick (a) or "b"?\nsecond line']);
-      assert.match(it.body, /^Boss hold set: /);
-      answerBoss('db-call', 'b, "obviously"', {}, env);
+      assert.match(it.body, /^user hold set: /);
+      answerUser('db-call', 'b, "obviously"', {}, env);
       const done = listItems(env).find((i) => i.id === 'db-call') as BacklogItem;
       assert.equal(done.state, 'done');
-      assert.match(done.body, /Boss decision:\nb, "obviously"/);
+      assert.match(done.body, /user decision:\nb, "obviously"/);
       assert.match(readFileSync(join(dir, 'home', 'data', 'backlog.md'), 'utf8'), /## Done/);
     } finally {
       cleanup(dir);

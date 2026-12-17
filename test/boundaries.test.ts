@@ -27,7 +27,7 @@ function hooksThatMark(dir: string, marker: string, names: string[]): string {
   return hooks.replaceAll('\\', '/');
 }
 
-/** A clone of a fresh origin, the way amigo keeps one. */
+/** A clone of a fresh origin, the way mate keeps one. */
 function cloneWithOrigin(dir: string): { clone: string; bare: string } {
   const repo = makeRepo(join(dir, 'repo'));
   const bare = addOrigin(dir, repo);
@@ -36,7 +36,7 @@ function cloneWithOrigin(dir: string): { clone: string; bare: string } {
   return { clone, bare };
 }
 
-describe('config a crew member plants in the shared git config never runs in amigo', () => {
+describe('config a crew member plants in the shared git config never runs in mate', () => {
   it('a core.hooksPath set from a worktree runs no hook in the next lease', () => {
     const { dir, env } = makeHome();
     try {
@@ -125,12 +125,12 @@ describe('config a crew member plants in the shared git config never runs in ami
   });
 });
 
-/** A home whose `claude` agent (a shim running the fake agent) makes crew members Claude Code sessions, the ones amigo trusts. */
+/** A home whose `claude` agent (a shim running the fake agent) makes crew members Claude Code sessions, the ones mate trusts. */
 function claudeHome(): { dir: string; env: NodeJS.ProcessEnv } {
   const made = makeHome();
   const win = process.platform === 'win32';
   const shim = join(made.dir, win ? 'claude.cmd' : 'claude');
-  const file = join(made.env.AMIGO_HOME as string, 'config', 'config.json');
+  const file = join(made.env.MATE_HOME as string, 'config', 'config.json');
   const config = JSON.parse(readFileSync(file, 'utf8')) as { agents: Record<string, unknown> };
   config.agents.claude = { member: [shim, '{prompt}'] };
   writeFileSync(file, JSON.stringify({ ...config, defaultAgent: 'claude' }));
@@ -148,8 +148,8 @@ function repoWithSettings(dir: string, settings: object): string {
 }
 
 const trusted = (env: NodeJS.ProcessEnv, folder: string): boolean => {
-  if (!existsSync(env.AMIGO_CLAUDE_JSON as string)) return false;
-  const projects = (JSON.parse(readFileSync(env.AMIGO_CLAUDE_JSON as string, 'utf8')) as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> }).projects ?? {};
+  if (!existsSync(env.MATE_CLAUDE_JSON as string)) return false;
+  const projects = (JSON.parse(readFileSync(env.MATE_CLAUDE_JSON as string, 'utf8')) as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> }).projects ?? {};
   return Object.entries(projects).some(([k, v]) => trustKey(k).toLowerCase() === trustKey(folder).toLowerCase() && v.hasTrustDialogAccepted === true);
 };
 
@@ -169,7 +169,7 @@ describe('a crew worktree is trusted only while its Claude settings are the proj
     }
   });
 
-  it('does not trust a worktree of a project whose default branch defines hooks the Boss never confirmed, and says why', async () => {
+  it('does not trust a worktree of a project whose default branch defines hooks the user never confirmed, and says why', async () => {
     const { dir, env } = claudeHome();
     try {
       cli(env, ['add', repoWithSettings(dir, hook), '--mode', 'local-only']);
@@ -186,7 +186,7 @@ describe('a crew worktree is trusted only while its Claude settings are the proj
     }
   });
 
-  it('trusts it once the Boss confirmed the project with --trust-hooks', async () => {
+  it('trusts it once the user confirmed the project with --trust-hooks', async () => {
     const { dir, env } = claudeHome();
     try {
       cli(env, ['add', repoWithSettings(dir, hook), '--mode', 'local-only', '--trust-hooks']);
@@ -289,7 +289,7 @@ describe('secret-looking files and contents are never landed', () => {
       kinds.forEach(([kind, secret], i) => {
         assert.throws(
           () => mergeLocal(build(`${i}-kind`, 'notes.txt', `const token = '${secret}';`), env),
-          (err: Error) => err.message.includes(`notes.txt (${kind})`) && !err.message.includes(secret) && /not waivable, not even with --boss/.test(err.message),
+          (err: Error) => err.message.includes(`notes.txt (${kind})`) && !err.message.includes(secret) && /not waivable, not even with --approved/.test(err.message),
           kind,
         );
       });
@@ -401,7 +401,7 @@ describe('config that makes git run a program through a URL, a work tree or a su
   });
 });
 
-describe('git in a live folder is the Boss\'s own', () => {
+describe('git in a live folder is the user\'s own', () => {
   it('fast-forwarding a live install runs its own hooks', () => {
     const { dir } = makeHome();
     try {
@@ -427,16 +427,16 @@ describe('git in a live folder is the Boss\'s own', () => {
 function envDumper(dir: string, out: string, kind: 'gh' | 'nm'): { env: NodeJS.ProcessEnv } {
   const script = join(dir, `dump-${kind}.mjs`);
   writeFileSync(script, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(out.replaceAll('\\', '/'))}, JSON.stringify(process.env));\nprocess.exit(1);\n`);
-  if (kind === 'nm') return { env: { AMIGO_NO_MISTAKES: script } };
+  if (kind === 'nm') return { env: { MATE_NO_MISTAKES: script } };
   const win = process.platform === 'win32';
   const shim = join(dir, win ? 'gh-dump.cmd' : 'gh-dump');
   writeFileSync(shim, win ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
-  return { env: { AMIGO_GH: shim } };
+  return { env: { MATE_GH: shim } };
 }
 
 const gitConfigValues = (dumped: Record<string, string>): string[] => Object.entries(dumped).filter(([k]) => /^GIT_CONFIG_(KEY|VALUE)_/.test(k)).map(([, v]) => v);
 
-describe('the programs amigo runs next to git get the safe config only where it is harmless', () => {
+describe('the programs mate runs next to git get the safe config only where it is harmless', () => {
   it('a no-mistakes status read gets no-fsmonitor but no hooksPath (a daemon it starts would inherit it)', () => {
     const { dir, env } = makeHome();
     try {
@@ -520,7 +520,7 @@ describe('the content scan reads only added lines and only the branch\'s own cha
   });
 });
 
-describe('git runs only with config on amigo\'s allowlist, over transports on its allowlist', () => {
+describe('git runs only with config on mate\'s allowlist, over transports on its allowlist', () => {
   it('a remote URL on any <x>:: transport with a git alias for its helper runs nothing', () => {
     const { dir } = makeHome();
     try {
@@ -555,7 +555,7 @@ describe('git runs only with config on amigo\'s allowlist, over transports on it
     }
   });
 
-  // The keys of the real clones under ~/.amigo/projects (git's own, the no-mistakes remote with a local path, a worktree's: the same shared config).
+  // The keys of the real clones under ~/.mate/projects (git's own, the no-mistakes remote with a local path, a worktree's: the same shared config).
   const REAL_CLONES: [string, string][] = [
     ['core.repositoryformatversion', '0'], ['core.filemode', 'false'], ['core.bare', 'false'], ['core.logallrefupdates', 'true'], ['core.symlinks', 'false'], ['core.ignorecase', 'true'],
     ['remote.origin.url', 'https://github.com/example/repo.git'], ['remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
@@ -582,7 +582,7 @@ describe('git runs only with config on amigo\'s allowlist, over transports on it
     }
   });
 
-  it('a setting that is not on the list is refused, naming it and telling the Boss how to inspect and remove it', () => {
+  it('a setting that is not on the list is refused, naming it and telling the user how to inspect and remove it', () => {
     const { dir } = makeHome();
     try {
       const { clone } = cloneWithOrigin(dir);
@@ -597,7 +597,7 @@ describe('git runs only with config on amigo\'s allowlist, over transports on it
   });
 });
 
-describe('a live folder is never amigo\'s own clone or pool', () => {
+describe('a live folder is never mate\'s own clone or pool', () => {
   const project = (clone: string, live: string) => ({ name: 'p', path: clone, live });
 
   it("is skipped when it is the clone, a worktree of the clone, or inside the projects folder or the worktree pool", () => {
@@ -605,9 +605,9 @@ describe('a live folder is never amigo\'s own clone or pool', () => {
     try {
       const { clone } = cloneWithOrigin(dir);
       const leased = leaseWorktree(clone, '1-a', 'feat/a', env);
-      for (const live of [clone, leased.worktree, join(env.AMIGO_HOME as string, 'projects', 'other'), join(env.AMIGO_HOME as string, 'state', 'worktrees', 'x')]) {
+      for (const live of [clone, leased.worktree, join(env.MATE_HOME as string, 'projects', 'other'), join(env.MATE_HOME as string, 'state', 'worktrees', 'x')]) {
         mkdirSync(live, { recursive: true });
-        assert.match(fastForwardLive(project(clone, live), env) ?? '', /skipped: .*amigo's own/, live);
+        assert.match(fastForwardLive(project(clone, live), env) ?? '', /skipped: .*mate's own/, live);
       }
     } finally {
       cleanup(dir);
@@ -724,8 +724,8 @@ describe("what the lead's git does is not changed by what a crew member plants",
   });
 
   it('the no-mistakes daemon gets the transport allowlist, no colour, no gc and no prompts, but keeps the project\'s own hooks', () => {
-    const env = daemonEnv({ AMIGO_HOME: 'x', PATH: 'p' });
-    assert.equal(env.AMIGO_HOME, undefined);
+    const env = daemonEnv({ MATE_HOME: 'x', PATH: 'p' });
+    assert.equal(env.MATE_HOME, undefined);
     assert.equal(env.GIT_ALLOW_PROTOCOL, 'https:http:ssh:file');
     assert.equal(env.GIT_TERMINAL_PROMPT, '0');
     const values = Object.entries(env).filter(([k]) => /^GIT_CONFIG_(KEY|VALUE)_/.test(k)).map(([, v]) => v);
@@ -734,7 +734,7 @@ describe("what the lead's git does is not changed by what a crew member plants",
   });
 });
 
-describe("amigo fetches from the registered source, not from what the clone's config says", () => {
+describe("mate fetches from the registered source, not from what the clone's config says", () => {
   /** A project registered from a local bare repo, an evil bare repo that is ahead of it, and a live folder of the project. */
   function registered(dir: string, env: NodeJS.ProcessEnv) {
     const repo = makeRepo(join(dir, 'repo'));
@@ -759,7 +759,7 @@ describe("amigo fetches from the registered source, not from what the clone's co
       const { clone, bare } = registered(dir, env);
       const source = loadProjects(env)[0]?.source as string;
       assert.deepEqual(originFetchArgs(clone, env), [source, '+refs/heads/*:refs/remotes/origin/*']);
-      assert.equal(originFetchArgs(join(dir, 'not-registered'), env)[0], 'origin', 'a clone amigo does not manage keeps its origin');
+      assert.equal(originFetchArgs(join(dir, 'not-registered'), env)[0], 'origin', 'a clone mate does not manage keeps its origin');
       assert.ok(source.replaceAll('\\', '/').toLowerCase().endsWith('origin.git'), bare);
     } finally {
       cleanup(dir);

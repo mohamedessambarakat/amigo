@@ -4,7 +4,7 @@ import { run, safeGitEnv } from './proc.ts';
 import type { Task } from './tasks.ts';
 
 /**
- * GitHub pull requests: the live reads `amigo merge` and the after-PR watch rely on (GitHub
+ * GitHub pull requests: the live reads `mate merge` and the after-PR watch rely on (GitHub
  * only). Every condition is read live, never taken from recorded metadata.
  */
 export interface PrRef {
@@ -50,7 +50,7 @@ export interface PrView {
 const VIEW_FIELDS = 'state,isDraft,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,statusCheckRollup,mergeCommit';
 
 function gh(args: string[], cwd: string, env: NodeJS.ProcessEnv): { ok: boolean; out: string; err: string } {
-  // gh may run git in cwd (the clone): it gets amigo's safe git config like every other program that does.
+  // gh may run git in cwd (the clone): it gets mate's safe git config like every other program that does.
   const r = runGh(args, cwd, safeGitEnv(env));
   if (r.error) return { ok: false, out: '', err: `gh failed to start: ${r.error.message}` };
   return { ok: r.status === 0, out: r.stdout, err: (r.stderr || r.stdout).trim() };
@@ -248,7 +248,7 @@ export function verifyMergeable(view: PrView, required: RequiredChecks, opts: { 
   if (view.isDraft !== false) refusals.push('the pull request is a draft');
   if (view.mergeStateStatus === 'DIRTY') refusals.push('mergeStateStatus is DIRTY (conflicts)');
   if (!view.statusCheckRollup.length && !opts.noCi) {
-    refusals.push(`no checks have reported at head ${view.headRefOid} (CI may not have started yet; a project with no CI is registered with amigo add <source> --no-ci)`);
+    refusals.push(`no checks have reported at head ${view.headRefOid} (CI may not have started yet; a project with no CI is registered with mate add <source> --no-ci)`);
   }
   const red = checksNotGreen(view.statusCheckRollup).filter((n) => n !== opts.allowRed);
   for (const n of red) refusals.push(`check '${n}' is not green`);

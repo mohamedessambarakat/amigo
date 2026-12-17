@@ -11,17 +11,17 @@ import { listTasks, type Task } from './tasks.ts';
 /**
  * The shared no-mistakes daemon: read it, and on Windows start it again when it is positively down.
  *
- * Why amigo starts it: on Windows a non-elevated `no-mistakes daemon start` cannot register its logon task (v1.84 asks for an
+ * Why mate starts it: on Windows a non-elevated `no-mistakes daemon start` cannot register its logon task (v1.84 asks for an
  * any-user trigger, which needs admin), so it falls back to a detached child of whoever ran it. That child stays in the
  * caller's job object. A herdr terminal's job kills every member when it closes, so the daemon dies with the terminal that
- * started it, and nothing brings it back after a reboot. amigo starts it outside every job (CREATE_BREAKAWAY_FROM_JOB), so it
- * outlives the terminal and the watcher. On macOS and Linux launchd or systemd own the daemon, and amigo only reads it.
+ * started it, and nothing brings it back after a reboot. mate starts it outside every job (CREATE_BREAKAWAY_FROM_JOB), so it
+ * outlives the terminal and the watcher. On macOS and Linux launchd or systemd own the daemon, and mate only reads it.
  *
  * Only `daemon status` and `daemon start` are ever run: never stop, restart or update. Only positive evidence counts as down
  * (not running, a pid that is no longer running, a refused socket); a timeout or any other output is "unknown" and leaves the
  * daemon alone. `daemon start` kills a `daemon run` that does not answer, so a start is launched only when the daemon read down
- * on two reads at least AMIGO_NM_DOWN_GAP_MS apart (above no-mistakes' 45 s readiness budget), no `daemon run` process exists
- * for this NM_HOME, and the nm-daemon lock is held: the watcher, `amigo daemon` and spawn share it.
+ * on two reads at least MATE_NM_DOWN_GAP_MS apart (above no-mistakes' 45 s readiness budget), no `daemon run` process exists
+ * for this NM_HOME, and the nm-daemon lock is held: the watcher, `mate daemon` and spawn share it.
  */
 
 export type DaemonState = 'up' | 'down' | 'unknown';
@@ -37,17 +37,17 @@ const ms = (v: string | undefined, fallback: number): number => {
 };
 
 /** How long one `daemon status` may take before it counts as unknown. */
-const statusTimeout = (env: NodeJS.ProcessEnv) => ms(env.AMIGO_NM_STATUS_TIMEOUT_MS, 15_000);
+const statusTimeout = (env: NodeJS.ProcessEnv) => ms(env.MATE_NM_STATUS_TIMEOUT_MS, 15_000);
 /** How long a launched daemon gets to answer (no-mistakes' own readiness budget is 45 s). */
-const startWait = (env: NodeJS.ProcessEnv) => ms(env.AMIGO_NM_START_WAIT_MS, 90_000);
+const startWait = (env: NodeJS.ProcessEnv) => ms(env.MATE_NM_START_WAIT_MS, 90_000);
 /** Two down reads at least this far apart before a start: a daemon that is still starting reads down for up to 45 s. */
-const downGap = (env: NodeJS.ProcessEnv) => ms(env.AMIGO_NM_DOWN_GAP_MS, 50_000);
+const downGap = (env: NodeJS.ProcessEnv) => ms(env.MATE_NM_DOWN_GAP_MS, 50_000);
 /** A daemon launched this many times inside the window keeps dying: stop launching and say so once. */
 const LOOP_LAUNCHES = 3;
-const loopWindow = (env: NodeJS.ProcessEnv) => ms(env.AMIGO_NM_LOOP_WINDOW_MS, 30 * 60_000);
+const loopWindow = (env: NodeJS.ProcessEnv) => ms(env.MATE_NM_LOOP_WINDOW_MS, 30 * 60_000);
 
-/** Whether amigo starts a down daemon here: Windows only (AMIGO_NM_AUTOSTART=1 forces it, for tests). */
-export const autostart = (env: NodeJS.ProcessEnv): boolean => env.AMIGO_NM_AUTOSTART === '1' || (env.AMIGO_NM_AUTOSTART !== '0' && process.platform === 'win32');
+/** Whether mate starts a down daemon here: Windows only (MATE_NM_AUTOSTART=1 forces it, for tests). */
+export const autostart = (env: NodeJS.ProcessEnv): boolean => env.MATE_NM_AUTOSTART === '1' || (env.MATE_NM_AUTOSTART !== '0' && process.platform === 'win32');
 
 interface NmCommand {
   file: string;
@@ -56,9 +56,9 @@ interface NmCommand {
   shim?: string;
 }
 
-/** AMIGO_NO_MISTAKES (a program or, for tests, a .mjs script run by this Node), else `no-mistakes` on PATH. */
+/** MATE_NO_MISTAKES (a program or, for tests, a .mjs script run by this Node), else `no-mistakes` on PATH. */
 function nmCommand(env: NodeJS.ProcessEnv): NmCommand | null {
-  const o = env.AMIGO_NO_MISTAKES;
+  const o = env.MATE_NO_MISTAKES;
   if (o && /\.(m|c)?js$/i.test(o)) return existsSync(o) ? { file: process.execPath, pre: [o] } : null;
   const file = resolveExecutable(o || 'no-mistakes', env);
   if (!file) return null;
@@ -99,7 +99,7 @@ const meaningful = (s: string): string =>
 /** Positive evidence the daemon is not there. */
 const DOWN = /\bdaemon not running\b|\bis no longer running\b|actively refused|connection refused|ECONNREFUSED/i;
 
-/** One pipeline run as `no-mistakes axi status` prints it (TOON): only the fields amigo reads. */
+/** One pipeline run as `no-mistakes axi status` prints it (TOON): only the fields mate reads. */
 export interface NmRun {
   id?: string;
   branch?: string;
@@ -277,8 +277,8 @@ export function daemonRunProcesses(env: NodeJS.ProcessEnv): number[] | null {
 }
 
 /**
- * Starts the command line in AMIGO_DETACH_CMDLINE as a console-less process outside every job object (inside the job when
- * one forbids breakaway, or AMIGO_NM_NO_BREAKAWAY=1 for tests), with this environment minus that variable, and prints
+ * Starts the command line in MATE_DETACH_CMDLINE as a console-less process outside every job object (inside the job when
+ * one forbids breakaway, or MATE_NM_NO_BREAKAWAY=1 for tests), with this environment minus that variable, and prints
  * "<pid> breakaway|in-job".
  */
 const WINDOWS_LAUNCHER = String.raw`$ErrorActionPreference = 'Stop'
@@ -286,7 +286,7 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
-public static class AmigoDetach {
+public static class MateDetach {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
   struct SI { public int cb; public string r; public string d; public string t; public int x, y, xs, ys, xc, yc, fill, flags; public short show, r2; public IntPtr r3, i, o, e; }
   [StructLayout(LayoutKind.Sequential)]
@@ -309,20 +309,20 @@ public static class AmigoDetach {
   }
 }
 '@
-$line = $env:AMIGO_DETACH_CMDLINE
-$breakaway = $env:AMIGO_NM_NO_BREAKAWAY -ne '1'
-Remove-Item Env:AMIGO_DETACH_CMDLINE
-Remove-Item Env:AMIGO_NM_NO_BREAKAWAY -ErrorAction SilentlyContinue
-[AmigoDetach]::Start($line, $breakaway)`;
+$line = $env:MATE_DETACH_CMDLINE
+$breakaway = $env:MATE_NM_NO_BREAKAWAY -ne '1'
+Remove-Item Env:MATE_DETACH_CMDLINE
+Remove-Item Env:MATE_NM_NO_BREAKAWAY -ErrorAction SilentlyContinue
+[MateDetach]::Start($line, $breakaway)`;
 
 /**
- * The environment the daemon gets: none of amigo's or Claude Code's own variables, so its agents never look like
- * amigo's lead. It also gets the safe git environment without the hooks
+ * The environment the daemon gets: none of mate's or Claude Code's own variables, so its agents never look like
+ * mate's lead. It also gets the safe git environment without the hooks
  * switched off (READ_GIT_CONFIG): the transport allowlist, no colour, no auto gc or maintenance, no prompts. Its pipeline runs crew
  * code and the project's own hooks by design, so hooksPath stays as the project has it, but a planted remote URL still cannot run a
  * program in it, nor a credential dialog open.
  */
-export const daemonEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => safeGitEnv(Object.fromEntries(Object.entries(env).filter(([k]) => !/^(AMIGO_|CLAUDE)/i.test(k))), READ_GIT_CONFIG);
+export const daemonEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => safeGitEnv(Object.fromEntries(Object.entries(env).filter(([k]) => !/^(MATE_|CLAUDE)/i.test(k))), READ_GIT_CONFIG);
 
 /** Launch `daemon start` so neither it nor the daemon it spawns belongs to this process or its terminal. It does not wait. */
 export function launchStart(env: NodeJS.ProcessEnv): { ok: true; how: string } | { ok: false; error: string } {
@@ -341,7 +341,7 @@ export function launchStart(env: NodeJS.ProcessEnv): { ok: true; how: string } |
   }
   const encoded = Buffer.from(WINDOWS_LAUNCHER, 'utf16le').toString('base64');
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
-    env: { ...childEnv, AMIGO_DETACH_CMDLINE: inv.line, ...(env.AMIGO_NM_NO_BREAKAWAY === '1' ? { AMIGO_NM_NO_BREAKAWAY: '1' } : {}) },
+    env: { ...childEnv, MATE_DETACH_CMDLINE: inv.line, ...(env.MATE_NM_NO_BREAKAWAY === '1' ? { MATE_NM_NO_BREAKAWAY: '1' } : {}) },
     // The daemon inherits this folder: never a worktree or temporary folder it would keep from being deleted.
     cwd: homedir(),
     encoding: 'utf8',
@@ -354,7 +354,7 @@ export function launchStart(env: NodeJS.ProcessEnv): { ok: true; how: string } |
   return { ok: true, how: /breakaway/.test(out) ? 'outside the terminal job' : 'inside the terminal job (it forbids breakaway, so it may die with this terminal)' };
 }
 
-/** What amigo remembers about the daemon between reads (state/nm-daemon.json). */
+/** What mate remembers about the daemon between reads (state/nm-daemon.json). */
 interface Memory {
   /** When the current down episode was first read (0: not down). */
   firstDownAt: number;
@@ -374,9 +374,9 @@ const loadMemory = (env: NodeJS.ProcessEnv): Memory => {
 };
 
 export type Tend =
-  /** Nothing to do or say: running, unreadable, not installed, or not amigo's to start here. */
+  /** Nothing to do or say: running, unreadable, not installed, or not mate's to start here. */
   | { kind: 'none'; reading: DaemonReading | null; note: string }
-  /** Down, and amigo is confirming it, waiting for another starter, or waiting for its own launch to answer. */
+  /** Down, and mate is confirming it, waiting for another starter, or waiting for its own launch to answer. */
   | { kind: 'pending'; reading: DaemonReading; note: string }
   | { kind: 'restarted'; was: string; now: DaemonReading; how: string }
   | { kind: 'failed'; was: string; error: string }
@@ -390,7 +390,7 @@ export type Tend =
  */
 export function tendDaemon(env: NodeJS.ProcessEnv, now = Date.now(), opts: { waitMs?: number } = {}): Tend {
   if (!nmCommand(env)) return { kind: 'none', reading: null, note: 'no-mistakes is not installed' };
-  // Held by another tender (the watcher, amigo daemon, a spawn): a caller that cannot wait throws, and looks again later.
+  // Held by another tender (the watcher, mate daemon, a spawn): a caller that cannot wait throws, and looks again later.
   return withLock(lockPath('nm-daemon', env), () => tendLocked(env, now), 180_000, opts.waitMs ?? 185_000);
 }
 
@@ -443,7 +443,7 @@ function tendLocked(env: NodeJS.ProcessEnv, now: number): Tend {
   return pending('started; waiting for it to answer');
 }
 
-/** `amigo daemon`: tend until the outcome is known, bounded. */
+/** `mate daemon`: tend until the outcome is known, bounded. */
 export function ensureDaemon(env: NodeJS.ProcessEnv): Tend {
   const deadline = Date.now() + downGap(env) + startWait(env) + 30_000;
   for (;;) {
@@ -457,16 +457,16 @@ export function ensureDaemon(env: NodeJS.ProcessEnv): Tend {
 export const openPipelineBuilds = (env: NodeJS.ProcessEnv): Task[] =>
   listTasks(env).filter((t) => t.mode === 'no-mistakes' && !t.merge && !['queued', 'closing', 'closed'].includes(t.status));
 
-/** One line for amigo about a look at the daemon. */
+/** One line for mate about a look at the daemon. */
 export function describeTend(t: Tend, builds: readonly Task[]): string {
   const ids = builds.map((b) => b.id).join(', ');
   switch (t.kind) {
     case 'restarted':
-      return `no-mistakes daemon was down (${t.was}); amigo started it again ${t.how} (${t.now.detail}).${ids ? ` Steer each open no-mistakes build (${ids}) to reattach: \`no-mistakes axi run\` from its own worktree, after reading \`no-mistakes axi status\`.` : ''}`;
+      return `no-mistakes daemon was down (${t.was}); mate started it again ${t.how} (${t.now.detail}).${ids ? ` Steer each open no-mistakes build (${ids}) to reattach: \`no-mistakes axi run\` from its own worktree, after reading \`no-mistakes axi status\`.` : ''}`;
     case 'failed':
-      return `no-mistakes daemon is down (${t.was}) and amigo could not start it: ${t.error}.${ids ? ` Open no-mistakes builds stranded: ${ids}.` : ''} Tell the Boss.`;
+      return `no-mistakes daemon is down (${t.was}) and mate could not start it: ${t.error}.${ids ? ` Open no-mistakes builds stranded: ${ids}.` : ''} Tell the user.`;
     case 'keeps-dying':
-      return `no-mistakes daemon keeps dying: amigo started it ${t.launches} times in ${t.minutes} min and it is down again (${t.was}). amigo stopped starting it until that window passes.${ids ? ` Open no-mistakes builds stranded: ${ids}.` : ''} Tell the Boss.`;
+      return `no-mistakes daemon keeps dying: mate started it ${t.launches} times in ${t.minutes} min and it is down again (${t.was}). mate stopped starting it until that window passes.${ids ? ` Open no-mistakes builds stranded: ${ids}.` : ''} Tell the user.`;
     case 'pending':
       return `no-mistakes daemon is down (${t.reading.detail}); ${t.note}.`;
     default:

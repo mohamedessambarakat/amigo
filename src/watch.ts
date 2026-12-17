@@ -19,7 +19,7 @@ import { appendWake, findDelivery, markAnnounced, readQueue, recordDelivery, tak
  * The zero-token watcher (ported from fm-watch.sh and fm-watch-arm.sh). It sleeps on the fleet, classifies every
  * event in code, absorbs the benign majority, and closes only for an actionable one, printing one reason line per wake:
  *
- *   signal: <id> <status>: <summary>   a crew member finished a turn amigo has not read (done, blocked, question, failed)
+ *   signal: <id> <status>: <summary>   a crew member finished a turn mate has not read (done, blocked, question, failed)
  *   stale: <id> (...)                  a crew member stopped responding: its session died mid-turn, or it made no progress
  *                                      past the threshold with no declared wait
  *   check: <name>: <output>            a registered check printed something (always actionable)
@@ -68,27 +68,27 @@ export interface WatchTunables {
 }
 
 export function tunables(env: NodeJS.ProcessEnv): WatchTunables {
-  const poll = num(env.AMIGO_POLL_SECS, 15, 0.05);
+  const poll = num(env.MATE_POLL_SECS, 15, 0.05);
   return {
     poll,
-    staleIdle: num(env.AMIGO_STALE_SECS, 240),
-    staleUnknown: num(env.AMIGO_STALE_UNKNOWN_SECS, 1800),
-    busyMax: num(env.AMIGO_BUSY_MAX_SECS, 3600),
-    pauseResurface: num(env.AMIGO_PAUSE_RESURFACE_SECS, 14_400),
-    staleEscalate: num(env.AMIGO_STALE_ESCALATE_SECS, 240),
-    heartbeat: num(env.AMIGO_HEARTBEAT_SECS, 600),
-    heartbeatMax: num(env.AMIGO_HEARTBEAT_MAX_SECS, 7200),
-    checkInterval: num(env.AMIGO_CHECK_INTERVAL_SECS, 300),
-    checkTimeout: num(env.AMIGO_CHECK_TIMEOUT_SECS, 30, 1),
-    prPoll: num(env.AMIGO_PR_POLL_SECS, 120),
-    nmDaemon: num(env.AMIGO_NM_DAEMON_SECS, 30),
-    signalGrace: num(env.AMIGO_SIGNAL_GRACE_SECS, 5),
-    maxCycle: num(env.AMIGO_WATCH_MAX_SECS, 6 * 3600, 1),
+    staleIdle: num(env.MATE_STALE_SECS, 240),
+    staleUnknown: num(env.MATE_STALE_UNKNOWN_SECS, 1800),
+    busyMax: num(env.MATE_BUSY_MAX_SECS, 3600),
+    pauseResurface: num(env.MATE_PAUSE_RESURFACE_SECS, 14_400),
+    staleEscalate: num(env.MATE_STALE_ESCALATE_SECS, 240),
+    heartbeat: num(env.MATE_HEARTBEAT_SECS, 600),
+    heartbeatMax: num(env.MATE_HEARTBEAT_MAX_SECS, 7200),
+    checkInterval: num(env.MATE_CHECK_INTERVAL_SECS, 300),
+    checkTimeout: num(env.MATE_CHECK_TIMEOUT_SECS, 30, 1),
+    prPoll: num(env.MATE_PR_POLL_SECS, 120),
+    nmDaemon: num(env.MATE_NM_DAEMON_SECS, 30),
+    signalGrace: num(env.MATE_SIGNAL_GRACE_SECS, 5),
+    maxCycle: num(env.MATE_WATCH_MAX_SECS, 6 * 3600, 1),
   };
 }
 
 /** How old the beacon may be while the watcher counts as healthy: max(300, poll + 60), as fm_poll_derived_grace. */
-export const watcherGrace = (env: NodeJS.ProcessEnv): number => num(env.AMIGO_GUARD_GRACE_SECS, Math.max(300, tunables(env).poll + 60), 1);
+export const watcherGrace = (env: NodeJS.ProcessEnv): number => num(env.MATE_GUARD_GRACE_SECS, Math.max(300, tunables(env).poll + 60), 1);
 
 // ---------- files ----------
 
@@ -130,7 +130,7 @@ const loadMemory = (env: NodeJS.ProcessEnv): Memory => {
 
 // ---------- registered checks ----------
 
-/** A command the watcher runs every interval in the background; anything it prints wakes amigo. */
+/** A command the watcher runs every interval in the background; anything it prints wakes mate. */
 export interface CheckSpec {
   name: string;
   argv: string[];
@@ -237,7 +237,7 @@ const AT_REST: readonly Task['status'][] = ['done', 'blocked', 'question'];
 
 /**
  * An interactive crew member (Claude Code, or an `interactive` template) that reported (done at its handoff, blocked, or a
- * question) keeps its session open for amigo's next message. When its runner and its tab are both gone it stopped responding
+ * question) keeps its session open for mate's next message. When its runner and its tab are both gone it stopped responding
  * at rest: the endpoint state, else null. An unreadable endpoint is not proof it is gone. Other agents run once and exit
  * after reporting, so they never count.
  */
@@ -300,7 +300,7 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
     // a machine that cannot be read is judged by syncRemote itself
   }
   try {
-    // Tabs gone mid-turn become failed; queued crew members start as memory frees up (what `amigo wait` used to do).
+    // Tabs gone mid-turn become failed; queued crew members start as memory frees up (what `mate wait` used to do).
     refresh(env);
     drain(env);
   } catch {
@@ -325,7 +325,7 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
         wakes.push({ kind: 'stale', key: `task:${t.id}`, reason: `stale: ${t.id} (stopped responding: tab ${gone.liveness} and runner gone while it waited at ${t.status}. Its worktree and commits are kept; recover it, never spawn a fresh copy)` });
       }
     } else delete mem.gone[t.id];
-    // Signals: a finished turn amigo has not read, surfaced once per distinct record.
+    // Signals: a finished turn mate has not read, surfaced once per distinct record.
     if (FINISHED.includes(t.status) && !t.seen) {
       const sig = `${t.status}|${t.updatedAt}`;
       if (mem.surfaced[t.id] !== sig) {
@@ -375,7 +375,7 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
   for (const id of Object.keys(mem.surfaced)) if (!tasks.some((t) => t.id === id)) delete mem.surfaced[id];
   for (const id of Object.keys(mem.gone)) if (!tasks.some((t) => t.id === id)) delete mem.gone[id];
 
-  // Checks: each runs on its own interval; whatever it prints wakes amigo.
+  // Checks: each runs on its own interval; whatever it prints wakes mate.
   for (const c of listChecks(env)) {
     const every = c.every ?? tun.checkInterval;
     if ((now - (mem.checks[c.name] ?? 0)) / 1000 < every) continue;
@@ -386,7 +386,7 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
   for (const name of Object.keys(mem.checks)) if (!listChecks(env).some((c) => c.name === name)) delete mem.checks[name];
 
   // PRs: a build's recorded, unmerged PR is read live on its own cadence (merge.ts prWatch). A change to merged (recorded and
-  // cleaned up there), closed, CI red, or green and mergeable wakes amigo once per state and head; CI still running is absorbed.
+  // cleaned up there), closed, CI red, or green and mergeable wakes mate once per state and head; CI still running is absorbed.
   for (const t of tasks) {
     if (!t.pr || t.merge || t.status === 'closed' || t.status === 'closing') {
       delete mem.prs[t.id];
@@ -407,7 +407,7 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
   for (const id of Object.keys(mem.prs)) if (!tasks.some((t) => t.id === id)) delete mem.prs[id];
 
   // The no-mistakes daemon: while open builds use it, one step per read moves a positively down daemon towards running (never a
-  // live, starting or unreadable one, see nmdaemon.ts). amigo wakes once it answers, to steer those builds to reattach, and once
+  // live, starting or unreadable one, see nmdaemon.ts). mate wakes once it answers, to steer those builds to reattach, and once
   // per episode when it cannot be started or keeps dying.
   const builds = openPipelineBuilds(env);
   if (builds.length && (now - mem.daemon.at) / 1000 >= tun.nmDaemon) {
@@ -416,7 +416,7 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
       const r = tendDaemon(env, now, { waitMs: 500 });
       if (r.kind === 'restarted' || r.kind === 'failed' || r.kind === 'keeps-dying') wakes.push({ kind: 'check', key: 'daemon:no-mistakes', reason: `check: ${describeTend(r, builds)}` });
     } catch {
-      // a held lock (amigo daemon is tending it right now) or an unreadable state file: the next read tries again
+      // a held lock (mate daemon is tending it right now) or an unreadable state file: the next read tries again
     }
   }
 
@@ -430,7 +430,7 @@ export function scan(env: NodeJS.ProcessEnv, now = Date.now()): Wake[] {
     if (!hb.at || hb.unread !== unread) mem.heartbeat = { at: now, interval, unread };
     else if ((now - hb.at) / 1000 >= interval) {
       mem.heartbeat = { at: now, interval: Math.min(interval * 2, tun.heartbeatMax), unread };
-      wakes.push({ kind: 'heartbeat', key: 'heartbeat', reason: `heartbeat: ${unread.split(',').length} result(s) still unread (${unread}) - run amigo inbox` });
+      wakes.push({ kind: 'heartbeat', key: 'heartbeat', reason: `heartbeat: ${unread.split(',').length} result(s) still unread (${unread}) - run mate inbox` });
     }
   }
 

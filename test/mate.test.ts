@@ -1,4 +1,4 @@
-import { amigoHooks } from '../src/supervise.ts';
+import { mateHooks } from '../src/supervise.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
@@ -7,7 +7,7 @@ import { COMMANDS, HELP } from '../src/cli.ts';
 import { codeRoot, home, scratchDir } from '../src/paths.ts';
 import { listTasks, getTask } from '../src/tasks.ts';
 import { beginNotice, finishNotice, noticesPending, takeNotices, touchNotice } from '../src/notices.ts';
-import { amigoPrompt, inbox, waitForMembers } from '../src/squad.ts';
+import { matePrompt, inbox, waitForMembers } from '../src/squad.ts';
 import { resolveExecutable } from '../src/command.ts';
 import { noticesPath } from '../src/paths.ts';
 import { cleanup, cli, cloneOf, fakeAgent, fakeGhEnv, ghCalls, git, idFrom, makeHome, makeRepo, releaseHeld, tmpDir, waitFor } from './helpers.ts';
@@ -33,12 +33,12 @@ describe('help and the bare command', () => {
         assert.equal(r.code, 0, r.err);
         assert.ok(r.out.startsWith(HELP), `${flag} prints the help text`);
         for (const name of COMMANDS) {
-          const line = r.out.split('\n').find((l) => l.startsWith(`  amigo ${name}`));
+          const line = r.out.split('\n').find((l) => l.startsWith(`  mate ${name}`));
           assert.ok(line, `${flag}: "${name}" is listed`);
         }
-        assert.ok(r.out.split('\n').some((l) => /^ {2}amigo \[--agent <name>\] \[--dry-run\]/.test(l)), 'the bare command is listed');
+        assert.ok(r.out.split('\n').some((l) => /^ {2}mate \[--agent <name>\] \[--dry-run\]/.test(l)), 'the bare command is listed');
       }
-      assert.doesNotMatch(HELP, /amigo head/);
+      assert.doesNotMatch(HELP, /mate head/);
     } finally {
       cleanup(dir);
     }
@@ -51,13 +51,13 @@ describe('help and the bare command', () => {
     for (const name of handled) assert.ok(COMMANDS.includes(name), `${name} is in COMMANDS (so the help lists it)`);
   });
 
-  it('amigo with no command starts the session (--dry-run shows how); the old head command is gone', () => {
+  it('mate with no command starts the session (--dry-run shows how); the old head command is gone', () => {
     const { dir, env } = makeHome();
     try {
       const bare = cli(env, ['--dry-run']);
       assert.equal(bare.code, 0, bare.err);
-      assert.match(bare.out, /DRY RUN: would start amigo \(fake\)/);
-      assert.match(cli(env, ['--agent', 'fake', '--dry-run']).out, /would start amigo \(fake\)/);
+      assert.match(bare.out, /DRY RUN: would start mate \(fake\)/);
+      assert.match(cli(env, ['--agent', 'fake', '--dry-run']).out, /would start mate \(fake\)/);
       assert.equal(cli(env, ['--agent', 'nope', '--dry-run']).code, 1);
       assert.ok(!existsSync(join(home(env), 'state', 'tasks')) || readdirSync(join(home(env), 'state', 'tasks')).length === 0, 'a dry run starts nothing');
       const old = cli(env, ['head', '--dry-run']);
@@ -68,7 +68,7 @@ describe('help and the bare command', () => {
     }
   });
 
-  it('bare amigo passes Claude instructions via --append-system-prompt-file and a short first prompt, and refuses other agents as the lead', () => {
+  it('bare mate starts a Claude or Codex lead with the contract, hooks, model and effort, and refuses other agents as the lead', () => {
     const { dir, env } = makeHome();
     try {
       const win = process.platform === 'win32';
@@ -106,17 +106,17 @@ describe('help and the bare command', () => {
       mkdirSync(join(dir, 'bin'), { recursive: true });
       writeFileSync(claudeExe, '');
 
-      const amigoHome = home(env);
-      const promptPath = join(amigoHome, 'state', 'amigo-prompt.md');
-      const settingsPath = join(amigoHome, 'state', 'amigo-settings.json');
+      const mateHome = home(env);
+      const promptPath = join(mateHome, 'state', 'mate-prompt.md');
+      const settingsPath = join(mateHome, 'state', 'mate-settings.json');
       writeFileSync(
-        join(amigoHome, 'config', 'config.json'),
+        join(mateHome, 'config', 'config.json'),
         JSON.stringify({
           agents: {
-            claude: { amigo: [claudeShim, '{prompt}'], member: [claudeShim, '{prompt}'] },
-            ...(win ? { claudeDirect: { amigo: [claudeExe, '{prompt}'], member: [claudeExe, '{prompt}'] } } : {}),
-            codex: { amigo: [codexShim, '{prompt}'], member: [codexShim, 'exec', '{prompt}'] },
-            fake: { amigo: [process.execPath, fakeAgent, '{prompt}'], member: [process.execPath, fakeAgent, '{prompt}'] },
+            claude: { lead: [claudeShim, '{prompt}'], member: [claudeShim, '{prompt}'] },
+            ...(win ? { claudeDirect: { lead: [claudeExe, '{prompt}'], member: [claudeExe, '{prompt}'] } } : {}),
+            codex: { lead: [codexShim, '{prompt}'], member: [codexShim, 'exec', '{prompt}'] },
+            fake: { lead: [process.execPath, fakeAgent, '{prompt}'], member: [process.execPath, fakeAgent, '{prompt}'] },
           },
           memberMb: 0,
           reserveMb: 0,
@@ -127,29 +127,50 @@ describe('help and the bare command', () => {
       for (const agent of win ? ['claude', 'claudeDirect'] : ['claude']) {
         const dry = cli(env, ['--agent', agent, '--dry-run']);
         assert.equal(dry.code, 0, dry.err);
-        assert.match(dry.out, /--name amigo/);
+        assert.match(dry.out, /--name mate/);
         assert.ok(dry.out.includes(`--settings`) && dry.out.includes(settingsPath), dry.out);
         assert.ok(dry.out.includes(`--append-system-prompt-file`) && dry.out.includes(promptPath), dry.out);
         assert.ok(dry.out.includes('"Brief me."'), dry.out);
-        assert.doesNotMatch(dry.out, /Read the file|# You are amigo/);
+        assert.doesNotMatch(dry.out, /Read the file|# You are mate/);
       }
-      // amigo leads only on Claude Code: another agent is refused by name, and never started.
-      for (const agent of ['fake', 'codex']) {
-        const refused = cli(env, ['--agent', agent, '--dry-run']);
-        assert.equal(refused.code, 1);
-        assert.match(refused.err, new RegExp(`amigo runs as the lead only on Claude Code[\\s\\S]*amigo spawn --agent ${agent}`));
-      }
-      assert.equal(cli(env, ['--agent', 'codex']).code, 1);
-      assert.ok(!existsSync(codexOut), 'a non-Claude lead is never started');
+      // Claude Code and Codex can lead; another agent is refused by name, and never started.
+      const refused = cli(env, ['--agent', 'fake', '--dry-run']);
+      assert.equal(refused.code, 1);
+      assert.match(refused.err, /mate's lead runs on Claude Code or Codex[\s\S]*mate spawn --agent fake/);
       assert.ok(!existsSync(promptPath) && !existsSync(settingsPath), 'dry run writes neither prompt nor settings');
 
-      // Real run for Claude writes amigo-prompt.md and amigo-settings.json before launching and sends only the short first prompt.
+      // Real run for Claude writes mate-prompt.md and mate-settings.json before launching and sends only the short first prompt.
       const claudeRun = cli(env, ['--agent', 'claude']);
       assert.equal(claudeRun.code, 0, claudeRun.err);
       const claudeSeen = JSON.parse(readFileSync(claudeOut, 'utf8')) as { argv: string[]; promptText: string | null; settingsText: string | null };
-      assert.deepEqual(claudeSeen.argv, ['--name', 'amigo', '--settings', settingsPath, '--append-system-prompt-file', promptPath, 'Brief me.']);
-      assert.match(claudeSeen.promptText ?? '', /^# You are amigo[\s\S]*## Briefing/, 'amigo-prompt.md was written before launching Claude');
-      assert.deepEqual(JSON.parse(claudeSeen.settingsText ?? 'null'), { crossSessionInbound: 'accept', hooks: amigoHooks() });
+      assert.deepEqual(claudeSeen.argv, ['--name', 'mate', '--settings', settingsPath, '--append-system-prompt-file', promptPath, 'Brief me.']);
+      assert.match(claudeSeen.promptText ?? '', /^# You are mate[\s\S]*## Briefing/, 'mate-prompt.md was written before launching Claude');
+      const settings = JSON.parse(claudeSeen.settingsText ?? 'null') as { hooks: unknown; statusLine: { command: string } };
+      assert.deepEqual(settings.hooks, mateHooks());
+      assert.match(settings.statusLine.command, /_statusline$/);
+      for (const root of ['.claude', '.agents']) assert.ok(existsSync(join(mateHome, root, 'skills', 'afk', 'SKILL.md')), `mate's commands are in the home's ${root}/skills`);
+
+      // Codex leads on the model and effort config.json names for it, with the contract and hooks in its profile.
+      const config = JSON.parse(readFileSync(join(mateHome, 'config', 'config.json'), 'utf8'));
+      writeFileSync(join(mateHome, 'config', 'config.json'), JSON.stringify({ ...config, lead: { agent: 'codex', model: 'gpt-test', effort: 'xhigh' } }));
+      const codexDry = cli(env, ['--dry-run']);
+      assert.equal(codexDry.code, 0, codexDry.err);
+      assert.match(codexDry.out, /would start mate \(codex gpt-test effort=xhigh\)/);
+      assert.match(codexDry.out, /-p mate-lead -C /);
+      const codexRun = cli(env, []);
+      assert.equal(codexRun.code, 0, codexRun.err);
+      const codexSeen = JSON.parse(readFileSync(codexOut, 'utf8')) as { argv: string[] };
+      assert.deepEqual(codexSeen.argv, ['-p', 'mate-lead', '-C', mateHome, 'Brief me.']);
+      const profile = readFileSync(join(env.MATE_CODEX_HOME as string, 'mate-lead.config.toml'), 'utf8');
+      assert.match(profile, /^model = "gpt-test"$/m);
+      assert.match(profile, /^model_reasoning_effort = "xhigh"$/m);
+      assert.match(profile, /^developer_instructions = "# You are mate\\n/m);
+      assert.match(profile, /_mate-hook session-start"/);
+      assert.match(profile, /_mate-hook stop"\ntimeout = 28800\nasync = true/);
+      assert.match(profile, /Talking to crew members \(you are Codex\)/);
+      // An effort Codex does not take is refused with the ones it does.
+      writeFileSync(join(mateHome, 'config', 'config.json'), JSON.stringify({ ...config, lead: { agent: 'claude', effort: 'ultra' } }));
+      assert.match(cli(env, ['--dry-run']).err, /lead\.effort "ultra" is not one claude takes: low, medium, high, xhigh, max/);
     } finally {
       cleanup(dir);
     }
@@ -257,7 +278,7 @@ describe('startup briefing', () => {
   it('a live command that runs too long is stopped and reported; --live "" turns the defaults off', async () => {
     const { dir, env: base } = makeHome();
     const gh = fakeGhEnv(dir);
-    const env = { ...base, ...gh.env, AMIGO_LIVE_TIMEOUT_MS: '800' };
+    const env = { ...base, ...gh.env, MATE_LIVE_TIMEOUT_MS: '800' };
     try {
       const repo = makeRepo(join(dir, 'repo'));
       cli(env, ['add', repo, '--live-command', 'node -e "setTimeout(() => {}, 30000)"']);
@@ -340,7 +361,7 @@ describe('startup briefing', () => {
       assert.ok(!existsSync(t.cwd), 'the briefing scratch folder is gone');
       const ep = getTask(t.id, env)!.endpoint;
       assert.ok(ep, 'the crew member had a terminal');
-      assert.ok(!existsSync(join(env.AMIGO_HOME as string, 'state', 'test-terminals', `${ep.terminal}.json`)), 'teardown closed and removed its terminal');
+      assert.ok(!existsSync(join(env.MATE_HOME as string, 'state', 'test-terminals', `${ep.terminal}.json`)), 'teardown closed and removed its terminal');
       assert.equal(cli(env, ['close', other]).code, 0);
       assert.ok(existsSync(getTask(other, env)!.cwd), 'another scratch member keeps its folder');
       assert.match(cli(env, ['brief', '--agent', 'fake']).out, /Crew member \S+ \("Briefing checks"\) is checking/, 'a new one starts once the old one is closed');
@@ -420,7 +441,7 @@ describe('help anywhere and the version', () => {
       }
       const version = (JSON.parse(readFileSync(join(codeRoot, 'package.json'), 'utf8')) as { version: string }).version;
       assert.equal(cli(env, ['--version']).out.trim(), version);
-      assert.match(HELP, /amigo --version/);
+      assert.match(HELP, /mate --version/);
     } finally {
       cleanup(dir);
     }
@@ -437,16 +458,16 @@ describe('the briefing text in the instructions', () => {
       cli(env, ['add', repo]);
       const none = cli(env, ['brief', '--agent', 'fake']);
       assert.doesNotMatch(none.out, /live checks/i, 'no origin on GitHub: no live checks, no mention');
-      // A restart carries in-flight work on under its recorded authority; only the Boss's own decisions are asked.
+      // A restart carries in-flight work on under its recorded authority; only the user's own decisions are asked.
       assert.match(none.out, /A restart is a non-event: reconcile each open task from its records, then carry on with every in-flight task's next step under the authority already recorded for it/);
-      assert.doesNotMatch(none.out, /Then wait for the Boss/);
+      assert.doesNotMatch(none.out, /Then wait for the user/);
       git(cloneOf(env, 'repo'), 'remote', 'set-url', 'origin', 'https://github.com/example/repo.git');
       const some = cli(env, ['brief', '--agent', 'fake']);
-      assert.match(some.out, /Live checks are running in the background: their result arrives in `amigo inbox`; mention it when it arrives./);
+      assert.match(some.out, /Live checks are running in the background: their result arrives in `mate inbox`; mention it when it arrives./);
 
-      // Direct amigoPrompt check for opts.live true vs false.
-      const promptWithLive = amigoPrompt('fake', env, '1 project registered.', { live: true });
-      const promptWithoutLive = amigoPrompt('fake', env, '1 project registered.', { live: false });
+      // Direct matePrompt check for opts.live true vs false.
+      const promptWithLive = matePrompt('fake', env, '1 project registered.', { live: true });
+      const promptWithoutLive = matePrompt('fake', env, '1 project registered.', { live: false });
       assert.match(promptWithLive, /Live checks are running in the background/);
       assert.doesNotMatch(promptWithoutLive, /live checks/i);
     } finally {
@@ -454,14 +475,14 @@ describe('the briefing text in the instructions', () => {
     }
   });
 
-  it('brief refuses a session the amigo command did not start (it has none of the hooks)', () => {
+  it('brief refuses a session the mate command did not start (it has none of the hooks)', () => {
     const { dir, env: base } = makeHome();
     try {
       const env = { ...base };
-      delete env.AMIGO_LEAD_SESSION;
+      delete env.MATE_LEAD_SESSION;
       const r = cli(env, ['brief', '--agent', 'fake']);
       assert.equal(r.code, 1);
-      assert.match(r.err, /not started by the amigo command, so it has none of amigo's hooks/);
+      assert.match(r.err, /not started by the mate command, so it has none of mate's hooks/);
     } finally {
       cleanup(dir);
     }

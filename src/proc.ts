@@ -17,20 +17,20 @@ export interface RunOptions {
   timeoutMs?: number;
   /** Variables removed from the environment the command gets. */
   unset?: readonly string[];
-  /** A git repository that is the Boss's own (a project's live folder): git runs there as it is configured, hooks and all. */
+  /** A git repository that is the user's own (a project's live folder): git runs there as it is configured, hooks and all. */
   ownCheckout?: boolean;
   /** Text written to the command's standard input. */
   input?: string;
 }
 
 /**
- * Where git looks for hooks when amigo runs it: nowhere. A crew member can write the clone's shared config from any of its
- * worktrees (git config core.hooksPath ...), so a hook folder it names must never run in amigo's own process.
+ * Where git looks for hooks when mate runs it: nowhere. A crew member can write the clone's shared config from any of its
+ * worktrees (git config core.hooksPath ...), so a hook folder it names must never run in mate's own process.
  */
 const NO_HOOKS = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
 /**
- * Config every git call amigo makes carries: no hooks, no file system monitor (a program named in config), and an allowlist of
+ * Config every git call mate makes carries: no hooks, no file system monitor (a program named in config), and an allowlist of
  * transports: only https, http, ssh and file remotes. Any other `<x>::` remote helper (`ext::sh ...`, or `foo::` with a git alias for
  * its helper) runs a program, so it is refused at run time, whatever config says. `-c` outranks every config file, so config a crew
  * member writes cannot turn them back on.
@@ -43,7 +43,7 @@ export const SAFE_GIT_CONFIG: readonly (readonly [string, string])[] = [
   ['protocol.http.allow', 'always'],
   ['protocol.ssh.allow', 'always'],
   ['protocol.file.allow', 'always'],
-  // Output amigo parses is never coloured, and the lead's git never runs a gc or maintenance (its hooks and filters) in a repo a crew member writes.
+  // Output mate parses is never coloured, and the lead's git never runs a gc or maintenance (its hooks and filters) in a repo a crew member writes.
   ['color.ui', 'never'],
   ['gc.auto', '0'],
   ['maintenance.auto', 'false'],
@@ -67,7 +67,7 @@ export function safeGitEnv(env: NodeJS.ProcessEnv, config: readonly (readonly [s
   return out;
 }
 
-/** Environment every amigo git call gets: no terminal or credential-manager prompt, so a planted URL cannot pop a dialog or hang a background fetch, and no lazy fetch from a promisor remote. */
+/** Environment every mate git call gets: no terminal or credential-manager prompt, so a planted URL cannot pop a dialog or hang a background fetch, and no lazy fetch from a promisor remote. */
 const NO_PROMPT = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_NO_LAZY_FETCH: '1' } as const;
 
 /** The transports git may use, as GIT_ALLOW_PROTOCOL: git applies it over any config, so a crew member's protocol.<name>.allow=always changes nothing. */
@@ -112,7 +112,7 @@ export function runOrThrow(cmd: string, args: string[], opts: RunOptions = {}): 
  * shares its tab's process group, so signalling a group would also hit the tab's shell).
  */
 export function killTree(pid: number, platform: NodeJS.Platform = process.platform): void {
-  // A recorded pid that is now this process's own was reused after its process ended: killing it would end amigo mid-command, silently.
+  // A recorded pid that is now this process's own was reused after its process ended: killing it would end mate mid-command, silently.
   if (pid === process.pid) return;
   if (platform === 'win32') {
     run('taskkill', ['/PID', String(pid), '/T', '/F']);

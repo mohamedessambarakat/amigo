@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { newChecklist, picked, press, render, type Checklist } from '../src/checklist.ts';
 import { transcriptFolder } from '../src/claude.ts';
 import { clearItems, leftovers, pickItems, size, type Group } from '../src/clear.ts';
-import { holdForBoss } from '../src/holds.ts';
+import { holdForUser } from '../src/holds.ts';
 import { markSpawning, nextMemberNumber, type Task } from '../src/tasks.ts';
 import { addOrigin, cleanup, cli, idFrom, makeHome, makeRepo, releaseHeld, startBacklog, waitFor } from './helpers.ts';
 
@@ -24,7 +24,7 @@ function put(file: string, text = 'x'): string {
 function clearHome(): { dir: string; env: NodeJS.ProcessEnv; at: (...p: string[]) => string; claude: string } {
   const { dir, env: base } = makeHome();
   const env: NodeJS.ProcessEnv = { ...base, CLAUDE_CONFIG_DIR: join(dir, 'claude-home') };
-  return { dir, env, at: (...p) => join(env.AMIGO_HOME as string, ...p), claude: join(dir, 'claude-home', 'projects') };
+  return { dir, env, at: (...p) => join(env.MATE_HOME as string, ...p), claude: join(dir, 'claude-home', 'projects') };
 }
 
 /** A task's record, brief and scratch folder. */
@@ -36,7 +36,7 @@ function task(at: (...p: string[]) => string, id: string, t: Partial<Task>): voi
 
 const labels = (groups: Group[], name: string): string[] => (groups.find((g) => g.name === name)?.items ?? []).map((i) => i.label).sort();
 
-describe('amigo clear', () => {
+describe('mate clear', () => {
   it('offers only what finished work left: never open tasks, what they need, settings or other sessions', () => {
     const { dir, env, at, claude } = clearHome();
     try {
@@ -56,8 +56,8 @@ describe('amigo clear', () => {
       put(join(scratchFolder('2-open'), `${uuid(2)}.jsonl`));
       put(join(scratchFolder('gone-earlier'), `${uuid(5)}.jsonl`), ran(at('state', 'scratch', 'gone-earlier')));
       put(join(claude, transcriptFolder(at('state', 'scratch', 'look-alike')), `${uuid(8)}.jsonl`), ran(at('state-scratch-look-alike'))); // another folder, same transcript name
-      put(join(claude, transcriptFolder(at()), `${uuid(6)}.jsonl`)); // amigo's own session
-      put(join(claude, 'C--my-project', `${uuid(7)}.jsonl`)); // the Boss's own
+      put(join(claude, transcriptFolder(at()), `${uuid(6)}.jsonl`)); // mate's own session
+      put(join(claude, 'C--my-project', `${uuid(7)}.jsonl`)); // the user's own
 
       const { groups } = leftovers(env);
       assert.deepEqual(labels(groups, 'tasks'), ['1-old', '4-survey']);
@@ -73,7 +73,7 @@ describe('amigo clear', () => {
       assert.match(cli(env, ['clear', 'tasks']).err, /needs --yes/);
       assert.match(cli(env, ['clear', 'taks', '--yes']).err, /Unknown group "taks"/);
       assert.match(cli(env, ['clear', 'tasks', '--keep', 'nope', '--yes']).err, /no such item/);
-      assert.match(cli({ ...env, AMIGO_TASK: '2-open' }, ['clear', 'tasks', '--yes']).err, /only amigo can clear/);
+      assert.match(cli({ ...env, MATE_TASK: '2-open' }, ['clear', 'tasks', '--yes']).err, /only mate can clear/);
       assert.ok(existsSync(at('state', 'tasks', '1-old')), 'nothing was deleted so far');
 
       task(at, '5-later', {});
@@ -126,7 +126,7 @@ describe('amigo clear', () => {
       mkdirSync(at('state', 'tasks', '2-starting'), { recursive: true });
       markSpawning('2-starting', { project: null, repo: null, branch: null, started: null, after: '1-parent' }, env);
       startBacklog(env);
-      holdForBoss('db-call', { reason: 'a or b?', title: 'db call' }, env);
+      holdForUser('db-call', { reason: 'a or b?', title: 'db call' }, env);
       const now = leftovers(env).groups;
       assert.deepEqual([labels(now, 'tasks'), labels(now, 'unknown')], [[], []]);
       const r = clearItems(before.flatMap((g) => g.items.map((item) => ({ group: g.name, item }))));
@@ -146,7 +146,7 @@ describe('amigo clear', () => {
       assert.deepEqual(labels(leftovers(env).groups, 'worktrees'), [], 'leased to a running task');
       releaseHeld(env);
       await waitFor(id, env, ['done']);
-      const path = (JSON.parse(readFileSync(join(env.AMIGO_HOME as string, 'state', 'tasks', id, 'task.json'), 'utf8')) as Task).worktree as string;
+      const path = (JSON.parse(readFileSync(join(env.MATE_HOME as string, 'state', 'tasks', id, 'task.json'), 'utf8')) as Task).worktree as string;
       assert.equal(cli(env, ['close', id, '--force']).code, 0);
       const found = leftovers(env);
       assert.deepEqual(labels(found.groups, 'worktrees'), ['repo']);

@@ -1,4 +1,4 @@
-import { amigoHooks } from '../src/supervise.ts';
+import { mateHooks } from '../src/supervise.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { applyHook, memberPrompt, followUpPrompt, herdrPlacement, leadSessionEnv, startMember, tabEnvArgs } from '../src/squad.ts';
 import { INLINE_LIMIT, buildLaunch, pointerLine, quoteForCmd } from '../src/command.ts';
 import { loadConfig } from '../src/config.ts';
-import { memberSettings, guessTranscriptPath, amigoSettings, claudeMemberNotes, claudeMemberTemplate, claudeAmigoTemplate, claudeJsonPath, dropTrust, isClaude, mergeTrust, ownSessionEnv, reportReason, sessionAddress, turnMessagedAmigo } from '../src/claude.ts';
+import { memberSettings, guessTranscriptPath, mateSettings, claudeMemberNotes, claudeMemberTemplate, claudeMateTemplate, claudeJsonPath, dropTrust, isClaude, mergeTrust, ownSessionEnv, reportReason, sessionAddress, turnMessagedMate } from '../src/claude.ts';
 import { parseVmStat, ramAllows } from '../src/ram.ts';
 import { stateDir } from '../src/paths.ts';
 import { descendants, run as runCmd } from '../src/proc.ts';
@@ -22,7 +22,7 @@ const platform = process.platform;
 const scriptName = platform === 'win32' ? 'tab.cmd' : 'tab.sh';
 
 /**
- * A herdr-app (herdr-app and hc) that answers from a list of fake spaces, recording every call. amigo's terminal t1 is in space
+ * A herdr-app (herdr-app and hc) that answers from a list of fake spaces, recording every call. mate's terminal t1 is in space
  * sp1, and this process shares its console (or tty). Terminals the fake made carry the labels hc label gave them.
  */
 function fakeHerdrApp(spaces: string[], opts: { failCreate?: string; failSend?: boolean; failLabel?: boolean; wrongShape?: string[]; noLabel?: boolean; status?: string; closeLeavesLive?: boolean; startingGets?: number; freshGets?: number; statusMs?: number } = {}) {
@@ -30,7 +30,7 @@ function fakeHerdrApp(spaces: string[], opts: { failCreate?: string; failSend?: 
   const terminals = new Map<string, { state: string; labels: Record<string, string>; gets?: number }>();
   /**
    * startingGets: the crew member's agent is still starting for that many `hc get`s of its terminal. Like the real hc measured on
-   * herdr-app 0.1.16: no agent status yet, and `hc send` waits for the starting screen to go quiet, past amigo's 3s timeout.
+   * herdr-app 0.1.16: no agent status yet, and `hc send` waits for the starting screen to go quiet, past mate's 3s timeout.
    */
   const starting = (t: { gets?: number }) => opts.startingGets !== undefined && (t.gets ?? 0) <= opts.startingGets;
   // freshGets: after starting, the agent's idle is that many gets old only: it said idle just now (status_ms).
@@ -114,20 +114,20 @@ function fakeHerdrApp(spaces: string[], opts: { failCreate?: string; failSend?: 
   return { calls, runner, terminals };
 }
 
-/** The environment herdr-app gives amigo's shell on Windows: no HERDR_* variable, and no terminal carried yet. */
-const appEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, AMIGO_TERMINAL: undefined, HC_TERMINAL_SOCKET: '\\\\.\\pipe\\herdr-core-u-default.sock', HC_TERMINAL_ID: 't1', TERM_PROGRAM: 'ghostty' });
+/** The environment herdr-app gives mate's shell on Windows: no HERDR_* variable, and no terminal carried yet. */
+const appEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, MATE_TERMINAL: undefined, HC_TERMINAL_SOCKET: '\\\\.\\pipe\\herdr-core-u-default.sock', HC_TERMINAL_ID: 't1', TERM_PROGRAM: 'ghostty' });
 
 describe('terminal backend selection', () => {
   it('refuses outside herdr-app, saying why, and picks herdr-app inside it', () => {
     const { dir, env } = makeHome();
     try {
-      const outside = { ...env, AMIGO_TERMINAL: undefined, HC_TERMINAL_ID: undefined, TERM_PROGRAM: undefined };
-      assert.throws(() => terminalBackend(outside), /amigo runs only inside the herdr desktop app \(herdr-app\)[\s\S]*no HC_TERMINAL_ID/);
+      const outside = { ...env, MATE_TERMINAL: undefined, HC_TERMINAL_ID: undefined, TERM_PROGRAM: undefined };
+      assert.throws(() => terminalBackend(outside), /mate runs only inside the herdr desktop app \(herdr-app\)[\s\S]*no HC_TERMINAL_ID/);
       assert.throws(() => terminalBackend({ ...appEnv(env), TERM_PROGRAM: 'vscode' }, { insideApp: () => true }), /this terminal is vscode, started from a herdr-app terminal/);
       assert.throws(() => terminalBackend(appEnv(env), { insideApp: () => false }), /does not run in herdr-app terminal t1/);
       assert.equal(terminalBackend(appEnv(env), { insideApp: (id) => id === 't1' }).name, 'herdr-app');
       assert.equal(terminalBackend({ ...appEnv(env), TERM_PROGRAM: undefined }, { insideApp: () => true }).name, 'herdr-app', 'the terminal id alone is enough when this process runs in it');
-      assert.equal(terminalBackend({ ...outside, AMIGO_TERMINAL: 'herdr-app' }).name, 'herdr-app', "a crew member's tab keeps the carried backend");
+      assert.equal(terminalBackend({ ...outside, MATE_TERMINAL: 'herdr-app' }).name, 'herdr-app', "a crew member's tab keeps the carried backend");
       assert.equal(terminalBackend(env).name, 'test');
       const hung = (): RunResult => ({ status: null, stdout: '', stderr: '', error: new Error('hc get timed out after 3s') });
       assert.throws(() => terminalBackend(appEnv(env), { runner: hung }), /does not run in herdr-app terminal t1 \(hc get t1: hc get timed out after 3s\)/, 'a hung hc is a refusal that names the timeout');
@@ -140,13 +140,13 @@ describe('terminal backend selection', () => {
     const { dir, env } = makeHome();
     try {
       assert.equal(cli(env, ['add', makeRepo(join(dir, 'p'))]).code, 0);
-      const outside = { ...env, AMIGO_TERMINAL: '', HC_TERMINAL_ID: '', TERM_PROGRAM: 'xterm' };
+      const outside = { ...env, MATE_TERMINAL: '', HC_TERMINAL_ID: '', TERM_PROGRAM: 'xterm' };
       for (const args of [['--dry-run'], ['brief'], ['spawn', '--project', 'p']]) {
         const r = cli(outside, args, 'Title: x');
         assert.notEqual(r.code, 0, args.join(' '));
-        assert.match(r.err, /amigo runs only inside the herdr desktop app \(herdr-app\)/, args.join(' '));
+        assert.match(r.err, /mate runs only inside the herdr desktop app \(herdr-app\)/, args.join(' '));
       }
-      assert.ok(!existsSync(join(env.AMIGO_HOME as string, 'state', 'tasks')) || readdirSync(join(env.AMIGO_HOME as string, 'state', 'tasks')).length === 0, 'no task was made');
+      assert.ok(!existsSync(join(env.MATE_HOME as string, 'state', 'tasks')) || readdirSync(join(env.MATE_HOME as string, 'state', 'tasks')).length === 0, 'no task was made');
     } finally {
       cleanup(dir);
     }
@@ -189,7 +189,7 @@ describe('terminal backend selection', () => {
       assert.equal(insideAppTerminal('t1', f.runner, 900, os), true, `a process in the terminal (${os})`);
       assert.deepEqual(f.calls.map((c) => c[0]), ['hc', os === 'win32' ? 'powershell.exe' : 'ps']);
       assert.equal(insideAppTerminal('t1', fakeOs(live).runner, 500, os), true, 'the terminal program itself');
-      assert.equal(insideAppTerminal('t1', fakeOs(live).runner, 650, os), true, "an agent's shell tool, with a console or tty of its own (amigo spawn run by Claude Code)");
+      assert.equal(insideAppTerminal('t1', fakeOs(live).runner, 650, os), true, "an agent's shell tool, with a console or tty of its own (mate spawn run by Claude Code)");
       assert.equal(insideAppTerminal('t1', fakeOs(live).runner, 800, os), false, 'a process that only inherited HC_TERMINAL_ID');
       assert.equal(insideAppTerminal('t1', fakeOs({ ...live, state: 'finished' }).runner, 900, os), false, 'a finished terminal');
       assert.equal(insideAppTerminal('t1', fakeOs({ ...live, labels: {} }).runner, 900, os), false, 'a bare hc terminal the app does not show');
@@ -204,16 +204,16 @@ describe('terminal backend selection', () => {
     assert.deepEqual(ancestry(9, new Map([[9, 8], [8, 7], [7, 9]])), [9, 8, 7], 'a parent loop ends the walk');
   });
 
-  it("amigo's own session carries the herdr-app check, so a shell shim that cuts the process chain still rings and closes", () => {
-    const lead = leadSessionEnv({ HC_TERMINAL_ID: 't1', TERM_PROGRAM: 'ghostty', AMIGO_HOME: 'h' }, 'herdr-app');
-    assert.equal(lead.AMIGO_TERMINAL, 'herdr-app');
-    assert.equal(lead.AMIGO_LEAD_SESSION, '1');
+  it("mate's own session carries the herdr-app check, so a shell shim that cuts the process chain still rings and closes", () => {
+    const lead = leadSessionEnv({ HC_TERMINAL_ID: 't1', TERM_PROGRAM: 'ghostty', MATE_HOME: 'h' }, 'herdr-app');
+    assert.equal(lead.MATE_TERMINAL, 'herdr-app');
+    assert.equal(lead.MATE_LEAD_SESSION, '1');
     // A command run from the session through Git Bash: its ancestors stop short of the terminal's program.
     const cut = fakeOs(live);
     assert.equal(terminalBackend(lead, { runner: cut.runner, insideApp: (id) => insideAppTerminal(id, cut.runner, 800, 'win32') }).name, 'herdr-app');
     assert.ok(!cut.calls.some((c) => c[0] === 'powershell.exe'), 'the carried check is not repeated');
     assert.throws(() => terminalBackend({ HC_TERMINAL_ID: 't1', TERM_PROGRAM: 'ghostty' }, { runner: cut.runner, insideApp: (id) => insideAppTerminal(id, cut.runner, 800, 'win32') }), /does not run in herdr-app terminal t1/, 'without it the same process is refused');
-    assert.equal(leadSessionEnv({ AMIGO_HOME: 'h' }).AMIGO_TERMINAL, undefined, 'nothing is carried when nothing was checked');
+    assert.equal(leadSessionEnv({ MATE_HOME: 'h' }).MATE_TERMINAL, undefined, 'nothing is carried when nothing was checked');
   });
 
   it('every no names its cause, so a refused ring or spawn can be diagnosed', () => {
@@ -267,11 +267,11 @@ describe('terminal backend selection', () => {
     assert.deepEqual(installedVersions(tested), TESTED_VERSIONS);
     assert.deepEqual(versionWarnings(tested), []);
     const drift = versionWarnings(versions('herdr-app 0.2.0', `hc ${TESTED_VERSIONS.hc}`));
-    assert.deepEqual(drift, [`herdr-app 0.2.0 is installed, but amigo was tested with ${TESTED_VERSIONS['herdr-app']}: crew member tabs may misbehave until amigo is checked against it.`]);
+    assert.deepEqual(drift, [`herdr-app 0.2.0 is installed, but mate was tested with ${TESTED_VERSIONS['herdr-app']}: crew member tabs may misbehave until mate is checked against it.`]);
     const missing = versionWarnings(versions(`herdr-app ${TESTED_VERSIONS['herdr-app']}`, null));
     assert.equal(missing.length, 1);
     assert.match(missing[0]!, /^hc did not report its version/);
-    assert.deepEqual(backendVersionWarnings({ AMIGO_TERMINAL: 'test' }, versions('herdr-app 9.9.9', 'hc 9.9.9')), [], 'the test fake has no version');
+    assert.deepEqual(backendVersionWarnings({ MATE_TERMINAL: 'test' }, versions('herdr-app 9.9.9', 'hc 9.9.9')), [], 'the test fake has no version');
     assert.equal(backendVersionWarnings({}, versions('herdr-app 9.9.9', 'hc 9.9.9')).length, 2);
   });
 });
@@ -288,9 +288,9 @@ describe('crew member tabs', () => {
     for (const os of ['win32', 'darwin', 'linux'] as const) assert.doesNotMatch(tabScript(win, os) + tabShellLine('/x', os), waits);
   });
 
-  it('carries AMIGO_* settings into the tab, which does not inherit this environment', () => {
-    assert.deepEqual(tabEnvArgs({ AMIGO_TERMINAL: 'herdr-app', AMIGO_HOME: '/h', AMIGO_TASK: 'x', AMIGO_FREE_MB: '', PATH: '/bin' }), ['--env', 'AMIGO_TERMINAL=herdr-app']);
-    assert.deepEqual(tabEnvArgs({ AMIGO_TERMINAL: 'herdr-app', AMIGO_HERDR_SPACE: 'sp1' }), ['--env', 'AMIGO_TERMINAL=herdr-app', '--env', 'AMIGO_HERDR_SPACE=sp1']);
+  it('carries MATE_* settings into the tab, which does not inherit this environment', () => {
+    assert.deepEqual(tabEnvArgs({ MATE_TERMINAL: 'herdr-app', MATE_HOME: '/h', MATE_TASK: 'x', MATE_FREE_MB: '', PATH: '/bin' }), ['--env', 'MATE_TERMINAL=herdr-app']);
+    assert.deepEqual(tabEnvArgs({ MATE_TERMINAL: 'herdr-app', MATE_HERDR_SPACE: 'sp1' }), ['--env', 'MATE_TERMINAL=herdr-app', '--env', 'MATE_HERDR_SPACE=sp1']);
   });
 
   it('labels a tab with the id and a title cut to about 40 characters', () => {
@@ -300,10 +300,10 @@ describe('crew member tabs', () => {
     assert.equal(herdrLabel('3', 'two\nlines   here'), '3 · two lines here');
   });
 
-  it('places crew members: own space for a worktree, else beside the reviewed crew member, else amigo', () => {
+  it('places crew members: own space for a worktree, else beside the reviewed crew member, else mate', () => {
     const { dir, env } = makeHome();
     try {
-      const home = env.AMIGO_HOME as string;
+      const home = env.MATE_HOME as string;
       const now = new Date().toISOString();
       const task = (id: string, more: Partial<Task>): Task => ({ id, title: 'Fix the footer', project: 'p', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, status: 'running', createdAt: now, updatedAt: now, runs: 1, followUps: [], seen: true, ...more });
       mkdirSync(join(home, 'state', 'tasks', '1-a'), { recursive: true });
@@ -312,7 +312,7 @@ describe('crew member tabs', () => {
       assert.deepEqual(herdrPlacement(task('3-c', {}), env, 'sp1'), { label: '3-c · Fix the footer', ownSpace: false, spaces: ['sp1'] });
       assert.deepEqual(herdrPlacement(task('4-d', { reviewOf: '1-a' }), env, 'sp1').spaces, ['sp4', 'sp1']);
       assert.deepEqual(herdrPlacement(task('5-e', { reviewOf: '1-a' }), env, 'sp4').spaces, ['sp4'], 'the same space is tried once');
-      assert.deepEqual(herdrPlacement(task('6-f', { reviewOf: '1-a' }), env, null).spaces, ['sp4'], 'no amigo space known');
+      assert.deepEqual(herdrPlacement(task('6-f', { reviewOf: '1-a' }), env, null).spaces, ['sp4'], 'no mate space known');
     } finally {
       cleanup(dir);
     }
@@ -321,9 +321,9 @@ describe('crew member tabs', () => {
 
 describe('herdr-app backend', () => {
   const label = '7-fix-footer · Fix the footer';
-  const testHome = join(os.tmpdir(), 'amigo-herdr-app-test');
-  const backendFor = (h: { runner: (cmd: string, args: string[]) => RunResult }, env: NodeJS.ProcessEnv = { AMIGO_HOME: testHome, AMIGO_TERMINAL: 'herdr-app', HC_TERMINAL_ID: 't1' }) => terminalBackend(env, { runner: h.runner });
-  const tag = homeTag({ AMIGO_HOME: testHome });
+  const testHome = join(os.tmpdir(), 'mate-herdr-app-test');
+  const backendFor = (h: { runner: (cmd: string, args: string[]) => RunResult }, env: NodeJS.ProcessEnv = { MATE_HOME: testHome, MATE_TERMINAL: 'herdr-app', HC_TERMINAL_ID: 't1' }) => terminalBackend(env, { runner: h.runner });
+  const tag = homeTag({ MATE_HOME: testHome });
   const open = (spaces: string[], placement: Placement, opts?: Parameters<typeof fakeHerdrApp>[1]) => {
     const dir = tmpDir();
     const h = fakeHerdrApp(spaces, opts);
@@ -339,14 +339,14 @@ describe('herdr-app backend', () => {
     const r = open(['sp1'], { label, ownSpace: true, spaces: ['sp1'] });
     assert.deepEqual(r.calls, [
       ['herdr-app', 'do', 'space.new', '--name', label, '--tab', label, '--folder', r.cwd, '--focus', 'false'],
-      ['hc', 'label', '--json', 'sp9:t', 'amigo.task=7-fix-footer', `amigo.home=${tag}`],
+      ['hc', 'label', '--json', 'sp9:t', 'mate.task=7-fix-footer', `mate.home=${tag}`],
       ['hc', 'send', '--json', 'sp9:t', r.line],
     ]);
     assert.deepEqual(r.ep, { backend: 'herdr-app', task: '7-fix-footer', space: 'sp9', tab: 'sp9:tb', terminal: 'sp9:t' });
     assert.deepEqual(r.written, [scriptName]);
   });
 
-  it("puts a crew member without a worktree in a tab of amigo's space, unfocused", () => {
+  it("puts a crew member without a worktree in a tab of mate's space, unfocused", () => {
     const r = open(['sp1'], { label, ownSpace: false, spaces: ['sp1'] });
     assert.deepEqual(r.calls[0], ['herdr-app', 'do', 'tab.new', '--space', 'sp1', '--name', label, '--folder', r.cwd, '--focus', 'false']);
     assert.equal(r.ep.space, 'sp1');
@@ -395,16 +395,16 @@ describe('herdr-app backend', () => {
     }
   });
 
-  it("finds amigo's space from the label herdr-core gives its terminal, unless one is carried", () => {
+  it("finds mate's space from the label herdr-core gives its terminal, unless one is carried", () => {
     const h = fakeHerdrApp([]);
-    assert.equal(backendFor(h).amigoSpace(), 'sp1');
+    assert.equal(backendFor(h).mateSpace(), 'sp1');
     assert.deepEqual(h.calls, [['hc', 'get', 't1', '--json']]);
-    assert.equal(backendFor(h, { AMIGO_TERMINAL: 'herdr-app', HC_TERMINAL_ID: 't7', AMIGO_HERDR_SPACE: 'sp4' }).amigoSpace(), 'sp4');
-    assert.equal(backendFor(fakeHerdrApp([], { noLabel: true })).amigoSpace(), null);
-    assert.equal(backendFor(h, { AMIGO_TERMINAL: 'herdr-app' }).amigoSpace(), null);
+    assert.equal(backendFor(h, { MATE_TERMINAL: 'herdr-app', HC_TERMINAL_ID: 't7', MATE_HERDR_SPACE: 'sp4' }).mateSpace(), 'sp4');
+    assert.equal(backendFor(fakeHerdrApp([], { noLabel: true })).mateSpace(), null);
+    assert.equal(backendFor(h, { MATE_TERMINAL: 'herdr-app' }).mateSpace(), null);
     const warned: string[] = [];
     const hung = (): RunResult => ({ status: null, stdout: '', stderr: '', error: new Error('hc get timed out after 3s') });
-    assert.equal(terminalBackend({ AMIGO_TERMINAL: 'herdr-app', HC_TERMINAL_ID: 't1' }, { runner: hung, warn: (l) => warned.push(l) }).amigoSpace(), null);
+    assert.equal(terminalBackend({ MATE_TERMINAL: 'herdr-app', HC_TERMINAL_ID: 't1' }, { runner: hung, warn: (l) => warned.push(l) }).mateSpace(), null);
     assert.match(warned.join('\n'), /could not find the herdr-app space of terminal t1 \(hc get timed out after 3s\)/);
   });
 
@@ -418,10 +418,10 @@ describe('herdr-app backend', () => {
       assert.equal(backendFor(s).state(s.ep).input, input, status);
     }
     const justIdle = open(['sp1'], { label, ownSpace: false, spaces: ['sp1'] }, { status: 'idle', statusMs: 50_000 });
-    const at = (ms: number) => terminalBackend({ AMIGO_HOME: testHome, AMIGO_TERMINAL: 'herdr-app' }, { runner: justIdle.runner, now: () => ms }).state(justIdle.ep).input;
+    const at = (ms: number) => terminalBackend({ MATE_HOME: testHome, MATE_TERMINAL: 'herdr-app' }, { runner: justIdle.runner, now: () => ms }).state(justIdle.ep).input;
     assert.deepEqual([at(51_000), at(53_000)], ['settling', 'ready'], 'an agent that said idle only a moment ago may still be starting');
     const justWorking = open(['sp1'], { label, ownSpace: false, spaces: ['sp1'] }, { status: 'working', statusMs: 50_000 });
-    assert.equal(terminalBackend({ AMIGO_HOME: testHome, AMIGO_TERMINAL: 'herdr-app' }, { runner: justWorking.runner, now: () => 51_000 }).state(justWorking.ep).input, 'settling', 'so may one that says working while it starts');
+    assert.equal(terminalBackend({ MATE_HOME: testHome, MATE_TERMINAL: 'herdr-app' }, { runner: justWorking.runner, now: () => 51_000 }).state(justWorking.ep).input, 'settling', 'so may one that says working while it starts');
     const starting = open(['sp1'], { label, ownSpace: false, spaces: ['sp1'] });
     assert.deepEqual(backendFor(starting).state(starting.ep), { liveness: 'live', busy: 'unknown', input: 'no-status' }, 'no agent status: starting, or an agent herdr-app does not know');
     assert.deepEqual(b.state({ ...r.ep, terminal: 't404' }), { liveness: 'absent', busy: 'unknown', input: 'no-status' });
@@ -429,7 +429,7 @@ describe('herdr-app backend', () => {
     assert.deepEqual(b.state(other), { liveness: 'foreign', busy: 'unknown', input: 'no-status' });
     assert.throws(() => b.send(other, 'hi'), /Cannot send to 8-other: its terminal sp1:t is foreign/);
     assert.throws(() => b.close(other), /does not carry 8-other's labels/);
-    const otherHome = terminalBackend({ AMIGO_HOME: join(os.tmpdir(), 'another-home'), AMIGO_TERMINAL: 'herdr-app' }, { runner: r.runner });
+    const otherHome = terminalBackend({ MATE_HOME: join(os.tmpdir(), 'another-home'), MATE_TERMINAL: 'herdr-app' }, { runner: r.runner });
     assert.equal(otherHome.state(r.ep).liveness, 'foreign', 'the same task id in another home is not ours');
     const unreadable = backendFor({ runner: () => ({ status: 1, stdout: '', stderr: 'core down' }) });
     assert.equal(unreadable.state(r.ep).liveness, 'unreadable');
@@ -459,14 +459,14 @@ describe('herdr-app backend', () => {
 
   it("lists this home's crew member terminals by their labels", () => {
     const r = open(['sp1'], { label, ownSpace: false, spaces: ['sp1'] });
-    r.terminals.set('t77', { state: 'live', labels: { 'amigo.task': '9-x', 'amigo.home': 'amigo-someone-else' } });
+    r.terminals.set('t77', { state: 'live', labels: { 'mate.task': '9-x', 'mate.home': 'mate-someone-else' } });
     assert.deepEqual(backendFor(r).list(), [{ task: '7-fix-footer', terminal: 'sp1:t', space: 'sp1', tab: 'sp1:tb', liveness: 'live' }]);
   });
 
-  it('starting a crew member with the reported herdr-app env opens a worktree crew member in a new space, any other in a tab of the amigo space', () => {
+  it('starting a crew member with the reported herdr-app env opens a worktree crew member in a new space, any other in a tab of the mate space', () => {
     const { dir, env } = makeHome();
     try {
-      const home = env.AMIGO_HOME as string;
+      const home = env.MATE_HOME as string;
       const now = new Date().toISOString();
       const start = (id: string, worktree: string | null) => {
         mkdirSync(join(home, 'state', 'tasks', id), { recursive: true });
@@ -484,8 +484,8 @@ describe('herdr-app backend', () => {
       assert.deepEqual(own.calls, ['hc get', 'hc get', 'herdr-app do space.new --name 8-w · g', 'hc label', 'hc send']);
       assert.equal(own.saved.status, 'running');
       assert.deepEqual(own.saved.endpoint, { backend: 'herdr-app', task: '8-w', space: 'sp9', tab: 'sp9:tb', terminal: 'sp9:t' });
-      assert.match(own.script, /AMIGO_TERMINAL=herdr-app/);
-      assert.match(own.script, /AMIGO_HERDR_SPACE=sp1/, 'queued crew members started from this tab still know the amigo space');
+      assert.match(own.script, /MATE_TERMINAL=herdr-app/);
+      assert.match(own.script, /MATE_HERDR_SPACE=sp1/, 'queued crew members started from this tab still know the mate space');
       const tab = start('9-t', null);
       assert.deepEqual(tab.calls, ['hc get', 'hc get', 'herdr-app do tab.new --space sp1', 'hc label', 'hc send']);
       assert.equal(tab.saved.endpoint?.space, 'sp1');
@@ -497,21 +497,21 @@ describe('herdr-app backend', () => {
   it('rings a crew member that is still starting only once its agent is up, from a queued ring that waits a bounded time', async () => {
     const { dir, env } = makeHome();
     try {
-      const home = env.AMIGO_HOME as string;
+      const home = env.MATE_HOME as string;
       const now = new Date().toISOString();
       const id = '4-new';
       mkdirSync(join(home, 'state', 'tasks', id), { recursive: true });
       mkdirSync(join(home, 'data', id), { recursive: true });
       writeFileSync(join(home, 'data', id, 'brief.md'), 'Title: g\n');
       saveTask({ id, title: 'g', project: 'p', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, status: 'queued', createdAt: now, updatedAt: now, runs: 0, followUps: [], seen: true }, env);
-      // Its agent is still starting for two looks at the terminal; until then hc send hangs past amigo's timeout.
+      // Its agent is still starting for two looks at the terminal; until then hc send hangs past mate's timeout.
       // Then it says idle, but only just: one more look before it counts as settled.
       const h = fakeHerdrApp(['sp1'], { startingGets: 2, freshGets: 1 });
       assert.equal(startMember(getTask(id, env)!, loadConfig(appEnv(env)), appEnv(env), h.runner), true);
-      const crewEnv = { ...appEnv(env), AMIGO_TERMINAL: 'herdr-app' };
+      const crewEnv = { ...appEnv(env), MATE_TERMINAL: 'herdr-app' };
       const queued: string[] = [];
       const out = sendMessage(id, 'check the footer', { ringLater: (q, _e, backend) => (queued.push(`${q} ${backend}`), true) }, crewEnv, h.runner);
-      assert.match(out.join('\n'), /Not rung yet: 4-new's terminal is still starting: no agent is up in it yet\. amigo rings it once its agent is ready \(waiting up to 60s/);
+      assert.match(out.join('\n'), /Not rung yet: 4-new's terminal is still starting: no agent is up in it yet\. mate rings it once its agent is ready \(waiting up to 60s/);
       assert.deepEqual(queued, [`${id} herdr-app`], 'the backend name is handed on, not detected again');
       const sends = () => h.calls.filter((c) => c[0] === 'hc' && c[1] === 'send' && c.includes('--')).length;
       assert.equal(sends(), 0, 'nothing is typed into a terminal whose agent is not up');
@@ -519,7 +519,7 @@ describe('herdr-app backend', () => {
       const started = Date.now();
       let clock = started;
       const line = await ringWhenReady(id, crewEnv, { runner: h.runner, now: () => clock, sleep: async (ms) => void (clock += ms) });
-      assert.equal(line, 'amigo: queued doorbell for the inbox: rang the terminal once its agent was ready');
+      assert.equal(line, 'mate: queued doorbell for the inbox: rang the terminal once its agent was ready');
       assert.equal(sends(), 1);
       assert.equal(clock - started, 2000, 'it looked again each second until the agent was up and settled');
       assert.match(readFileSync(join(home, 'state', 'tasks', id, 'output.log'), 'utf8'), /queued doorbell for the inbox: rang the terminal/);
@@ -527,13 +527,13 @@ describe('herdr-app backend', () => {
       // An agent that never comes up: the queued ring gives up after its wait, and the message stays in the inbox.
       const never = fakeHerdrApp(['sp1'], { startingGets: 1000 });
       mutateTask(id, () => ({ endpoint: { backend: 'herdr-app', task: id, space: 'sp1', tab: 'sp1:tb', terminal: 'sp1:t' } }), env);
-      never.terminals.set('sp1:t', { state: 'live', labels: { 'amigo.task': id, 'amigo.home': homeTag(env), 'herdr.space': 'sp1' } });
+      never.terminals.set('sp1:t', { state: 'live', labels: { 'mate.task': id, 'mate.home': homeTag(env), 'herdr.space': 'sp1' } });
       clock = Date.now();
-      assert.equal(await ringWhenReady(id, crewEnv, { runner: never.runner, waitMs: 5000, now: () => clock, sleep: async (ms) => void (clock += ms) }), "amigo: queued doorbell for the inbox: did not ring: its agent was still not ready after 5s (4-new's terminal is still starting: no agent is up in it yet)");
+      assert.equal(await ringWhenReady(id, crewEnv, { runner: never.runner, waitMs: 5000, now: () => clock, sleep: async (ms) => void (clock += ms) }), "mate: queued doorbell for the inbox: did not ring: its agent was still not ready after 5s (4-new's terminal is still starting: no agent is up in it yet)");
       assert.equal(pendingMessages(id, env).length, 1);
 
       // An agent herdr-app never recognises reports no status at all: past the start window it is rung directly, as before.
-      const labels = { 'amigo.task': id, 'amigo.home': homeTag(env), 'herdr.space': 'sp1' };
+      const labels = { 'mate.task': id, 'mate.home': homeTag(env), 'herdr.space': 'sp1' };
       const unknown = fakeHerdrApp(['sp1']);
       unknown.terminals.set('sp1:t', { state: 'live', labels });
       const task = getTask(id, env)!;
@@ -557,7 +557,7 @@ describe('herdr-app backend', () => {
       for (const name of ['002.msg', '003.msg']) renameSync(join(home, 'state', 'tasks', id, 'inbox', name), join(home, 'state', 'tasks', id, 'inbox', 'handled', name));
       // Acknowledged meanwhile: nothing left to ring for.
       renameSync(join(home, 'state', 'tasks', id, 'inbox', '001.msg'), join(home, 'state', 'tasks', id, 'inbox', 'handled', '001.msg'));
-      assert.equal(await ringWhenReady(id, crewEnv, { runner: never.runner }), 'amigo: queued doorbell for the inbox: did not ring: nothing waits in the inbox now');
+      assert.equal(await ringWhenReady(id, crewEnv, { runner: never.runner }), 'mate: queued doorbell for the inbox: did not ring: nothing waits in the inbox now');
     } finally {
       cleanup(dir);
     }
@@ -567,11 +567,11 @@ describe('herdr-app backend', () => {
     const { dir, env } = makeHome();
     try {
       const id = '5-q';
-      mkdirSync(join(env.AMIGO_HOME as string, 'state', 'tasks', id), { recursive: true });
-      const marker = join(env.AMIGO_HOME as string, 'state', 'tasks', id, 'ring.pending');
+      mkdirSync(join(env.MATE_HOME as string, 'state', 'tasks', id), { recursive: true });
+      const marker = join(env.MATE_HOME as string, 'state', 'tasks', id, 'ring.pending');
       const spawned: string[][] = [];
       // A live pid stands for the worker.
-      const spawnOk = (args: string[], e: NodeJS.ProcessEnv) => (spawned.push([...args, e.AMIGO_TERMINAL ?? '']), process.pid);
+      const spawnOk = (args: string[], e: NodeJS.ProcessEnv) => (spawned.push([...args, e.MATE_TERMINAL ?? '']), process.pid);
       assert.equal(startRingWorker(id, env, 'herdr-app', spawnOk), true);
       const [pid, token] = readFileSync(marker, 'utf8').split(' ');
       assert.equal(pid, String(process.pid), 'the marker names the worker');
@@ -608,13 +608,13 @@ describe('herdr-app backend', () => {
   it('relaunches a Claude session killed before its transcript was written as a new session from the brief, and resumes one that has it', () => {
     const { dir, env } = makeHome(0, ['claude', '{prompt}']);
     try {
-      const home = env.AMIGO_HOME as string;
+      const home = env.MATE_HOME as string;
       const now = new Date().toISOString();
       const relaunch = (id: string, transcript: string) => {
         mkdirSync(join(home, 'state', 'tasks', id), { recursive: true });
         mkdirSync(join(home, 'data', id), { recursive: true });
         writeFileSync(join(home, 'data', id, 'brief.md'), 'Title: g\nDo the thing.\n');
-        const t: Task = { id, title: 'g', project: 'p', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, status: 'blocked', createdAt: now, updatedAt: now, runs: 1, followUps: ['start from the top'], followUpsSent: 0, seen: true, sessionId: 'S-old', sessionStarted: true, transcriptPath: transcript, summary: 'The crew member stopped without reporting: its tab closed or never opened (see amigo attach).' };
+        const t: Task = { id, title: 'g', project: 'p', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, status: 'blocked', createdAt: now, updatedAt: now, runs: 1, followUps: ['start from the top'], followUpsSent: 0, seen: true, sessionId: 'S-old', sessionStarted: true, transcriptPath: transcript, summary: 'The crew member stopped without reporting: its tab closed or never opened (see mate attach).' };
         saveTask(t, env);
         assert.equal(startMember(t, loadConfig(appEnv(env)), appEnv(env), fakeHerdrApp(['sp1']).runner), true);
         const saved = JSON.parse(readFileSync(join(home, 'state', 'tasks', id, 'task.json'), 'utf8')) as Task;
@@ -623,14 +623,14 @@ describe('herdr-app backend', () => {
       const gone = relaunch('5-gone', join(dir, 'projects', 'x', 'S-old.jsonl'));
       assert.notEqual(gone.saved.sessionId, 'S-old', 'a new session id: --resume of the old one would exit at once');
       assert.deepEqual([gone.saved.status, gone.saved.sessionStarted, gone.saved.transcriptPath, gone.saved.runs], ['running', false, null, 2]);
-      assert.match(gone.prompt, /## Brief\n\nTitle: g\nDo the thing\.[\s\S]*## Follow-ups from amigo \(newest last\)\n\n1\. start from the top/);
+      assert.match(gone.prompt, /## Brief\n\nTitle: g\nDo the thing\.[\s\S]*## Follow-ups from mate \(newest last\)\n\n1\. start from the top/);
       assert.match(readFileSync(join(home, 'state', 'tasks', '5-gone', 'output.log'), 'utf8'), /session S-old left no transcript to resume, so run 2 starts a new session/);
 
       const kept = join(dir, 'S-kept.jsonl');
       writeFileSync(kept, '{}\n');
       const resumed = relaunch('6-kept', kept);
       assert.deepEqual([resumed.saved.sessionId, resumed.saved.sessionStarted, resumed.saved.transcriptPath], ['S-old', true, kept]);
-      assert.match(resumed.prompt, /^Follow-up from amigo:\n\nstart from the top\n/);
+      assert.match(resumed.prompt, /^Follow-up from mate:\n\nstart from the top\n/);
     } finally {
       cleanup(dir);
     }
@@ -662,7 +662,7 @@ describe('herdr-app backend', () => {
   it('a crew member started outside herdr-app fails with the refusal, and opens nothing', () => {
     const { dir, env } = makeHome();
     try {
-      const home = env.AMIGO_HOME as string;
+      const home = env.MATE_HOME as string;
       const now = new Date().toISOString();
       mkdirSync(join(home, 'state', 'tasks', '3-o'), { recursive: true });
       mkdirSync(join(home, 'data', '3-o'), { recursive: true });
@@ -673,7 +673,7 @@ describe('herdr-app backend', () => {
       assert.equal(startMember(t, loadConfig(env), appEnv(env), h.runner), false);
       const saved = JSON.parse(readFileSync(join(home, 'state', 'tasks', '3-o', 'task.json'), 'utf8')) as Task;
       assert.equal(saved.status, 'failed');
-      assert.match(saved.summary ?? '', /Could not start: amigo runs only inside the herdr desktop app/);
+      assert.match(saved.summary ?? '', /Could not start: mate runs only inside the herdr desktop app/);
       assert.ok(!h.calls.some((c) => c[0] === 'herdr-app'), 'no tab was opened');
     } finally {
       cleanup(dir);
@@ -693,7 +693,7 @@ describe('test backend', () => {
       assert.deepEqual(b.state(ep), { liveness: 'live', busy: 'unknown', input: 'ready' });
       assert.equal(b.state({ ...ep, task: '2-b' }).liveness, 'foreign');
       b.send(ep, 'hello');
-      assert.equal(readFileSync(join(env.AMIGO_HOME as string, 'state', 'test-terminals', `${ep.terminal}.input`), 'utf8'), 'hello\n');
+      assert.equal(readFileSync(join(env.MATE_HOME as string, 'state', 'test-terminals', `${ep.terminal}.input`), 'utf8'), 'hello\n');
       assert.deepEqual(b.list(), [{ task: '1-a', terminal: ep.terminal, space: null, tab: null, liveness: 'live' }]);
       b.close(ep);
       assert.equal(b.state(ep).liveness, 'absent');
@@ -707,24 +707,24 @@ describe('test backend', () => {
 
 
 describe('Claude Code crew members', () => {
-  it('recognises Claude and builds the interactive crew member and amigo commands', () => {
+  it('recognises Claude and builds the interactive crew member and mate commands', () => {
     assert.deepEqual(
       ownSessionEnv({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'head', claude_code_child_session: '1', CLAUDE_CODE_MESSAGING_SOCKET: 's', CLAUDE_CONFIG_DIR: '/c', CLAUDE_CODE_USE_BEDROCK: '1', PATH: '/bin' }),
       { CLAUDE_CONFIG_DIR: '/c', CLAUDE_CODE_USE_BEDROCK: '1', PATH: '/bin' },
-      "a crew member drops amigo session's variables and keeps the user's settings",
+      "a crew member drops mate session's variables and keeps the user's settings",
     );
     assert.ok(isClaude(['claude', '{prompt}']) && isClaude(['C:\\bin\\claude.exe']) && !isClaude(['codex', 'exec']));
     const t = claudeMemberTemplate(['claude', '-p', '--permission-mode', 'auto', '{prompt}'], { id: 'x-1', sessionId: 'S', resume: false, settingsFile: '/s.json' });
-    assert.deepEqual(t, ['claude', '--name', 'amigo-x-1', '--session-id', 'S', '--settings', '/s.json', '--permission-mode', 'auto', '{prompt}']);
+    assert.deepEqual(t, ['claude', '--name', 'mate-x-1', '--session-id', 'S', '--settings', '/s.json', '--permission-mode', 'auto', '{prompt}']);
     assert.deepEqual(claudeMemberTemplate(['claude', '{prompt}'], { id: 'x-1', sessionId: 'S', resume: true, settingsFile: '/s.json' }).slice(3, 5), ['--resume', 'S']);
-    assert.deepEqual(claudeAmigoTemplate(['claude', '{prompt}'], '/h.json', '/p.md'), ['claude', '--name', 'amigo', '--settings', '/h.json', '--append-system-prompt-file', '/p.md', 'Brief me.']);
-    assert.deepEqual(claudeAmigoTemplate(['claude', '--model', 'opus', '{prompt}'], '/h.json', '/p.md'), ['claude', '--name', 'amigo', '--settings', '/h.json', '--append-system-prompt-file', '/p.md', '--model', 'opus', 'Brief me.']);
+    assert.deepEqual(claudeMateTemplate(['claude', '{prompt}'], '/h.json', '/p.md'), ['claude', '--name', 'mate', '--settings', '/h.json', '--append-system-prompt-file', '/p.md', 'Brief me.']);
+    assert.deepEqual(claudeMateTemplate(['claude', '--model', 'opus', '{prompt}'], '/h.json', '/p.md'), ['claude', '--name', 'mate', '--settings', '/h.json', '--append-system-prompt-file', '/p.md', '--model', 'opus', 'Brief me.']);
     const hooks = (memberSettings(300_000) as { hooks: Record<string, [{ hooks: [{ command: string }] }]> }).hooks;
     assert.match(hooks.Stop![0].hooks[0].command, /^node "[^"\\]+cli\.ts" _hook stop$/);
     assert.match(hooks.UserPromptSubmit![0].hooks[0].command, / _hook prompt$/);
-    assert.equal(memberSettings(300_000).autoCompactWindow, 300_000, 'a crew member compacts at its own window, whatever the user set for his own sessions');
+    assert.equal(memberSettings(300_000).autoCompactWindow, 300_000, 'a crew member compacts at its own window, whatever the user set for their own sessions');
     assert.ok(!('autoCompactWindow' in memberSettings(0)), "0 leaves the user's own setting");
-    assert.deepEqual(amigoSettings(), { crossSessionInbound: 'accept', hooks: amigoHooks() }, 'amigo accepts messages and runs the supervision hooks: no status line of its own');
+    assert.deepEqual(mateSettings(), { crossSessionInbound: 'accept', hooks: mateHooks() }, 'mate accepts messages and runs the supervision hooks: no status line of its own');
   });
 
   it('keeps the short first prompt and --append-system-prompt-file for direct Claude binaries and Windows .cmd shims, without affecting other agents', () => {
@@ -738,32 +738,32 @@ describe('Claude Code crew members', () => {
       writeFileSync(join(exeBin, 'claude.exe'), '');
       for (const f of ['claude.cmd', 'codex.cmd']) writeFileSync(join(cmdBin, f), '');
 
-      const fullPrompt = `# You are amigo\n${'x'.repeat(INLINE_LIMIT + 1)}`;
-      const posixSettings = '/h/amigo-settings.json';
-      const posixPromptFile = '/h/amigo-prompt.md';
-      const posixLaunch = buildLaunch(claudeAmigoTemplate(['claude', '{prompt}'], posixSettings, posixPromptFile), { prompt: fullPrompt, promptFile: posixPromptFile }, { PATH: posixBin }, 'linux');
+      const fullPrompt = `# You are mate\n${'x'.repeat(INLINE_LIMIT + 1)}`;
+      const posixSettings = '/h/mate-settings.json';
+      const posixPromptFile = '/h/mate-prompt.md';
+      const posixLaunch = buildLaunch(claudeMateTemplate(['claude', '{prompt}'], posixSettings, posixPromptFile), { prompt: fullPrompt, promptFile: posixPromptFile }, { PATH: posixBin }, 'linux');
       assert.equal(posixLaunch.shell, false);
-      assert.deepEqual(posixLaunch.args, ['--name', 'amigo', '--settings', posixSettings, '--append-system-prompt-file', posixPromptFile, 'Brief me.']);
+      assert.deepEqual(posixLaunch.args, ['--name', 'mate', '--settings', posixSettings, '--append-system-prompt-file', posixPromptFile, 'Brief me.']);
 
-      const winSettings = 'C:\\h\\amigo-settings.json';
-      const winPromptFile = 'C:\\h\\amigo-prompt.md';
-      const exeLaunch = buildLaunch(claudeAmigoTemplate(['claude', '{prompt}'], winSettings, winPromptFile), { prompt: fullPrompt, promptFile: winPromptFile }, { PATH: exeBin, PATHEXT: '.exe;.cmd' }, 'win32');
+      const winSettings = 'C:\\h\\mate-settings.json';
+      const winPromptFile = 'C:\\h\\mate-prompt.md';
+      const exeLaunch = buildLaunch(claudeMateTemplate(['claude', '{prompt}'], winSettings, winPromptFile), { prompt: fullPrompt, promptFile: winPromptFile }, { PATH: exeBin, PATHEXT: '.exe;.cmd' }, 'win32');
       assert.equal(exeLaunch.shell, false);
-      assert.deepEqual(exeLaunch.args, ['--name', 'amigo', '--settings', winSettings, '--append-system-prompt-file', winPromptFile, 'Brief me.']);
+      assert.deepEqual(exeLaunch.args, ['--name', 'mate', '--settings', winSettings, '--append-system-prompt-file', winPromptFile, 'Brief me.']);
 
-      const cmdLaunch = buildLaunch(claudeAmigoTemplate(['claude', '{prompt}'], winSettings, winPromptFile), { prompt: fullPrompt, promptFile: winPromptFile }, { PATH: cmdBin, PATHEXT: '.exe;.cmd' }, 'win32');
+      const cmdLaunch = buildLaunch(claudeMateTemplate(['claude', '{prompt}'], winSettings, winPromptFile), { prompt: fullPrompt, promptFile: winPromptFile }, { PATH: cmdBin, PATHEXT: '.exe;.cmd' }, 'win32');
       assert.equal(cmdLaunch.shell, true);
-      assert.deepEqual(cmdLaunch.args, ['--name', 'amigo', '--settings', winSettings, '--append-system-prompt-file', winPromptFile, 'Brief me.']);
+      assert.deepEqual(cmdLaunch.args, ['--name', 'mate', '--settings', winSettings, '--append-system-prompt-file', winPromptFile, 'Brief me.']);
       assert.equal(
         cmdLaunch.commandLine,
-        `${quoteForCmd(join(cmdBin, 'claude.cmd'))} --name amigo --settings ${winSettings} --append-system-prompt-file ${winPromptFile} "Brief me."`,
+        `${quoteForCmd(join(cmdBin, 'claude.cmd'))} --name mate --settings ${winSettings} --append-system-prompt-file ${winPromptFile} "Brief me."`,
       );
-      assert.doesNotMatch(cmdLaunch.commandLine!, /Read the file|# You are amigo/);
+      assert.doesNotMatch(cmdLaunch.commandLine!, /Read the file|# You are mate/);
 
       // Non-Claude agents keep their existing prompt handling.
-      const codexDirect = buildLaunch(['codex', '{prompt}'], { prompt: '# You are amigo', promptFile: posixPromptFile }, { PATH: posixBin }, 'linux');
-      assert.deepEqual(codexDirect.args, ['# You are amigo']);
-      const codexCmd = buildLaunch(['codex', '{prompt}'], { prompt: '# You are amigo', promptFile: winPromptFile }, { PATH: cmdBin, PATHEXT: '.exe;.cmd' }, 'win32');
+      const codexDirect = buildLaunch(['codex', '{prompt}'], { prompt: '# You are mate', promptFile: posixPromptFile }, { PATH: posixBin }, 'linux');
+      assert.deepEqual(codexDirect.args, ['# You are mate']);
+      const codexCmd = buildLaunch(['codex', '{prompt}'], { prompt: '# You are mate', promptFile: winPromptFile }, { PATH: cmdBin, PATHEXT: '.exe;.cmd' }, 'win32');
       assert.equal(codexCmd.shell, true);
       assert.deepEqual(codexCmd.args, [pointerLine(winPromptFile)]);
     } finally {
@@ -776,29 +776,29 @@ describe('Claude Code crew members', () => {
     assert.equal(sessionAddress({ CLAUDE_CODE_MESSAGING_SOCKET: '\\\\.\\pipe\\LOCAL\\cc-msg-ab' }), 'uds:\\\\.\\pipe\\LOCAL\\cc-msg-ab');
     assert.equal(sessionAddress({}), undefined, 'not inside a Claude session: no messaging');
     assert.ok(claudeMemberNotes('x-1', head).includes('SendMessage') && claudeMemberNotes('x-1', head).includes(`\`${head}\``));
-    assert.doesNotMatch(claudeMemberNotes('x-1', head), /amigo-head|rename/);
+    assert.doesNotMatch(claudeMemberNotes('x-1', head), /mate-head|rename/);
     assert.doesNotMatch(claudeMemberNotes('x-1', undefined), /SendMessage/);
     const t = { id: 'x-1', project: 'p', cwd: '/w', followUps: ['use blue'] } as unknown as Task;
-    assert.match(memberPrompt(t, 'Title: paint', undefined, claudeMemberNotes('x-1', head)), /amigo-x-1[\s\S]*Title: paint/);
+    assert.match(memberPrompt(t, 'Title: paint', undefined, claudeMemberNotes('x-1', head)), /mate-x-1[\s\S]*Title: paint/);
     assert.match(followUpPrompt(t), /use blue[\s\S]*STATUS line/);
     const two = { ...t, followUps: ['old', 'lost one', 'newest'], followUpsSent: 1 } as Task;
     assert.match(followUpPrompt(two), /1\. lost one\n2\. newest/, 'every follow-up not yet given');
     assert.doesNotMatch(followUpPrompt(two), /old/);
   });
 
-  it('finds a message to amigo in the latest turn only', () => {
+  it('finds a message to mate in the latest turn only', () => {
     const line = (o: unknown) => JSON.stringify(o);
     const prompt = line({ type: 'user', message: { content: 'do it' } });
     const send = (to: string) => line({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'SendMessage', input: { to } }] } });
     const result = line({ type: 'user', message: { content: [{ type: 'tool_result' }] } });
     const head = 'uds:/tmp/head.sock';
-    assert.equal(turnMessagedAmigo([prompt, send(head), result].join('\n'), head), true);
-    assert.equal(turnMessagedAmigo([prompt, send('amigo')].join('\n'), head), false, 'only the spawning session counts');
-    assert.equal(turnMessagedAmigo([prompt, send(head), prompt].join('\n'), head), false, 'an earlier turn does not count');
+    assert.equal(turnMessagedMate([prompt, send(head), result].join('\n'), head), true);
+    assert.equal(turnMessagedMate([prompt, send('mate')].join('\n'), head), false, 'only the spawning session counts');
+    assert.equal(turnMessagedMate([prompt, send(head), prompt].join('\n'), head), false, 'an earlier turn does not count');
     // Claude Code writes delivery notices and Stop hook feedback as user entries marked isMeta: they are not a new prompt.
     const notice = line({ type: 'user', isMeta: true, message: { content: '[Cross-session delivery notice] Your message to another session was held by that session' } });
     const feedback = line({ type: 'user', isMeta: true, message: { content: 'Stop hook feedback:\nBefore stopping, end your final message with one line: STATUS' } });
-    assert.equal(turnMessagedAmigo([prompt, send(head), result, notice, feedback].join('\n'), head), true, 'a delivery notice does not hide the message already sent');
+    assert.equal(turnMessagedMate([prompt, send(head), result, notice, feedback].join('\n'), head), true, 'a delivery notice does not hide the message already sent');
     assert.ok(reportReason(false, true, head).includes(`\`${head}\``));
     assert.match(reportReason(false, false), /\(1\)[\s\S]*\(2\)/);
     assert.match(reportReason(true, false), /do not send it again/);
@@ -818,9 +818,9 @@ describe('Claude Code crew members', () => {
   it('never writes the real ~/.claude.json from a test home', () => {
     const { dir, env } = makeHome();
     try {
-      assert.throws(() => claudeJsonPath({ AMIGO_HOME: env.AMIGO_HOME }), /refusing to touch the real/);
-      assert.equal(claudeJsonPath(env), env.AMIGO_CLAUDE_JSON);
-      assert.equal(claudeJsonPath({ AMIGO_HOME: join(os.homedir(), '.amigo') }), join(os.homedir(), '.claude.json'), 'a real home is allowed');
+      assert.throws(() => claudeJsonPath({ MATE_HOME: env.MATE_HOME }), /refusing to touch the real/);
+      assert.equal(claudeJsonPath(env), env.MATE_CLAUDE_JSON);
+      assert.equal(claudeJsonPath({ MATE_HOME: join(os.homedir(), '.mate') }), join(os.homedir(), '.claude.json'), 'a real home is allowed');
     } finally {
       cleanup(dir);
     }
@@ -838,7 +838,7 @@ describe('Claude Code crew members', () => {
       else process.env[k] = v;
     }
   };
-  const refuses = (home: string) => assert.throws(() => claudeJsonPath({ AMIGO_HOME: home }), /refusing to touch the real/, home);
+  const refuses = (home: string) => assert.throws(() => claudeJsonPath({ MATE_HOME: home }), /refusing to touch the real/, home);
 
   it('refuses a home in the temp folder reached through a link, created yet or not, in either form', () => {
     const dir = tmpDir();
@@ -867,7 +867,7 @@ describe('Claude Code crew members', () => {
       withTemp(temp, () => {
         refuses(temp);
         refuses(join(temp, 'home'));
-        assert.equal(claudeJsonPath({ AMIGO_HOME: join(`${temp}2`, 'home') }), join(os.homedir(), '.claude.json'));
+        assert.equal(claudeJsonPath({ MATE_HOME: join(`${temp}2`, 'home') }), join(os.homedir(), '.claude.json'));
       });
     } finally {
       cleanup(dir);
@@ -900,9 +900,9 @@ describe('Claude Code crew members', () => {
     const missingClaude = join(tmpDir(), 'no-such-dir', 'claude');
     const { dir, env } = makeHome(0, [missingClaude, '{prompt}']);
     try {
-      const home = env.AMIGO_HOME as string;
+      const home = env.MATE_HOME as string;
       mkdirSync(join(home, 'state', 'tasks', 'x-1'), { recursive: true });
-      writeFileSync(join(home, 'state', 'tasks', 'x-1', 'prompt.md'), 'Follow-up from amigo: go on\n');
+      writeFileSync(join(home, 'state', 'tasks', 'x-1', 'prompt.md'), 'Follow-up from mate: go on\n');
       const transcript = join(dir, 'projects', 'gone', 'S-1.jsonl');
       const now = new Date().toISOString();
       saveTask({ id: 'x-1', title: 't', project: 'p', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, status: 'running', createdAt: now, updatedAt: now, runs: 2, followUps: ['go on'], followUpsSent: 0, seen: true, sessionId: 'S-1', sessionStarted: true, transcriptPath: transcript }, env);
@@ -910,7 +910,7 @@ describe('Claude Code crew members', () => {
       assert.notEqual(r.code, 0, 'the tab stays open on the error');
       const log = readFileSync(join(home, 'state', 'tasks', 'x-1', 'output.log'), 'utf8');
       const why = `can't resume: no transcript for session S-1 at ${transcript}`;
-      assert.ok(log.includes(`amigo: ${why}`), log);
+      assert.ok(log.includes(`mate: ${why}`), log);
       assert.ok(!/could not start/.test(log), 'claude was never launched');
       const t = JSON.parse(readFileSync(join(home, 'state', 'tasks', 'x-1', 'task.json'), 'utf8')) as Task;
       assert.deepEqual([t.status, t.summary, t.pid, t.sessionStarted], ['failed', why, null, true]);
@@ -924,7 +924,7 @@ describe('Claude Code crew members', () => {
     assert.equal(guessTranscriptPath('C:\\Users\\me\\my app', 'S', { CLAUDE_CONFIG_DIR: join('/c', 'cfg') }), join('/c', 'cfg', 'projects', 'C--Users-me-my-app', 'S.jsonl'));
     const { dir, env } = makeHome();
     try {
-      const home = env.AMIGO_HOME as string;
+      const home = env.MATE_HOME as string;
       mkdirSync(join(home, 'state', 'tasks', 'x-1'), { recursive: true });
       const now = new Date().toISOString();
       saveTask({ id: 'x-1', title: 't', project: 'p', agent: 'claude', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, status: 'running', createdAt: now, updatedAt: now, runs: 1, followUps: [], seen: true }, env);
@@ -938,7 +938,7 @@ describe('Claude Code crew members', () => {
   it('hooks track turns: STATUS is recorded, a turn without report is sent back once', async () => {
     const { dir, env } = makeHome();
     try {
-      const home = env.AMIGO_HOME as string;
+      const home = env.MATE_HOME as string;
       mkdirSync(join(home, 'state', 'tasks', 'x-1'), { recursive: true });
       const now = new Date().toISOString();
       saveTask({ id: 'x-1', title: 't', project: 'p', agent: 'claude', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, status: 'running', createdAt: now, updatedAt: now, runs: 1, followUps: [], seen: true }, env);
@@ -955,8 +955,8 @@ describe('Claude Code crew members', () => {
       await applyHook('prompt', {}, 'x-1', env);
       assert.equal(task().status, 'running');
 
-      // Spawned by a Claude amigo, the turn must also have messaged it.
-      saveTask({ ...task(), amigoAddress: 'uds:/tmp/head.sock' }, env);
+      // Spawned by a Claude mate, the turn must also have messaged it.
+      saveTask({ ...task(), mateAddress: 'uds:/tmp/head.sock' }, env);
       const transcript = join(dir, 't.jsonl');
       writeFileSync(transcript, JSON.stringify({ type: 'user', message: { content: 'go' } }));
       const noMessage = JSON.parse(await applyHook('stop', { last_assistant_message: 'STATUS: question - which color?', transcript_path: transcript }, 'x-1', env));
@@ -991,8 +991,8 @@ describe('memory gate and wait', () => {
   it('always lets one crew member run, even when memory is below the reserve', async () => {
     const { dir, env } = makeHome();
     try {
-      const low = { ...env, AMIGO_FREE_MB: '10' };
-      writeFileSync(join(env.AMIGO_HOME as string, 'config', 'config.json'), readFileSync(join(env.AMIGO_HOME as string, 'config', 'config.json'), 'utf8').replace('"memberMb":0', '"memberMb":600').replace('"reserveMb":0', '"reserveMb":2048'));
+      const low = { ...env, MATE_FREE_MB: '10' };
+      writeFileSync(join(env.MATE_HOME as string, 'config', 'config.json'), readFileSync(join(env.MATE_HOME as string, 'config', 'config.json'), 'utf8').replace('"memberMb":0', '"memberMb":600').replace('"reserveMb":0', '"reserveMb":2048'));
       for (const p of ['a', 'b']) cli(low, ['add', makeRepo(join(dir, p))]);
       const first = cli(low, ['spawn', '--project', 'a'], 'Title: one\nMODE:hold').out;
       assert.match(first, /^Started/);
@@ -1010,7 +1010,7 @@ describe('memory gate and wait', () => {
   it('a tab for an old run, or a second tab for the same run, starts nothing', () => {
     const { dir, env } = makeHome();
     try {
-      const home = env.AMIGO_HOME as string;
+      const home = env.MATE_HOME as string;
       mkdirSync(join(home, 'state', 'tasks', 'x-1'), { recursive: true });
       const now = new Date().toISOString();
       saveTask({ id: 'x-1', title: 't', project: 'p', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, status: 'running', createdAt: now, updatedAt: now, runs: 2, followUps: [], seen: true }, env);

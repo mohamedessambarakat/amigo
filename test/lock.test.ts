@@ -48,7 +48,7 @@ describe('withLock', () => {
 });
 
 describe('run', () => {
-  it('removes the unset variables from the command environment (hc never sees amigo terminal routing)', async () => {
+  it('removes the unset variables from the command environment (hc never sees mate terminal routing)', async () => {
     const { run } = await import('../src/proc.ts');
     const { HC_ROUTING_ENV } = await import('../src/terminal.ts');
     const was = process.env.HC_TERMINAL_ID;

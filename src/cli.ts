@@ -1,8 +1,11 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import os from 'node:os';
+import { recordClaudeUsage, userStatusLine } from './quota.ts';
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
 import { join } from 'node:path';
-import { applyHook, attach, amigoPrompt, inbox, leadAgent, leadSessionProblem, runAmigo, runTab, spawnMember, statusText, waitForMembers } from './squad.ts';
+import { applyHook, attach, matePrompt, inbox, leadAgent, leadSessionProblem, runMate, runTab, spawnMember, statusText, waitForMembers } from './squad.ts';
 import { controlTask } from './control.ts';
 import { VALIDATE_MESSAGE } from './delivery.ts';
 import { landTask, mergeTask, prCheck } from './merge.ts';
@@ -18,9 +21,9 @@ import { crewMember, resolveId } from './tasks.ts';
 import { logHookError } from './fsx.ts';
 import { codeRoot, configPath, home } from './paths.ts';
 import { installSkills, removeSkills } from './skills.ts';
-import { terminalBackend } from './terminal.ts';
+import { terminalBackend, typeInto } from './terminal.ts';
 import { runNetworkChecks, sessionDigest } from './digest.ts';
-import { controlRefusal, identity } from './session.ts';
+import { controlRefusal, identity, recordLeadSession } from './session.ts';
 import { newLauncher, requestRotation, ROTATED_NOTE, takeRotation } from './rotate.ts';
 import { autoArm, turnEndGuard, type HookPayload } from './supervise.ts';
 import { ackWakes, describeDrain, drainWakes, readQueue } from './wakes.ts';
@@ -31,87 +34,113 @@ import { AWAY_MODES, describeAway, enterAway, leaveAway, readAway, type AwayMode
 import { clearInTerminal } from './checklist.ts';
 import { allItems, clearItems, forgetListed, itemLine, leftovers, leftoversText, onlyListed, pickItems, rememberListed } from './clear.ts';
 import { notify } from './notify.ts';
-import { updateAmigo } from './update.ts';
+import { updateMate } from './update.ts';
+import { migrateHome } from './migrate.ts';
+import { runSetup } from './setup.ts';
 
-export const HELP = `amigo: your right hand. Runs the crew.
+export const HELP = `mate: your right hand. Runs the crew.
 
-  amigo [--agent <name>] [--dry-run]                start amigo in this terminal: a briefing first, then you just talk to it
-  amigo install-skill [<agent>] [--remove]          set up your agent CLIs: /amigo for Claude Code, crew templates for the rest
-  amigo brief --agent <name>                        print amigo's instructions and the briefing (what /amigo runs; only inside a session amigo started)
-  amigo add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
+  mate [--agent <name>] [--dry-run]                start mate in this terminal: a briefing first, then you just talk to it
+  mate setup [--yes] [--name <name>] [--memory-dir <folder>] [--lead <agent:model:effort>]
+                                                    the install questions: your name, your memory folder, the lead's and each crew category's
+                                                    agent, model and effort (run again to change them; --yes takes the defaults)
+  mate install-skill [<agent>] [--remove]          add your agent CLIs to config.json and write mate's commands into the home
+  mate brief [--agent <name>]                      print mate's instructions and the briefing (what /mate runs; only inside a session mate started)
+  mate add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
             [--trust-hooks | --no-trust-hooks] [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
             [--machine <hc machine>]
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
                                                     (--machine: its builds run on that machine, direct-PR only; --machine "" clears it)
-  amigo projects                                    list registered projects
-  amigo remove <project> [--delete-clone [--force]] unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone,
+  mate projects                                    list registered projects
+  mate remove <project> [--delete-clone [--force]] unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone,
                                                     which refuses a clone with uncommitted changes or commits no remote has unless --force
-  amigo sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
-  amigo note <project> <text>                       add a line to a project's notes (every later crew member gets it)
-  amigo spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]
+  mate sync [<project>]                            refresh the clones from origin (fast-forward only; anything unsafe is reported, never touched)
+  mate note <project> <text>                       add a line to a project's notes (every later crew member gets it)
+  mate spawn (--project <name> | --review <id> | --scratch) [--type <t>] [--title <t>] [--agent <name>] [--after <id>] [--issue <n>] [--brief-file <file>] [--dry-run]
             [--on <hc machine>]
                                                     start a crew member; the brief comes from stdin unless --brief-file is given. A build's
-                                                    brief is "## Boss's intent" and "## amigo spec"; amigo adds the rules and the definition of done.
+                                                    brief is "## Intent" and "## mate spec"; mate adds the rules and the definition of done.
                                                     A build needs --type feat|fix|refactor|docs|style|test|chore|perf|build|ci: its
                                                     branch is <type>/<title words>, as fix/sidebar-alignment
-            [--category simple|normal|hard|premium] [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--boss-max]
+            [--category simple|normal|hard|premium] [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--approved-max]
                                                     --category takes agent, model and effort from config.json (--agent or --model picks another of its models);
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
-  amigo status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
-  amigo inbox                                       crew members that finished since you last looked, and background results
-  amigo wait [<id>...] [--timeout-min <n>]          wait until a crew member finishes a turn (default 60 min)
-  amigo send <id> [--resolve-key <key>]... [--validate | --file <file> | <message>]
+  mate status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
+  mate inbox                                       crew members that finished since you last looked, and background results
+  mate wait [<id>...] [--timeout-min <n>]          wait until a crew member finishes a turn (default 60 min)
+  mate send <id> [--resolve-key <key>]... [--validate | --file <file> | <message>]
                                                     steer a crew member: the message goes to its durable inbox and its tab is rung
                                                     (--validate: tell a no-mistakes build to run its pipeline; --resolve-key closes that open decision)
-  amigo control <id> interrupt|exit|relaunch [--note <text> | --note-file <file>]
+  mate control <id> interrupt|exit|relaunch [--note <text> | --note-file <file>]
                                                     lifecycle: stop its turn, stop its agent (worktree kept), or start it again with a note
-  amigo report <state> [--key <key>] [--task <id>] <text>
-                                                    (crew members; amigo passes --task <id>) append a status line: working, needs-decision, blocked, paused, done, failed, resolved, note
-  amigo attach <id>                                 print a crew member's results and follow it while it runs
-  amigo pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
+  mate report <state> [--key <key>] [--task <id>] <text>
+                                                    (crew members; mate passes --task <id>) append a status line: working, needs-decision, blocked, paused, done, failed, resolved, note
+  mate attach <id>                                 print a crew member's results and follow it while it runs
+  mate pr-check <id> [<pr url>] [--watch [--timeout-min <n>]]
                                                     read a build's PR live (CI, merge state); a merge on GitHub is recorded and cleaned up after
-  amigo merge <id> [--boss] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--method squash|merge|rebase]
+  mate merge <id> [--approved] [--pr <url>] [--expected-head <sha>] [--allow-red <check>] [--allow-missing <check>] [--method squash|merge|rebase]
                                                     land a build: a PR only when open, not a draft, mergeable and green at its pinned head;
-                                                    local-only by a guarded fast-forward. Without --boss (the Boss said "merge it") only a yolo project's work is merged:
-                                                    no-mistakes + yolo also needs a passed no-mistakes run for that exact head (else ask the Boss, or --boss);
+                                                    local-only by a guarded fast-forward. Without --approved (the user said "merge it") only a yolo project's work is merged:
+                                                    no-mistakes + yolo also needs a passed no-mistakes run for that exact head (else ask the user, or --approved);
                                                     direct-PR + yolo merges on green CI alone, with no review
-  amigo land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
-  amigo close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the Boss said discard it)
-  amigo clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
+  mate land <id>                                   finish after a merge: refresh the clone, fast-forward the live folder, clean up once landed
+  mate close <id> [--force]                        tear a crew member down; a build only once its work has landed (--force: the user said discard it)
+  mate clear [--dry-run] | clear (tasks | worktrees | scratch | chats | reports | unknown)... [--keep <item>]... --yes
                                                     delete what finished work left on disk. In a terminal it shows a checklist and asks once;
                                                     --dry-run only lists, and --yes deletes nothing that listing did not show. Open tasks, unmerged work, settings and sessions outside the crew's folders are never offered
-  amigo digest [--again]                            the session-start digest: take the session lock, drain wakes, show the fleet (once per session)
-  amigo rotate                                      (amigo itself) restart amigo's session fresh at this turn end, to free context
-  amigo wake (drain | ack --through <seq> --generation <n> | status)
+  mate digest [--again]                            the session-start digest: take the session lock, drain wakes, show the fleet (once per session)
+  mate rotate                                      (mate itself) restart mate's session fresh at this turn end, to free context
+  mate wake (drain | ack --through <seq> --generation <n> | status)
                                                     the durable wake queue: show it, acknowledge what was handled, or count it
-  amigo watch                                       run one watcher cycle here and print the wake it closes on (the Stop hook does this itself)
-  amigo daemon                                      read the shared no-mistakes daemon; on Windows start it only when it is positively down
-  amigo check (add <name> [--every <s>] [--cwd <dir>] -- <command>... | rm <name> | list)
-                                                    commands the watcher runs on an interval; anything they print wakes amigo
-  amigo backlog [<tasks-axi command> [args...]]     the work queue (data/backlog.md) through tasks-axi: list, ready, add, show, update...
-  amigo hold <id> --reason <text> [--until YYYY-MM-DD] [--title <t> [--project <p>]] [--origin <survey id>]
-                                                    hold a backlog item for the Boss's call (--title creates it); --until defers it to a date
-  amigo answer <id> [--release] (<the Boss's words> | --file <file>)
-                                                    record the Boss's exact answer: closes the call, or --release lets the held work go on
-  amigo complete <survey id> (--none | <held item id>...)
-                                                    attest a survey's open Boss calls (or none), so close may tear it down
-  amigo dispatch                                    the categories (simple, normal, hard, premium) and the models config.json gives each
-  amigo notify (decision | failed | pr) <text>      one line to the Boss's phone through ntfy; sends nothing while ENABLE_NOTIFICATIONS is not true
-  amigo capacity                                    lanes in use, open lanes and host headroom, and project caps
-  amigo away (afk | quiet) [--words-file <file> | --words <text>] [--expected-return <time>] | away (return | off | status)
-                                                    record the Boss's /afk or /quiet posture and his words verbatim; return (or off) archives it
-  amigo update                                      fast-forward amigo's own code folder (a project's live folder) from origin
-  amigo help                                        this text (-h or --help anywhere in a command prints it too)
-  amigo --version                                   print the version
+  mate watch                                       run one watcher cycle here and print the wake it closes on (the Stop hook does this itself)
+  mate daemon                                      read the shared no-mistakes daemon; on Windows start it only when it is positively down
+  mate check (add <name> [--every <s>] [--cwd <dir>] -- <command>... | rm <name> | list)
+                                                    commands the watcher runs on an interval; anything they print wakes mate
+  mate backlog [<tasks-axi command> [args...]]     the work queue (data/backlog.md) through tasks-axi: list, ready, add, show, update...
+  mate hold <id> --reason <text> [--until YYYY-MM-DD] [--title <t> [--project <p>]] [--origin <survey id>]
+                                                    hold a backlog item for the user's call (--title creates it); --until defers it to a date
+  mate answer <id> [--release] (<the user's words> | --file <file>)
+                                                    record the user's exact answer: closes the call, or --release lets the held work go on
+  mate complete <survey id> (--none | <held item id>...)
+                                                    attest a survey's open user calls (or none), so close may tear it down
+  mate dispatch                                    the categories (simple, normal, hard, premium) and the models config.json gives each
+  mate notify (decision | failed | pr) <text>      one line to the user's phone through ntfy; sends nothing while ENABLE_NOTIFICATIONS is not true
+  mate capacity                                    lanes in use, open lanes and host headroom, and project caps
+  mate away (afk | quiet) [--words-file <file> | --words <text>] [--expected-return <time>] | away (return | off | status)
+                                                    record the user's /afk or /quiet posture and their words verbatim; return (or off) archives it
+  mate update                                      fast-forward mate's own code folder (a project's live folder) from origin
+  mate help                                        this text (-h or --help anywhere in a command prints it too)
+  mate --version                                   print the version
 
-Data lives in ${'$'}AMIGO_HOME (default ~/.amigo): config/, data/, state/ and projects/.`;
+Data lives in ${'$'}MATE_HOME (default ~/.mate): config/, data/, state/ and projects/.`;
 
 /** Every command the help lists, for the tests that keep the help and the dispatch below in step. */
-export const COMMANDS: readonly string[] = ['install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
+export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', 'add', 'projects', 'remove', 'sync', 'note', 'spawn', 'status', 'inbox', 'wait', 'send', 'control', 'report', 'attach', 'pr-check', 'merge', 'land', 'close', 'digest', 'rotate', 'wake', 'watch', 'daemon', 'check', 'backlog', 'hold', 'answer', 'complete', 'dispatch', 'notify', 'capacity', 'away', 'clear', 'update', 'help'];
+
+/**
+ * A lead hook's result in Codex's terms. The guard blocks the turn end with a JSON decision. The watcher's hook runs in the
+ * background (Codex cannot rewake a session from a hook), so a wake is typed into the lead's own tab as one line.
+ */
+function codexHookAnswer(name: string, r: { code: number; stdout?: string; stderr?: string }, env: NodeJS.ProcessEnv): number {
+  const reason = (r.stderr ?? '').trim();
+  if (r.code !== 2 || !reason) {
+    process.stdout.write('{}');
+    return 0;
+  }
+  if (name === 'guard') {
+    process.stdout.write(JSON.stringify({ decision: 'block', reason }));
+    return 0;
+  }
+  const terminal = env.MATE_LEAD_TERMINAL;
+  if (!terminal) throw new Error(`no terminal to type the wake into (MATE_LEAD_TERMINAL is not set): ${reason.split('\n')[0]}`);
+  typeInto(terminal, reason.split(/\r?\n/).filter(Boolean).join(' | '));
+  process.stdout.write('{}');
+  return 0;
+}
 
 function readStdin(what: string): string {
-  if (process.stdin.isTTY) throw new Error(`Pass the ${what} on stdin or as a file (see amigo help)`);
+  if (process.stdin.isTTY) throw new Error(`Pass the ${what} on stdin or as a file (see mate help)`);
   return readFileSync(0, 'utf8');
 }
 
@@ -139,17 +168,17 @@ function noAgents(env: NodeJS.ProcessEnv): boolean {
 const NEEDS_CONFIG = new Set(['spawn', 'send', 'control', 'merge', 'land', 'close', 'hold']);
 
 /** Commands that start, change or close crew members. A crew member must never run them on other crew members. */
-// Commands only amigo may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
-const MANAGING = new Set(['clear', 'notify', 'away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
+// Commands only mate may run. inbox, wait and brief count too: a crew member running them marks results seen or starts the briefing's checks. So does the bare start.
+const MANAGING = new Set(['setup', 'clear', 'notify', 'away', 'update', 'spawn', 'send', 'control', 'merge', 'land', 'pr-check', 'close', 'install-skill', 'add', 'remove', 'sync', 'note', 'inbox', 'wait', 'brief', 'wake', 'watch', 'daemon', 'check', 'digest', 'rotate']);
 /** Managing commands a read-only session (another session holds the session lock) may still run; the digest says read-only itself. */
-const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief']);
+const READ_ONLY_OK = new Set(['digest', 'install-skill', 'brief', 'setup']);
 const readOnlyOk = (cmd: string, sub: string | undefined): boolean => READ_ONLY_OK.has(cmd) || (cmd === 'wake' && sub === 'status') || (cmd === 'check' && sub === 'list') || (cmd === 'away' && sub === 'status');
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const internal = argv[0]?.startsWith('_') ?? false;
   // -h or --help anywhere asks for the help; nothing else runs.
   const wantsHelp = !internal && argv.some((a) => a === '--help' || a === '-h');
-  // No command, or only flags (amigo --agent claude, amigo --dry-run): start amigo in this terminal.
+  // No command, or only flags (mate --agent claude, mate --dry-run): start mate in this terminal.
   const bare = !wantsHelp && argv[0] !== '--version' && (argv.length === 0 || argv[0]!.startsWith('-'));
   const [cmd = '', ...rest] = wantsHelp ? ['help'] : bare ? ['', ...argv] : argv;
   const out = (s: string) => {
@@ -159,9 +188,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   if (cmd === '_tab') {
     const { values, positionals } = parse(rest, { home: { type: 'string' }, run: { type: 'string' }, env: { type: 'string', multiple: true } });
     const extra = Object.fromEntries(
-      ((values.env as string[] | undefined) ?? []).filter((kv) => kv.startsWith('AMIGO_') && kv.includes('=')).map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]),
+      ((values.env as string[] | undefined) ?? []).filter((kv) => kv.startsWith('MATE_') && kv.includes('=')).map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]),
     );
-    const tabEnv = { ...env, ...extra, ...(values.home ? { AMIGO_HOME: values.home as string } : {}) };
+    const tabEnv = { ...env, ...extra, ...(values.home ? { MATE_HOME: values.home as string } : {}) };
     return await runTab(positionals[0] ?? '', tabEnv, values.run === undefined ? undefined : Number(values.run));
   }
   if (cmd === '_live') {
@@ -169,33 +198,47 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     await runLiveChecks(rest[0] ?? '', env);
     return 0;
   }
-  if (cmd === '_amigo-hook') {
-    // amigo's own hooks (supervise.ts, digest.ts). Exit 2 carries a wake or a block; any error is logged and the session goes on.
+  if (cmd === '_mate-hook') {
+    // mate's own hooks (supervise.ts, digest.ts). Exit 2 carries a wake or a block; any error is logged and the session goes on.
     try {
       const raw = process.stdin.isTTY ? '' : readFileSync(0, 'utf8');
       const payload = (raw.trim() ? JSON.parse(raw) : {}) as HookPayload;
       const name = rest[0] ?? '';
       if (name === 'session-start') {
+        recordLeadSession(env, payload.session_id);
         // Once per session, except after a compaction: the compacted summary is no substitute for the fleet's current state.
-        if (!env.AMIGO_TASK) out(sessionDigest(env, { payloadSession: payload.session_id, once: payload.source !== 'compact' }));
+        if (!env.MATE_TASK) out(sessionDigest(env, { payloadSession: payload.session_id, once: payload.source !== 'compact' }));
         return 0;
       }
       const r = name === 'guard' ? await turnEndGuard(payload, env) : name === 'stop' || name === 'stop-failure' ? await autoArm(payload, env, name) : null;
-      if (!r) throw new Error(`unknown amigo hook "${name}"`);
+      if (!r) throw new Error(`unknown mate hook "${name}"`);
+      if (env.MATE_LEAD_AGENT === 'codex') return codexHookAnswer(name, r, env);
       if (r.stdout) process.stdout.write(r.stdout);
       if (r.stderr) process.stderr.write(r.stderr);
       return r.code;
     } catch (err) {
-      logHookError(env, `amigo ${rest[0]}: ${(err as Error).message}`);
+      logHookError(env, `mate ${rest[0]}: ${(err as Error).message}`);
       return 0;
     }
+  }
+  if (cmd === '_statusline') {
+    // Claude Code's status line in mate's sessions: keep the usage reading, then print the user's own status line, if any.
+    const raw = process.stdin.isTTY ? '' : readFileSync(0, 'utf8');
+    try {
+      recordClaudeUsage(JSON.parse(raw), env);
+    } catch (err) {
+      logHookError(env, `statusline: ${(err as Error).message}`);
+    }
+    const own = userStatusLine(env, os.homedir());
+    if (own) process.stdout.write(spawnSync(own, { shell: true, input: raw, encoding: 'utf8', timeout: 5000, env }).stdout ?? '');
+    return 0;
   }
   if (cmd === '_remote') {
     // The satellite side of a remote crew member (remote-side.ts): the PC runs it through hc exec.
     return await remoteCommand(rest, env);
   }
   if (cmd === '_ring') {
-    // amigo send's detached worker: rings a crew member that was still starting once its agent is up.
+    // mate send's detached worker: rings a crew member that was still starting once its agent is up.
     const { values, positionals } = parse(rest, { token: { type: 'string' } });
     await ringWhenReady(positionals[0] ?? '', env, values.token ? { token: values.token as string } : {});
     return 0;
@@ -209,7 +252,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     // A hook must never break the session: errors go to a log and the exit code stays 0.
     try {
       const raw = process.stdin.isTTY ? '' : readFileSync(0, 'utf8');
-      if (env.AMIGO_TASK) out(await applyHook(rest[0] ?? '', raw.trim() ? JSON.parse(raw) : {}, env.AMIGO_TASK, env));
+      // A Stop hook must answer in JSON for Codex: `{}` says there is nothing to add (Claude Code reads it the same way).
+      if (env.MATE_TASK) out((await applyHook(rest[0] ?? '', raw.trim() ? JSON.parse(raw) : {}, env.MATE_TASK, env)) || (rest[0] === 'stop' ? '{}' : ''));
     } catch (err) {
       logHookError(env, `${rest[0]}: ${(err as Error).message}`);
     }
@@ -217,11 +261,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   }
   // A satellite home (config/satellite.json) is another machine's crew: its crew members report here, and the PC runs everything else.
   if (isSatellite(env) && !['report', 'help', '--version', 'status'].includes(cmd)) {
-    throw new Error(`This is a satellite home of another machine's amigo: its crew members are started, watched and closed from there, so "${cmd || 'amigo'}" does not run here. (amigo report and amigo status do.)`);
+    throw new Error(`This is a satellite home of another machine's mate: its crew members are started, watched and closed from there, so "${cmd || 'mate'}" does not run here. (mate report and mate status do.)`);
   }
   const crew = bare || MANAGING.has(cmd) ? crewMember(env) : null;
   if (crew) {
-    throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: only amigo can ${bare ? 'start a session' : cmd}. Report back with amigo report instead.`);
+    throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: only mate can ${bare ? 'start a session' : cmd}. Report back with mate report instead.`);
   }
   if (MANAGING.has(cmd) && !readOnlyOk(cmd, rest[0])) {
     // One controlling session per home: another Claude session that does not hold the session lock is read-only.
@@ -233,32 +277,36 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     return 0;
   }
   const helping = cmd === 'help';
+  if (!helping) {
+    const moved = migrateHome(env);
+    if (moved) process.stderr.write(`${moved}\n`);
+  }
   const removing = cmd === 'install-skill' && rest.includes('--remove');
   if (!removing && !helping && ensureHome(env)) {
     process.stderr.write(
-      `Created ${home(env)} (config/, data/, state/, projects/).\nNext: amigo install-skill (or add your agent to ${configPath(env)}, see the README), then: amigo add <git url or path>\n\n`,
+      `Created ${home(env)} (config/, data/, state/, projects/).\nNext: mate setup (a few questions: your name, your memory folder, which agents and models to use), then: mate add <git url or path>\n\n`,
     );
   }
   if (NEEDS_CONFIG.has(cmd)) loadConfig(env);
   switch (cmd) {
     case 'help':
       out(HELP);
-      if (noAgents(env)) out(`\nNo agent configured yet: run amigo install-skill, or edit ${configPath(env)}.`);
+      if (noAgents(env)) out(`\nNo agent configured yet: run mate setup, or edit ${configPath(env)}.`);
       return 0;
 
     case '': {
       const { values } = parse(rest, { agent: { type: 'string' }, 'dry-run': { type: 'boolean' } });
       const dryRun = Boolean(values['dry-run']);
-      // amigo starts only inside herdr-app: this throws with the reason anywhere else, before the briefing starts anything.
+      // mate starts only inside herdr-app: this throws with the reason anywhere else, before the briefing starts anything.
       const backend = terminalBackend(env).name;
       const agent = leadAgent(loadConfig(env), values.agent as string | undefined, env);
       const briefing = startBriefing(agent, env, { dryRun });
       const launcher = newLauncher();
-      let code = await runAmigo(agent, { dryRun, briefing: briefing.text, live: briefing.live, backend, launcher }, env);
+      let code = await runMate(agent, { dryRun, briefing: briefing.text, live: briefing.live, backend, launcher }, env);
       // A session stopped for a context rotation (rotate.ts) is followed by a fresh one in this terminal.
       while (!dryRun && takeRotation(env, launcher)) {
-        process.stderr.write('\namigo: starting a fresh session (context rotation)...\n');
-        code = await runAmigo(agent, { briefing: `${ROTATED_NOTE}\n\n${localBriefing(env)}`, backend, launcher }, env);
+        process.stderr.write('\nmate: starting a fresh session (context rotation)...\n');
+        code = await runMate(agent, { briefing: `${ROTATED_NOTE}\n\n${localBriefing(env)}`, backend, launcher }, env);
       }
       return code;
     }
@@ -275,13 +323,19 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       terminalBackend(env);
       const agent = leadAgent(loadConfig(env), values.agent as string | undefined, env);
       const briefing = startBriefing(agent, env);
-      out(amigoPrompt(agent, env, briefing.text, { live: briefing.live }));
+      out(matePrompt(agent, env, briefing.text, { live: briefing.live }));
+      return 0;
+    }
+
+    case 'setup': {
+      const { values } = parse(rest, { yes: { type: 'boolean' }, name: { type: 'string' }, 'memory-dir': { type: 'string' }, lead: { type: 'string' } });
+      for (const line of await runSetup(env, { yes: Boolean(values.yes), name: values.name as string | undefined, memoryDir: values['memory-dir'] as string | undefined, lead: values.lead as string | undefined })) out(line);
       return 0;
     }
 
     case 'install-skill': {
       const { values, positionals } = parse(rest, { remove: { type: 'boolean' } });
-      const lines = values.remove ? removeSkills(positionals[0]) : installSkills(positionals[0], env);
+      const lines = values.remove ? removeSkills(env) : installSkills(positionals[0], env);
       for (const line of lines) out(line);
       return 0;
     }
@@ -302,7 +356,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         watch: { type: 'string', multiple: true },
         machine: { type: 'string' },
       });
-      if (!positionals[0]) throw new Error('add needs a git URL or a folder to clone: amigo add <git url or path>');
+      if (!positionals[0]) throw new Error('add needs a git URL or a folder to clone: mate add <git url or path>');
       if (values.yolo && values['no-yolo']) throw new Error('--yolo and --no-yolo contradict each other');
       if (values.ci && values['no-ci']) throw new Error('--ci and --no-ci contradict each other');
       if (values['trust-hooks'] && values['no-trust-hooks']) throw new Error('--trust-hooks and --no-trust-hooks contradict each other');
@@ -325,9 +379,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         env,
       );
       out(`${updated ? 'Updated' : 'Added'} ${p.name}: ${cloned ? 'cloned' : 'clone of'} ${p.source} ${cloned ? 'into' : 'at'} ${p.path}`);
-      out(`delivery: ${p.mode}${p.yolo ? ' +yolo (amigo may merge green work itself)' : ', yolo off (the Boss says "merge it")'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
-      if (p.machine) out(`machine: builds run on ${p.machine} (hc exec; its own amigo there)`);
-      if (p.trustHooks) out('trust-hooks: crew worktrees are trusted although the default branch defines Claude hooks (the Boss confirmed them)');
+      out(`delivery: ${p.mode}${p.yolo ? ' +yolo (mate merges green, reviewed work itself; risky changes still ask)' : ', yolo off (every merge waits for the user)'}${p.noCi ? ', no CI (a PR with no check reported may merge)' : ''}; branches <type>/<task title>`);
+      if (p.machine) out(`machine: builds run on ${p.machine} (hc exec; its own mate there)`);
+      if (p.trustHooks) out('trust-hooks: crew worktrees are trusted although the default branch defines Claude hooks (the user confirmed them)');
       if (p.live) out(`live install: ${p.live} (fast-forwarded after a confirmed merge)`);
       if (p.liveCommands) out(p.liveCommands.length ? `live commands (briefing): ${p.liveCommands.join(' | ')}` : 'live commands (briefing): none');
       if (p.watch?.length) out(`watch (briefing): ${p.watch.join(' | ')}`);
@@ -337,7 +391,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     case 'note': {
       const { positionals } = parse(rest, {});
       const [name, ...words] = positionals;
-      if (!name) throw new Error('note needs a project: amigo note <project> <text>');
+      if (!name) throw new Error('note needs a project: mate note <project> <text>');
       const text = words.length ? words.join(' ') : readStdin('note');
       addNote(name, text, env);
       out(`Added to the notes of ${name}: every crew member started from now on gets it.`);
@@ -346,7 +400,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
 
     case 'remove': {
       const { values, positionals } = parse(rest, { 'delete-clone': { type: 'boolean' }, force: { type: 'boolean' } });
-      if (!positionals[0]) throw new Error('remove needs a project: amigo remove <project> [--delete-clone [--force]]');
+      if (!positionals[0]) throw new Error('remove needs a project: mate remove <project> [--delete-clone [--force]]');
       const { project: p, clone } = removeProject(positionals[0], { deleteClone: Boolean(values['delete-clone']), force: Boolean(values.force) }, env);
       out(`Removed ${p.name} from the registry.`);
       out(clone === 'deleted' ? `Deleted its clone ${p.path}.` : clone === 'missing' ? `Its clone ${p.path} was already gone.` : `Its clone is still on disk at ${p.path} (delete the folder yourself if you no longer need it).`);
@@ -357,7 +411,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       parse(rest, {});
       const projects = loadProjects(env);
       if (!projects.length) {
-        out('No projects yet: amigo add <git url or path>');
+        out('No projects yet: mate add <git url or path>');
         return 0;
       }
       for (const p of projects) {
@@ -398,7 +452,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         category: { type: 'string' },
         model: { type: 'string' },
         effort: { type: 'string' },
-        'boss-max': { type: 'boolean' },
+        'approved-max': { type: 'boolean' },
         on: { type: 'string' },
       });
       const file = values['brief-file'] as string | undefined;
@@ -422,7 +476,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           category: values.category as string | undefined,
           model: values.model as string | undefined,
           effort: values.effort as string | undefined,
-          bossMax: Boolean(values['boss-max']),
+          approvedMax: Boolean(values['approved-max']),
           ...(values.on !== undefined ? { on: values.on as string } : {}),
         },
         { dryRun: Boolean(values['dry-run']) },
@@ -463,7 +517,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     case 'control': {
       const { values, positionals } = parse(rest, { note: { type: 'string' }, 'note-file': { type: 'string' } });
       const [id, verb] = positionals;
-      if (!id || !verb) throw new Error('control needs a task id and a verb: amigo control <id> interrupt|exit|relaunch');
+      if (!id || !verb) throw new Error('control needs a task id and a verb: mate control <id> interrupt|exit|relaunch');
       const noteFile = values['note-file'] as string | undefined;
       const note = noteFile ? readFileSync(noteFile, 'utf8') : (values.note as string | undefined);
       for (const line of controlTask(resolveId(id, env), verb, { note }, env)) out(line);
@@ -473,16 +527,16 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     case 'report': {
       const { values, positionals } = parse(rest, { key: { type: 'string' }, task: { type: 'string' } });
       const [state, ...words] = positionals;
-      const id = env.AMIGO_TASK ?? (values.task as string | undefined);
-      if (!id) throw new Error('report is for crew members (it runs inside one, where AMIGO_TASK names the task); amigo itself passes --task <id>');
-      if (!state) throw new Error('report needs a state: amigo report <state> "<one short line>"');
-      // With AMIGO_TASK unset, a process running in a crew folder is a crew member whose variable was dropped: it reports for the task that
-      // owns that folder, never another. (A blank AMIGO_TASK is refused above; an unset one from outside any crew folder is the lead.)
-      const crew = env.AMIGO_TASK === undefined ? crewMember(env) : null;
+      const id = env.MATE_TASK ?? (values.task as string | undefined);
+      if (!id) throw new Error('report is for crew members (it runs inside one, where MATE_TASK names the task); mate itself passes --task <id>');
+      if (!state) throw new Error('report needs a state: mate report <state> "<one short line>"');
+      // With MATE_TASK unset, a process running in a crew folder is a crew member whose variable was dropped: it reports for the task that
+      // owns that folder, never another. (A blank MATE_TASK is refused above; an unset one from outside any crew folder is the lead.)
+      const crew = env.MATE_TASK === undefined ? crewMember(env) : null;
       if (crew && crew.id !== resolveId(id, env)) {
         throw new Error(`You are running inside ${crew.id ? `crew member ${crew.id}` : "a crew member's session"}: it may report only its own task, not ${resolveId(id, env)}.`);
       }
-      out(reportStatus(env.AMIGO_TASK ? id : resolveId(id, env), state, words.join(' '), { key: values.key as string | undefined }, env));
+      out(reportStatus(env.MATE_TASK ? id : resolveId(id, env), state, words.join(' '), { key: values.key as string | undefined }, env));
       return 0;
     }
 
@@ -496,7 +550,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
 
     case 'merge': {
       const { values, positionals } = parse(rest, {
-        boss: { type: 'boolean' },
+        approved: { type: 'boolean' },
         pr: { type: 'string' },
         'expected-head': { type: 'string' },
         'allow-red': { type: 'string' },
@@ -511,7 +565,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       const lines = mergeTask(
         resolveId(positionals[0], env),
         {
-          boss: Boolean(values.boss),
+          approved: Boolean(values.approved),
           url: values.pr as string | undefined,
           expectedHead: head,
           allowRed: values['allow-red'] as string | undefined,
@@ -567,7 +621,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           out('Not away: nothing to end.');
           return 0;
         }
-        out(['Ended. The record is archived.', describeAway(r), '', 'Since then:', localBriefing(env, false), '', 'Next: amigo wake drain, handle every wake and open blocker, then give the Boss the return brief.'].join('\n'));
+        out(['Ended. The record is archived.', describeAway(r), '', 'Since then:', localBriefing(env, false), '', 'Next: mate wake drain, handle every wake and open blocker, then give the user the return brief.'].join('\n'));
         return 0;
       }
       if (!AWAY_MODES.includes(sub as AwayMode)) throw new Error(`Unknown away command "${sub}": afk, quiet, return or status`);
@@ -581,8 +635,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     case 'clear': {
       const { values, positionals } = parse(rest, { 'dry-run': { type: 'boolean' }, keep: { type: 'string', multiple: true }, yes: { type: 'boolean' } });
       const keep = (values.keep as string[] | undefined) ?? [];
-      if (!positionals.length && (values.yes || keep.length)) throw new Error('Name the groups to clear: amigo clear <group>... --yes (amigo clear --dry-run lists them)');
-      if (positionals.length && !values.yes && !values['dry-run']) throw new Error('Deleting named groups needs --yes (or --dry-run to only list). In a terminal, a bare amigo clear asks first.');
+      if (!positionals.length && (values.yes || keep.length)) throw new Error('Name the groups to clear: mate clear <group>... --yes (mate clear --dry-run lists them)');
+      if (positionals.length && !values.yes && !values['dry-run']) throw new Error('Deleting named groups needs --yes (or --dry-run to only list). In a terminal, a bare mate clear asks first.');
       const found = leftovers(env);
       const asked = positionals.length ? pickItems(found.groups, positionals, keep) : null;
       if (asked && values['dry-run']) {
@@ -600,7 +654,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         const r = clearItems(listed);
         forgetListed(env);
         out(r.text);
-        if (changed.length) out(`Left alone, new or changed since the listing (amigo clear --dry-run shows them):\n${changed.map((p) => `  ${p.group}: ${itemLine(p.item)}`).join('\n')}`);
+        if (changed.length) out(`Left alone, new or changed since the listing (mate clear --dry-run shows them):\n${changed.map((p) => `  ${p.group}: ${itemLine(p.item)}`).join('\n')}`);
         return r.ok ? 0 : 1;
       }
       const r = await clearInTerminal(found.groups, found.notes);
@@ -617,7 +671,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
 
     case 'update': {
       parse(rest, {});
-      for (const line of updateAmigo(env)) out(line);
+      for (const line of updateMate(env)) out(line);
       return 0;
     }
 
@@ -635,7 +689,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return 0;
       }
       if (sub === 'ack') {
-        if (values.through === undefined || values.generation === undefined) throw new Error('wake ack needs --through <seq> --generation <n>, exactly as amigo wake drain printed them');
+        if (values.through === undefined || values.generation === undefined) throw new Error('wake ack needs --through <seq> --generation <n>, exactly as mate wake drain printed them');
         out(ackWakes(Number(values.through), Number(values.generation), env));
         return 0;
       }
@@ -645,7 +699,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         out(`${q.rows.length} queued wake(s), generation ${q.generation}. Watcher ${watcherHealthy(env) ? 'running' : 'not running'}; supervision ${need.length ? `needed (${need.join(', ')})` : 'not needed'}.`);
         return 0;
       }
-      throw new Error('wake needs drain, ack or status (see amigo help)');
+      throw new Error('wake needs drain, ack or status (see mate help)');
     }
 
     case 'watch': {
@@ -673,24 +727,24 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         out(checks.length ? checks.map((c) => `${c.name}  every ${c.every ?? 'default'}s  ${c.argv.join(' ')}${c.cwd ? `  (in ${c.cwd})` : ''}`).join('\n') : 'No checks registered.');
         return 0;
       }
-      if (!name) throw new Error('check add|rm needs a name (see amigo help)');
+      if (!name) throw new Error('check add|rm needs a name (see mate help)');
       if (sub === 'rm') {
         out(removeCheck(name, env) ? `Removed check ${name}.` : `No check named ${name}.`);
         return 0;
       }
       if (sub === 'add') {
-        if (!argv.length) throw new Error('check add needs the command after --: amigo check add <name> -- <command>...');
+        if (!argv.length) throw new Error('check add needs the command after --: mate check add <name> -- <command>...');
         const every = values.every === undefined ? undefined : Number(values.every);
         if (every !== undefined && !(every > 0)) throw new Error('--every takes a number of seconds');
         registerCheck({ name, argv, ...(values.cwd ? { cwd: values.cwd as string } : {}), ...(every ? { every } : {}) }, env);
-        out(`Check ${name} registered: the watcher runs it${every ? ` every ${every}s` : ''}, and anything it prints wakes amigo.`);
+        out(`Check ${name} registered: the watcher runs it${every ? ` every ${every}s` : ''}, and anything it prints wakes mate.`);
         return 0;
       }
-      throw new Error('check needs add, rm or list (see amigo help)');
+      throw new Error('check needs add, rm or list (see mate help)');
     }
 
     default:
-      throw new Error(`Unknown command "${cmd}". Run: amigo help`);
+      throw new Error(`Unknown command "${cmd}". Run: mate help`);
   }
 }
 
@@ -698,7 +752,7 @@ if (import.meta.main) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (err: Error) => {
-      process.stderr.write(`amigo: ${err.message}\n`);
+      process.stderr.write(`mate: ${err.message}\n`);
       process.exit(1);
     },
   );

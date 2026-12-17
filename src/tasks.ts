@@ -11,43 +11,43 @@ import { poolRoot } from './worktree.ts';
 /**
  * queued   waiting for a free crew member
  * running  the agent is working
- * verifying  (no longer set: amigo ran per-project checks here before the delivery modes replaced them)
+ * verifying  (no longer set: mate ran per-project checks here before the delivery modes replaced them)
  * done / blocked / question   the agent finished its turn (Claude) or run and said so (see parseStatus)
  * failed   the agent exited with an error, never started, or its tab closed mid-turn
  * closing  close is committing or cleaning up; nothing may start it again
- * closed   amigo closed it (committed or discarded)
+ * closed   mate closed it (committed or discarded)
  */
 export type Status = 'queued' | 'running' | 'verifying' | 'done' | 'blocked' | 'question' | 'failed' | 'closing' | 'closed';
 
-/** Statuses where the crew member is waiting for amigo. */
+/** Statuses where the crew member is waiting for mate. */
 export const FINISHED: readonly Status[] = ['done', 'blocked', 'question', 'failed'];
 
-/** A confirmed merge of a build's work: amigo's merge, or one GitHub reported (authority "forge"). */
+/** A confirmed merge of a build's work: mate's merge, or one GitHub reported (authority "forge"). */
 export interface MergeRecord {
   /** The PR that was merged; none for a local-only fast-forward. */
   url?: string;
   /** The head commit that landed (pinned at merge time). */
   head: string;
   at: string;
-  /** boss: the Boss said to merge it. yolo: the project's standing merge authority. forge: merged on GitHub, not by amigo. */
-  authority: 'boss' | 'yolo' | 'forge';
+  /** user: the user said to merge it. yolo: the project's standing merge authority. forge: merged on GitHub, not by mate. */
+  authority: 'user' | 'yolo' | 'forge' | 'boss';
   /** squash / merge / rebase, a local fast-forward, or merged on GitHub. */
   how: string;
   commit?: string;
 }
 
 /**
- * Where a remote crew member's work lives (see remote.ts): on another machine, in that machine's own amigo home (a satellite). Every
+ * Where a remote crew member's work lives (see remote.ts): on another machine, in that machine's own mate home (a satellite). Every
  * path here is a path ON THAT MACHINE: nothing on this machine may read it, stat it, or give it to a process tree call.
  */
 export interface RemoteInfo {
-  /** The satellite's amigo home (its ~/.amigo). */
+  /** The satellite's mate home (its ~/.mate). */
   home: string;
   /** Where the crew member runs on the machine (its worktree). */
   cwd: string;
   worktree: string;
   gitDir: string;
-  /** The satellite's amigo CLI (its `src/cli.ts`). */
+  /** The satellite's mate CLI (its `src/cli.ts`). */
   cli: string;
   /** The satellite fields last imported, so an unchanged record is never imported twice (see remote.ts importTask). */
   sig?: string;
@@ -62,7 +62,7 @@ export interface Task {
   agent: string;
   /** Where the agent runs: a worktree for git projects, else the project folder. */
   cwd: string;
-  /** Builds only: amigo's clone of the project, the worktree, its branch and the commit it started from. */
+  /** Builds only: mate's clone of the project, the worktree, its branch and the commit it started from. */
   repo: string | null;
   worktree: string | null;
   branch: string | null;
@@ -75,7 +75,7 @@ export interface Task {
   /** The worktree's git dir under the repo (recorded when the worktree is made): git runs against it, never against <worktree>/.git. Missing on older tasks. */
   gitDir?: string;
   /** The messaging address (`uds:<socket>`) of the Claude session that spawned this crew member; it gets the crew member's results. */
-  amigoAddress?: string;
+  mateAddress?: string;
   /** A scratch task (spawn --scratch): works in its own folder under the home, not a project and not git. */
   scratch?: boolean;
   /** The startup briefing's own crew member (see briefing.ts): one open at a time, and its scratch folder goes when it is closed. */
@@ -94,9 +94,9 @@ export interface Task {
   pr?: string;
   /** The PR's head commit as GitHub last reported it. */
   prHead?: string;
-  /** local-only builds: the head of the latest accepted done, the one commit amigo merge may land. */
+  /** local-only builds: the head of the latest accepted done, the one commit mate merge may land. */
   localDoneHead?: string;
-  /** While closing: the amigo close that runs the teardown, so a close killed midway can be taken over once its process is gone. */
+  /** While closing: the mate close that runs the teardown, so a close killed midway can be taken over once its process is gone. */
   closer?: { pid: number; started: string | null; previous: Status };
   /** Set once close gave the worktree back to the pool (`worktree` is then null): where it was, for the record. */
   returnedWorktree?: string;
@@ -111,7 +111,7 @@ export interface Task {
   updatedAt: string;
   /** How many times the agent was started (1 + follow-ups). */
   runs: number;
-  /** Follow-up messages from amigo, oldest first. */
+  /** Follow-up messages from mate, oldest first. */
   followUps: string[];
   /** How many follow-ups the crew member has been given (a resumed Claude session gets only the rest). */
   followUpsSent?: number;
@@ -125,14 +125,14 @@ export interface Task {
   sessionStarted?: boolean;
   /** Claude Code crew members: the session's transcript, as its hooks report it; a --resume needs it to exist. */
   transcriptPath?: string | null;
-  /** amigo added the ~/.claude.json trust entry for cwd (removed again on close). */
+  /** mate added the ~/.claude.json trust entry for cwd (removed again on close). */
   trustAdded?: boolean;
   /** The terminal of the crew member's latest tab (see terminal.ts); its space is where a reviewer's tab goes. */
   endpoint?: Endpoint | null;
   exitCode?: number | null;
   /** The agent's STATUS line (or its last output line) from the latest run. */
   summary?: string;
-  /** False until amigo has seen this result in `inbox`. */
+  /** False until mate has seen this result in `inbox`. */
   seen: boolean;
   /** What the task delivers: a build (the default) changes a project; a survey writes `report` and never pushes (see survey.ts). */
   kind?: TaskKind;
@@ -145,7 +145,7 @@ export interface Task {
   effort?: string;
   /** The backlog item this task owns (same id), when the home keeps a backlog (see backlog.ts). */
   backlogItem?: boolean;
-  /** A survey's completion gate (amigo complete): its open Boss calls were inventoried, and these held items carry them. */
+  /** A survey's completion gate (mate complete): its open user calls were inventoried, and these held items carry them. */
   decisions?: { holds: string[]; at: string };
 }
 
@@ -182,7 +182,7 @@ export function nextMemberNumber(env: NodeJS.ProcessEnv = process.env): number {
   return Math.max(0, readJson<number>(lastNumberPath(env), 0), ...used) + 1;
 }
 
-/** The highest number amigo clear removed: numbers keep counting up, so a new task never takes the id of a cleared one. */
+/** The highest number mate clear removed: numbers keep counting up, so a new task never takes the id of a cleared one. */
 const lastNumberPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'last-number.json');
 
 /** Before a task's record is removed: remember its number. */
@@ -206,7 +206,7 @@ export function resolveId(ref: string, env: NodeJS.ProcessEnv = process.env): st
   const open = matches.filter((t) => t.status !== 'closed');
   const pick = matches.length === 1 ? matches : open;
   if (pick.length === 1) return pick[0]!.id;
-  if (!matches.length) throw new Error(`No crew member matches "${ref}" (see amigo status)`);
+  if (!matches.length) throw new Error(`No crew member matches "${ref}" (see mate status)`);
   throw new Error(`"${ref}" matches several crew members: ${(open.length ? open : matches).map((t) => t.id).join(', ')}`);
 }
 
@@ -235,7 +235,7 @@ const spawningFile = (id: string, env: NodeJS.ProcessEnv = process.env): string 
  * How long a spawn marker counts, however alive its process looks. Setting a crew member up is a worktree lease and a fetch, whose
  * slowest git steps time out at 5 minutes each (worktree.ts TOOL_TIMEOUT_MS), so a spawn that is still working finishes in minutes.
  * Half an hour is several times that, and short enough that a marker whose spawner died and whose pid was reused by a process
- * that cannot be told apart (its start time unreadable) stops blocking `amigo remove` the same day.
+ * that cannot be told apart (its start time unreadable) stops blocking `mate remove` the same day.
  */
 export const SPAWN_CLAIM_MAX_MS = 30 * 60_000;
 
@@ -257,7 +257,7 @@ interface SpawnClaim {
 /**
  * Record, in a folder spawn has claimed but not yet given a task.json, which project the crew member is for, which branch it
  * takes and which process is setting it up. Setting up (leasing a worktree, fetching) is too slow to do under the queue lock, so
- * this is how `amigo remove` still sees the crew member as open and a second spawn sees its branch as taken (see crewNow).
+ * this is how `mate remove` still sees the crew member as open and a second spawn sees its branch as taken (see crewNow).
  * Cleared once the task record exists. `started` is read by the caller before it takes the queue lock: reading it can take
  * seconds on Windows.
  */
@@ -327,7 +327,7 @@ export function getTask(id: string, env: NodeJS.ProcessEnv = process.env): Task 
 
 export function requireTask(id: string, env: NodeJS.ProcessEnv = process.env): Task {
   const t = getTask(id, env);
-  if (!t) throw new Error(`No task "${id}" (see amigo status)`);
+  if (!t) throw new Error(`No task "${id}" (see mate status)`);
   return t;
 }
 
@@ -373,17 +373,17 @@ export function lastLines(text: string, n: number): string {
 }
 
 /**
- * The crew member this process runs as (id null when it is not named), or null when it is none. AMIGO_TASK names it, set or empty:
+ * The crew member this process runs as (id null when it is not named), or null when it is none. MATE_TASK names it, set or empty:
  * a crew member controls its own environment, so a blank or missing variable proves nothing. A process running in an open task's
  * worktree or scratch folder, or anywhere in the worktree pool, is a crew member too.
  *
  * This guard is advisory, a guard against a crew member's mistakes and shortcuts, not a sandbox. A crew member that unsets
- * AMIGO_TASK and runs amigo from a folder outside its worktree is not caught (amigo does not trace process ancestry), and it holds
- * the Boss's gh login and git credentials anyway, so it could do on GitHub what amigo merge does. What the gates in merge and
+ * MATE_TASK and runs mate from a folder outside its worktree is not caught (mate does not trace process ancestry), and it holds
+ * the user's gh login and git credentials anyway, so it could do on GitHub what mate merge does. What the gates in merge and
  * close protect is the record, not the credentials.
  */
 export function crewMember(env: NodeJS.ProcessEnv, cwd: string = process.cwd()): { id: string | null } | null {
-  if (env.AMIGO_TASK !== undefined) return { id: env.AMIGO_TASK || null };
+  if (env.MATE_TASK !== undefined) return { id: env.MATE_TASK || null };
   if (insidePath(cwd, poolRoot(env))) return { id: null };
   for (const t of listTasks(env)) {
     if (t.status === 'closed') continue;

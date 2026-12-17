@@ -5,7 +5,7 @@ import { lockPath, stateDir } from './paths.ts';
 
 /**
  * The durable wake queue (ported from fm-wake-lib / fm-wake-drain). The watcher appends every actionable event
- * here before it closes, so a wake survives a session that dies before handling it. amigo drains the queue, handles each
+ * here before it closes, so a wake survives a session that dies before handling it. mate drains the queue, handles each
  * row, then acknowledges with the exact command the drain printed.
  *
  * Two facts are kept apart, as in the original:
@@ -13,7 +13,7 @@ import { lockPath, stateDir } from './paths.ts';
  *   - the episode is bound to the generation: every append opens a new generation, and only an acknowledgement naming the
  *     current generation, with nothing left queued, closes the episode. A stale generation still consumes its rows and says
  *     how to catch up (drain again).
- * `announced` is the newest generation already shown to amigo (by a watcher close or a drain): a watcher that starts with
+ * `announced` is the newest generation already shown to mate (by a watcher close or a drain): a watcher that starts with
  * rows queued past it closes at once with a recovery wake, and never twice for the same generation.
  */
 export type WakeKind = 'signal' | 'stale' | 'check' | 'heartbeat' | 'recovery';
@@ -150,10 +150,10 @@ export function appendWake(kind: WakeKind, key: string, reason: string, env: Nod
   });
 }
 
-/** Rows are queued that amigo has not been shown yet. */
+/** Rows are queued that mate has not been shown yet. */
 export const recoveryPending = (q: WakeQueue): boolean => q.rows.length > 0 && q.announced < q.generation;
 
-/** The current generation has been shown to amigo (a watcher printed its reason). */
+/** The current generation has been shown to mate (a watcher printed its reason). */
 export function markAnnounced(env: NodeJS.ProcessEnv): void {
   change(env, (q) => {
     q.announced = q.generation;
@@ -161,7 +161,7 @@ export function markAnnounced(env: NodeJS.ProcessEnv): void {
 }
 
 /**
- * If rows wait that amigo was never shown, mark them shown and return the one recovery reason that announces them; null
+ * If rows wait that mate was never shown, mark them shown and return the one recovery reason that announces them; null
  * otherwise. A generation is announced at most once: a later empty start stays quiet until a new row arrives.
  */
 export function takeRecovery(env: NodeJS.ProcessEnv): string | null {
@@ -196,9 +196,9 @@ export function drainWakes(env: NodeJS.ProcessEnv): Drained {
   });
 }
 
-export const ackCommand = (through: number, generation: number): string => `amigo wake ack --through ${through} --generation ${generation}`;
+export const ackCommand = (through: number, generation: number): string => `mate wake ack --through ${through} --generation ${generation}`;
 
-/** The drain as amigo reads it: the rows, then the exact acknowledgement to run once every row is handled. */
+/** The drain as mate reads it: the rows, then the exact acknowledgement to run once every row is handled. */
 export function describeDrain(d: Drained): string {
   if (!d.rows.length) return 'WAKE QUEUE: empty.';
   const shown = latestPerKey(d.rows);
@@ -208,13 +208,13 @@ export function describeDrain(d: Drained): string {
     `WAKE QUEUE: ${d.rows.length} wake(s)${covered ? ` (${covered} older one(s) covered by a newer wake about the same thing)` : ''}:`,
     ...lines,
     `WAKE_ACK_REQUIRED: ${ackCommand(d.through, d.generation)}`,
-    'Handle every wake above (and reconcile amigo inbox), then run that exact command. Until then the wakes stay queued.',
+    'Handle every wake above (and reconcile mate inbox), then run that exact command. Until then the wakes stay queued.',
   ].join('\n');
 }
 
 /**
  * Acknowledge: delete the rows at or below `through`. The episode closes only when `generation` is still current and nothing
- * is left. Returns what happened, in words amigo can act on.
+ * is left. Returns what happened, in words mate can act on.
  */
 export function ackWakes(through: number, generation: number, env: NodeJS.ProcessEnv): string {
   if (!Number.isInteger(through) || through < 0 || !Number.isInteger(generation) || generation < 0) throw new Error('wake ack needs --through <seq> and --generation <n>, as the drain printed them');
@@ -225,12 +225,12 @@ export function ackWakes(through: number, generation: number, env: NodeJS.Proces
     const left = q.rows.length;
     if (!removed && left) {
       const newest = q.rows.reduce((m, r) => Math.max(m, r.seq), 0);
-      return `Acknowledged nothing: every queued wake is newer than ${through}. Run amigo wake drain, handle them, then: ${ackCommand(newest, q.generation)}`;
+      return `Acknowledged nothing: every queued wake is newer than ${through}. Run mate wake drain, handle them, then: ${ackCommand(newest, q.generation)}`;
     }
     if (generation !== q.generation) {
-      return `Acknowledged ${removed} wake(s) through ${through}. Newer wakes arrived after that drain (generation ${q.generation}, ${left} queued): run amigo wake drain again.`;
+      return `Acknowledged ${removed} wake(s) through ${through}. Newer wakes arrived after that drain (generation ${q.generation}, ${left} queued): run mate wake drain again.`;
     }
-    if (left) return `Acknowledged ${removed} wake(s); ${left} newer one(s) remain: run amigo wake drain.`;
+    if (left) return `Acknowledged ${removed} wake(s); ${left} newer one(s) remain: run mate wake drain.`;
     return `Acknowledged ${removed} wake(s); the queue is empty.`;
   });
 }

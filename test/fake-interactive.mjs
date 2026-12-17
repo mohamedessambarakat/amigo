@@ -9,7 +9,7 @@ let prompt = process.argv.slice(2).join(' ');
 const pointer = /^Read the file (.+?) and follow the instructions in it exactly\.$/.exec(prompt);
 if (pointer) prompt = readFileSync(pointer[1], 'utf8');
 
-// What its stdout is: the tab's own terminal in a real tab (here the null device the test tab has), never a pipe to amigo.
+// What its stdout is: the tab's own terminal in a real tab (here the null device the test tab has), never a pipe to mate.
 writeFileSync(join(process.cwd(), 'session.txt'), `stdout=${process.stdout._type}\nnotes=${prompt.includes('Nothing reads your screen')}\n`);
 console.log('fake interactive screen');
 console.error('fake interactive stderr');

@@ -7,7 +7,7 @@ import { appendWake } from './wakes.ts';
 import { supervisionNeed, watchCycle, watcherGrace, watcherHealthy } from './watch.ts';
 
 /**
- * amigo's own Claude Code hooks (ported from fm-claude-stop-autoarm.sh and fm-turnend-guard.sh --claude):
+ * mate's own Claude Code hooks (ported from fm-claude-stop-autoarm.sh and fm-turnend-guard.sh --claude):
  *
  *   SessionStart   the session-start digest, once per session and again after a compaction (digest.ts)
  *   Stop           two hooks that run side by side:
@@ -18,12 +18,27 @@ import { supervisionNeed, watchCycle, watcherGrace, watcherHealthy } from './wat
  *
  * Only the session that holds the session lock arms; a crew member's session never runs these (it has its own hooks).
  */
-export function amigoHooks(): Record<string, unknown> {
-  const hook = (name: string, timeout: number, extra: Record<string, unknown> = {}) => ({ type: 'command', command: `node "${cliPath.replace(/\\/g, '/')}" _amigo-hook ${name}`, timeout, ...extra });
+export function mateHooks(): Record<string, unknown> {
+  const hook = (name: string, timeout: number, extra: Record<string, unknown> = {}) => ({ type: 'command', command: `node "${cliPath.replace(/\\/g, '/')}" _mate-hook ${name}`, timeout, ...extra });
   return {
     SessionStart: [{ hooks: [hook('session-start', 180)] }],
     Stop: [{ hooks: [hook('guard', 60), hook('stop', 28_800, { asyncRewake: true })] }],
     StopFailure: [{ hooks: [hook('stop-failure', 28_800, { asyncRewake: true })] }],
+  };
+}
+
+/**
+ * The lead's hooks for its agent. Claude Code: mateHooks, in its settings file. Codex: the same commands in the lead's profile; Codex
+ * has no asyncRewake, so the watcher's Stop hook runs in the background (async) and types a wake into the lead's tab itself.
+ */
+export function leadHooks(kind: 'claude' | 'codex'): Record<string, unknown> {
+  if (kind === 'claude') return mateHooks();
+  return {
+    SessionStart: [{ command: '_mate-hook', name: 'session-start', timeout: 180 }],
+    Stop: [
+      { command: '_mate-hook', name: 'guard', timeout: 60 },
+      { command: '_mate-hook', name: 'stop', timeout: 28_800, async: true },
+    ],
   };
 }
 
@@ -93,7 +108,7 @@ const stopFailurePath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 
 
 const num = (v: string | undefined, fallback: number): number => (v !== undefined && v.trim() !== '' && Number(v) >= 0 ? Number(v) : fallback);
 
-export const WAKE_BANNER = 'Run `amigo wake drain` first, handle every wake, then run the WAKE_ACK_REQUIRED command it prints. The next turn end re-arms the watcher by itself: never start it yourself.';
+export const WAKE_BANNER = 'Run `mate wake drain` first, handle every wake, then run the WAKE_ACK_REQUIRED command it prints. The next turn end re-arms the watcher by itself: never start it yourself.';
 
 /** Is this session the one that controls the home? A stale lock (its session is gone) is reclaimed here. */
 function controls(env: NodeJS.ProcessEnv, me: Identity): boolean {
@@ -110,8 +125,8 @@ function controls(env: NodeJS.ProcessEnv, me: Identity): boolean {
  */
 export async function autoArm(payload: HookPayload, env: NodeJS.ProcessEnv, event: 'stop' | 'stop-failure'): Promise<HookResult> {
   const me = identity(env, payload.session_id);
-  if (env.AMIGO_TASK || !controls(env, me)) return { code: 0 };
-  // A session stopped for a rotation is about to be ended by its amigo command: waking it would start a turn only to cut it
+  if (env.MATE_TASK || !controls(env, me)) return { code: 0 };
+  // A session stopped for a rotation is about to be ended by its mate command: waking it would start a turn only to cut it
   // off. Queued wakes stay until acknowledged, and the fresh session's digest drains them.
   if (stoppingForRotation(env)) return { code: 0 };
   if (!supervisionNeed(env).length) return { code: 0 };
@@ -119,12 +134,12 @@ export async function autoArm(payload: HookPayload, env: NodeJS.ProcessEnv, even
   if (!claim) return { code: 0 }; // an open claim from another firing of this turn end owns it
   if (event === 'stop-failure') {
     // An API error can end the next turn too: pace the rewakes so a dead API cannot chain error -> rewake -> error.
-    const cooldown = num(env.AMIGO_STOPFAILURE_COOLDOWN_SECS, 300) * 1000;
+    const cooldown = num(env.MATE_STOPFAILURE_COOLDOWN_SECS, 300) * 1000;
     const last = readJson<{ at: number } | null>(stopFailurePath(env), null)?.at ?? 0;
     const wait = last + cooldown - Date.now();
     if (wait > 0) await sleep(wait);
   }
-  const retries = num(env.AMIGO_AUTOARM_RETRIES, 3);
+  const retries = num(env.MATE_AUTOARM_RETRIES, 3);
   let failure = '';
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (attempt) await sleep(Math.min(30_000, 1000 * 2 ** attempt));
@@ -139,7 +154,7 @@ export async function autoArm(payload: HookPayload, env: NodeJS.ProcessEnv, even
       if (!settleClaim(env, claim, 'delivered')) return { code: 0 };
       writeJsonAtomic(failurePath(env), null);
       if (event === 'stop-failure') writeJsonAtomic(stopFailurePath(env), { at: Date.now() });
-      return { code: 2, stderr: `amigo wake${res.attached ? ' (attached watcher)' : ''}:\n${res.text}\n${WAKE_BANNER}\n` };
+      return { code: 2, stderr: `mate wake${res.attached ? ' (attached watcher)' : ''}:\n${res.text}\n${WAKE_BANNER}\n` };
     }
     failure = res.text;
     if (watcherHealthy(env)) continue; // a live watcher took over: attach to it on the next attempt
@@ -151,7 +166,7 @@ export async function autoArm(payload: HookPayload, env: NodeJS.ProcessEnv, even
   writeJsonAtomic(failurePath(env), { notified: true, at: new Date().toISOString(), failure });
   return {
     code: 2,
-    stderr: `amigo watcher auto-arm FAILED: ${failure}\nSupervision is down while work is open. Run amigo wake drain and amigo status yourself, find why the watcher fails (try amigo watch in a shell), and do not turn this notice into a manual re-arm loop.\n`,
+    stderr: `mate watcher auto-arm FAILED: ${failure}\nSupervision is down while work is open. Run mate wake drain and mate status yourself, find why the watcher fails (try mate watch in a shell), and do not turn this notice into a manual re-arm loop.\n`,
   };
 }
 
@@ -161,13 +176,13 @@ const guardPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'turne
 
 /**
  * The synchronous Stop guard: a turn may end when nothing needs supervision, a healthy watcher runs, or an auto-arm claim
- * owns recovery. Otherwise it blocks (exit 2) with the recovery instruction, at most AMIGO_GUARD_BLOCKS times in a row; past
+ * owns recovery. Otherwise it blocks (exit 2) with the recovery instruction, at most MATE_GUARD_BLOCKS times in a row; past
  * that it fails open once and queues a wake saying so, so a broken hook can never trap the session.
  */
 export async function turnEndGuard(payload: HookPayload, env: NodeJS.ProcessEnv): Promise<HookResult> {
   const me = identity(env, payload.session_id);
-  if (env.AMIGO_TASK) return { code: 0 };
-  // Context rotation (rotate.ts): a requested rotation is marked stopped here, so the amigo command ends this session.
+  if (env.MATE_TASK) return { code: 0 };
+  // Context rotation (rotate.ts): a requested rotation is marked stopped here, so the mate command ends this session.
   if (stopForRotation(env)) return { code: 0 };
   let s = lockState(env, me);
   // A stale lock (this session resumed with a new process, or its old owner is gone) is reclaimed here, as the Stop hook does.
@@ -184,7 +199,7 @@ export async function turnEndGuard(payload: HookPayload, env: NodeJS.ProcessEnv)
     reset();
     return { code: 0 };
   }
-  const waitMs = num(env.AMIGO_GUARD_SYNC_WAIT_MS, 2000);
+  const waitMs = num(env.MATE_GUARD_SYNC_WAIT_MS, 2000);
   const until = Date.now() + waitMs;
   for (;;) {
     // Re-read each pass: the parallel Stop hook may reclaim a stale lock (a resumed session) and arm while this waits.
@@ -197,12 +212,12 @@ export async function turnEndGuard(payload: HookPayload, env: NodeJS.ProcessEnv)
     if (Date.now() >= until) break;
     await sleep(100);
   }
-  const budget = num(env.AMIGO_GUARD_BLOCKS, 3);
+  const budget = num(env.MATE_GUARD_BLOCKS, 3);
   const g = readJson<{ blocks?: number; alarmed?: boolean } | null>(guardPath(env), null) ?? {};
   const blocks = g.blocks ?? 0;
   if (blocks >= budget) {
     if (!g.alarmed) {
-      appendWake('check', 'turnend-guard', `check: the turn-end guard failed open after ${blocks} blocked stops: work is open and no watcher could be armed. Check the Stop hook and run amigo watch to see why.`, env);
+      appendWake('check', 'turnend-guard', `check: the turn-end guard failed open after ${blocks} blocked stops: work is open and no watcher could be armed. Check the Stop hook and run mate watch to see why.`, env);
       writeJsonAtomic(guardPath(env), { blocks, alarmed: true });
     }
     return { code: 0 };
@@ -211,9 +226,9 @@ export async function turnEndGuard(payload: HookPayload, env: NodeJS.ProcessEnv)
   const why =
     s.state === 'owned'
       ? 'no watcher is armed and no auto-arm claim owns recovery'
-      : 'this session holds no session lock, so the Stop hook cannot arm the watcher; run `amigo digest` to take it';
+      : 'this session holds no session lock, so the Stop hook cannot arm the watcher; run `mate digest` to take it';
   return {
     code: 2,
-    stderr: `amigo: do not end the turn blind. Crew work is open (${supervisionNeed(env).join(', ')}) but ${why}. Run \`amigo wake drain\` and handle what it shows, then end the turn again: the Stop hook re-arms the watcher.\n`,
+    stderr: `mate: do not end the turn blind. Crew work is open (${supervisionNeed(env).join(', ')}) but ${why}. Run \`mate wake drain\` and handle what it shows, then end the turn again: the Stop hook re-arms the watcher.\n`,
   };
 }

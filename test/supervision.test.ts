@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { describe, it, mock } from 'node:test';
 import { sessionDigest } from '../src/digest.ts';
 import { acquireSessionLock, controlRefusal, identity, lockState } from '../src/session.ts';
-import { amigoHooks, autoArm, turnEndGuard } from '../src/supervise.ts';
+import { mateHooks, autoArm, turnEndGuard } from '../src/supervise.ts';
 import { beat, claimTaskDir, mutateTask, saveTask, type Task } from '../src/tasks.ts';
 import { terminalBackend } from '../src/terminal.ts';
 import { ackWakes, appendWake, drainWakes, latestPerKey, queuePath, readQueue, takeRecovery } from '../src/wakes.ts';
@@ -15,7 +15,7 @@ import { appendStatus, formatStatusLine } from '../src/status.ts';
 import { cleanup, cli, idFrom, makeHome, waitFor } from './helpers.ts';
 
 /** Fast watcher settings for tests: no signal linger, short polls. */
-const fast = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...withoutSession(env), AMIGO_POLL_SECS: '0.1', AMIGO_SIGNAL_GRACE_SECS: '0', AMIGO_GUARD_SYNC_WAIT_MS: '200', AMIGO_NO_MISTAKES: 'missing-nm', AMIGO_TASKS_AXI: 'missing-axi', AMIGO_GH: 'missing-gh' });
+const fast = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...withoutSession(env), MATE_POLL_SECS: '0.1', MATE_SIGNAL_GRACE_SECS: '0', MATE_GUARD_SYNC_WAIT_MS: '200', MATE_NO_MISTAKES: 'missing-nm', MATE_TASKS_AXI: 'missing-axi', MATE_GH: 'missing-gh' });
 
 /** The environment without the Claude session this test run may itself be inside: a plain terminal. */
 const withoutSession = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(env).filter(([k]) => !/^CLAUDE/i.test(k)));
@@ -238,9 +238,9 @@ describe('session lock', () => {
       const them = identity(asSession(env, other.pid!, 's2'));
       assert.equal(acquireSessionLock(env, them).result, 'held');
       assert.equal(lockState(env, them).state, 'foreign');
-      // The Boss at a plain terminal is never locked out; another Claude session is.
+      // The user at a plain terminal is never locked out; another Claude session is.
       assert.equal(controlRefusal(env), null);
-      assert.match(controlRefusal(asSession(env, other.pid!, 's2')) ?? '', /read-only: another amigo session/);
+      assert.match(controlRefusal(asSession(env, other.pid!, 's2')) ?? '', /read-only: another mate session/);
       const refused = cli(asSession(env, other.pid!, 's2'), ['wake', 'drain']);
       assert.equal(refused.code, 1);
       assert.match(refused.err, /read-only/);
@@ -250,8 +250,8 @@ describe('session lock', () => {
       assert.match(cli(asSession(env, other.pid!, 's2'), ['answer', 'x', 'yes']).err, /read-only/);
       // The other session takes over once the owner is gone.
       const dead = identity(asSession(env, 999_999_99, 's0'));
-      rmSync(join(env.AMIGO_HOME!, 'state', 'session.lock'));
-      writeFileSync(join(env.AMIGO_HOME!, 'state', 'session.lock'), JSON.stringify({ pid: dead.pid, started: null, session: 's0', at: 'x', home: env.AMIGO_HOME }));
+      rmSync(join(env.MATE_HOME!, 'state', 'session.lock'));
+      writeFileSync(join(env.MATE_HOME!, 'state', 'session.lock'), JSON.stringify({ pid: dead.pid, started: null, session: 's0', at: 'x', home: env.MATE_HOME }));
       assert.equal(acquireSessionLock(env, them).result, 'reclaimed');
     } finally {
       other.kill();
@@ -261,7 +261,7 @@ describe('session lock', () => {
 });
 
 describe('watcher classification', () => {
-  it('a finished turn amigo has not read wakes it once, as a queued signal', async () => {
+  it('a finished turn mate has not read wakes it once, as a queued signal', async () => {
     const { dir, env: base } = makeHome();
     const env = fast(base);
     try {
@@ -271,9 +271,9 @@ describe('watcher classification', () => {
       assert.equal(r.kind, 'reason');
       assert.match(r.text, new RegExp(`^signal: ${id} done`));
       assert.equal(readQueue(env).rows.length, 1);
-      assert.ok(!existsSync(join(env.AMIGO_HOME!, 'state', 'watch.lock')), 'the watcher lets go of its lock');
+      assert.ok(!existsSync(join(env.MATE_HOME!, 'state', 'watch.lock')), 'the watcher lets go of its lock');
       // Nothing new: the same finish is not surfaced again; the unread result only comes back as a backing-off heartbeat.
-      const hbEnv = { ...env, AMIGO_HEARTBEAT_SECS: '0' };
+      const hbEnv = { ...env, MATE_HEARTBEAT_SECS: '0' };
       assert.deepEqual(scan(hbEnv), []);
       const hb = scan(hbEnv);
       assert.match(hb[0]?.reason ?? '', /^heartbeat: 1 result\(s\) still unread/);
@@ -284,7 +284,7 @@ describe('watcher classification', () => {
 
   it('a crew member making no progress raises "stopped responding", unless it declared a wait', () => {
     const { dir, env: base } = makeHome();
-    const env = { ...fast(base), AMIGO_STALE_UNKNOWN_SECS: '60', AMIGO_STALE_ESCALATE_SECS: '30' };
+    const env = { ...fast(base), MATE_STALE_UNKNOWN_SECS: '60', MATE_STALE_ESCALATE_SECS: '30' };
     try {
       fakeTask(env, '1-quiet');
       fakeTask(env, '2-waits');
@@ -319,13 +319,13 @@ describe('watcher classification', () => {
       // The tab dies first and at once: killing the tree together (taskkill /T) ends it in no set order, and a tab that outlives
       // its agent by a moment records a failed run instead of vanishing mid-turn. On Windows the agent goes with it (Node puts
       // its children in a kill-on-close job), so killing it again could hit a recycled pid; elsewhere it lives on, orphaned.
-      const tab = (JSON.parse(readFileSync(join(env.AMIGO_HOME!, 'state', 'test-terminals', `${endpoint!.terminal}.json`), 'utf8')) as { pid: number }).pid;
+      const tab = (JSON.parse(readFileSync(join(env.MATE_HOME!, 'state', 'test-terminals', `${endpoint!.terminal}.json`), 'utf8')) as { pid: number }).pid;
       process.kill(tab, 'SIGKILL');
       if (process.platform !== 'win32') process.kill(agent!, 'SIGKILL');
       for (let i = 0; i < 100 && terminalBackend(env).state(endpoint!).liveness === 'live'; i++) await new Promise((r) => setTimeout(r, 50));
       assert.equal(terminalBackend(env).state(endpoint!).liveness, 'finished', 'the tab is gone');
       // The tab's heartbeat lapses and it has run past its startup grace.
-      rmSync(join(env.AMIGO_HOME!, 'state', 'tasks', id, 'heartbeat'), { force: true });
+      rmSync(join(env.MATE_HOME!, 'state', 'tasks', id, 'heartbeat'), { force: true });
       mutateTask(id, () => ({ startedAt: new Date(Date.now() - 120_000).toISOString() }), env);
       const wakes = scan(env);
       assert.equal(wakes.length, 1);
@@ -335,7 +335,7 @@ describe('watcher classification', () => {
       assert.match(digest, new RegExp(`RECOVER ${id}: it stopped responding`));
       assert.match(digest, /Recovery rules/);
     } finally {
-      writeFileSync(`${base.AMIGO_HOME}.release-held`, '');
+      writeFileSync(`${base.MATE_HOME}.release-held`, '');
       cleanup(dir);
     }
   });
@@ -373,7 +373,7 @@ describe('watcher classification', () => {
     }
   });
 
-  it('a registered check that prints something wakes amigo', async () => {
+  it('a registered check that prints something wakes mate', async () => {
     const { dir, env: base } = makeHome();
     const env = fast(base);
     try {
@@ -390,10 +390,10 @@ describe('watcher classification', () => {
 
 describe('Stop hooks', () => {
   it('settings register the guard, the async auto-arm and the session-start digest', () => {
-    const h = amigoHooks() as { Stop: { hooks: { command: string; asyncRewake?: boolean }[] }[]; StopFailure: unknown[]; SessionStart: unknown[] };
+    const h = mateHooks() as { Stop: { hooks: { command: string; asyncRewake?: boolean }[] }[]; StopFailure: unknown[]; SessionStart: unknown[] };
     const stop = h.Stop[0]!.hooks;
-    assert.match(stop[0]!.command, /_amigo-hook guard$/);
-    assert.match(stop[1]!.command, /_amigo-hook stop$/);
+    assert.match(stop[0]!.command, /_mate-hook guard$/);
+    assert.match(stop[1]!.command, /_mate-hook stop$/);
     assert.equal(stop[1]!.asyncRewake, true);
     assert.ok(h.StopFailure.length && h.SessionStart.length);
   });
@@ -409,7 +409,7 @@ describe('Stop hooks', () => {
       const r = await autoArm({ session_id: 's1' }, env, 'stop');
       assert.equal(r.code, 2);
       assert.match(r.stderr ?? '', /signal: 1-done done: shipped/);
-      assert.match(r.stderr ?? '', /amigo wake drain/);
+      assert.match(r.stderr ?? '', /mate wake drain/);
     } finally {
       cleanup(dir);
     }
@@ -417,7 +417,7 @@ describe('Stop hooks', () => {
 
   it('the guard blocks a blind turn end a bounded number of times, then fails open with a queued wake', async () => {
     const { dir, env: base } = makeHome();
-    const env: NodeJS.ProcessEnv = { ...asSession(fast(base)), AMIGO_GUARD_BLOCKS: '2' };
+    const env: NodeJS.ProcessEnv = { ...asSession(fast(base)), MATE_GUARD_BLOCKS: '2' };
     try {
       assert.equal((await turnEndGuard({ session_id: 's1' }, env)).code, 0, 'nothing open: the turn may end');
       fakeTask(env, '1-run');
@@ -429,8 +429,8 @@ describe('Stop hooks', () => {
       assert.equal((await turnEndGuard({ session_id: 's1' }, env)).code, 0, 'past the budget it fails open');
       assert.match(readQueue(env).rows.at(-1)?.reason ?? '', /turn-end guard failed open/);
       // A healthy watcher lets the turn end.
-      writeFileSync(join(env.AMIGO_HOME!, 'state', 'watch.lock'), JSON.stringify({ pid: process.pid, token: 't', started: null, startedAt: new Date().toISOString() }));
-      writeFileSync(join(env.AMIGO_HOME!, 'state', 'watcher-beat'), '1');
+      writeFileSync(join(env.MATE_HOME!, 'state', 'watch.lock'), JSON.stringify({ pid: process.pid, token: 't', started: null, startedAt: new Date().toISOString() }));
+      writeFileSync(join(env.MATE_HOME!, 'state', 'watcher-beat'), '1');
       assert.ok(watcherHealthy(env));
       assert.equal((await turnEndGuard({ session_id: 's1' }, env)).code, 0);
     } finally {
@@ -443,10 +443,10 @@ describe('Stop hooks', () => {
     const env = asSession(fast(base));
     try {
       fakeTask(env, '1-run');
-      mkdirSync(join(env.AMIGO_HOME!, 'state'), { recursive: true });
-      writeFileSync(join(env.AMIGO_HOME!, 'state', 'session.lock'), JSON.stringify({ pid: 999_999_99, started: null, session: 's0', at: 'x', home: env.AMIGO_HOME }));
-      writeFileSync(join(env.AMIGO_HOME!, 'state', 'watch.lock'), JSON.stringify({ pid: process.pid, token: 't', started: null, startedAt: new Date().toISOString() }));
-      writeFileSync(join(env.AMIGO_HOME!, 'state', 'watcher-beat'), '1');
+      mkdirSync(join(env.MATE_HOME!, 'state'), { recursive: true });
+      writeFileSync(join(env.MATE_HOME!, 'state', 'session.lock'), JSON.stringify({ pid: 999_999_99, started: null, session: 's0', at: 'x', home: env.MATE_HOME }));
+      writeFileSync(join(env.MATE_HOME!, 'state', 'watch.lock'), JSON.stringify({ pid: process.pid, token: 't', started: null, startedAt: new Date().toISOString() }));
+      writeFileSync(join(env.MATE_HOME!, 'state', 'watcher-beat'), '1');
       assert.equal((await turnEndGuard({ session_id: 's1' }, env)).code, 0);
       assert.equal(lockState(env, identity(env)).state, 'owned');
     } finally {
@@ -462,47 +462,47 @@ describe('session-start digest', () => {
     const other = otherProcess();
     try {
       appendWake('signal', 'task:1', 'signal: 1 done: shipped', env);
-      mkdirSync(join(env.AMIGO_HOME!, 'data'), { recursive: true });
-      writeFileSync(join(env.AMIGO_HOME!, 'data', 'boss.md'), 'Likes short answers.\n');
+      mkdirSync(join(env.MATE_HOME!, 'data'), { recursive: true });
+      writeFileSync(join(env.MATE_HOME!, 'data', 'boss.md'), 'Likes short answers.\n');
       const d = sessionDigest(asSession(env), { once: true });
       assert.match(d, /^LOCK: this session controls/);
       assert.match(d, /BOOTSTRAP \(detect only[\s\S]*no-mistakes is not installed/);
-      assert.match(d, /\[1\] signal: 1 done: shipped\nWAKE_ACK_REQUIRED: amigo wake ack --through 1 --generation 1/);
+      assert.match(d, /\[1\] signal: 1 done: shipped\nWAKE_ACK_REQUIRED: mate wake ack --through 1 --generation 1/);
       assert.match(d, /SUPERVISION/);
       assert.match(d, /NETWORK CHECKS: GitHub auth/);
       assert.match(d, /Likes short answers\./);
       assert.match(d, /learnings\.md: ABSENT/);
       assert.match(sessionDigest(asSession(env), { once: true }), /already ran in this session/);
       const ro = sessionDigest(asSession(env, other.pid!, 's2'), { once: true });
-      assert.match(ro, /LOCK: READ-ONLY\. Another amigo session controls/);
+      assert.match(ro, /LOCK: READ-ONLY\. Another mate session controls/);
       assert.match(ro, /WAKE QUEUE: not drained/);
       assert.match(ro, /NETWORK CHECKS: none/);
-      assert.equal(readFileSync(join(env.AMIGO_HOME!, 'state', 'session.lock'), 'utf8').includes(`"pid": ${process.pid}`), true);
+      assert.equal(readFileSync(join(env.MATE_HOME!, 'state', 'session.lock'), 'utf8').includes(`"pid": ${process.pid}`), true);
     } finally {
       other.kill();
       cleanup(dir);
     }
   });
 
-  it('a new session after amigo closed mid-task takes over, reconciles the task and resumes supervision through the real hooks', () => {
+  it('a new session after mate closed mid-task takes over, reconciles the task and resumes supervision through the real hooks', () => {
     const { dir, env: base } = makeHome();
     const env = fast(base);
     try {
       fakeTask(env, '1-build', { status: 'done', summary: 'PR opened', seen: false });
       appendWake('signal', 'task:1-build', 'signal: 1-build done: PR opened', env);
       // The old session held the lock and is gone.
-      writeFileSync(join(env.AMIGO_HOME!, 'state', 'session.lock'), JSON.stringify({ pid: 999_999_99, started: null, session: 'old', at: 'x', home: env.AMIGO_HOME }));
+      writeFileSync(join(env.MATE_HOME!, 'state', 'session.lock'), JSON.stringify({ pid: 999_999_99, started: null, session: 'old', at: 'x', home: env.MATE_HOME }));
       const fresh = asSession(env, process.pid, 'new');
-      const start = cli(fresh, ['_amigo-hook', 'session-start'], JSON.stringify({ session_id: 'new', source: 'startup' }));
+      const start = cli(fresh, ['_mate-hook', 'session-start'], JSON.stringify({ session_id: 'new', source: 'startup' }));
       assert.equal(start.code, 0, start.err);
       assert.match(start.out, /taken over from a session that is gone/);
       assert.match(start.out, /signal: 1-build done: PR opened\r?\nWAKE_ACK_REQUIRED/);
       assert.match(start.out, /- 1-build \[\(scratch\)\] done/);
-      const ack = /WAKE_ACK_REQUIRED: amigo wake (ack .*)/.exec(start.out)![1]!.split(' ');
+      const ack = /WAKE_ACK_REQUIRED: mate wake (ack .*)/.exec(start.out)![1]!.split(' ');
       // The background network worker (no gh here) may add a newer wake meanwhile: only what was drained is consumed.
       assert.match(cli(fresh, ['wake', ...ack]).out, /Acknowledged 1 wake/);
       // The task is still unread, so the next turn end arms the watcher, which wakes the session.
-      const stop = cli(fresh, ['_amigo-hook', 'stop'], JSON.stringify({ session_id: 'new' }));
+      const stop = cli(fresh, ['_mate-hook', 'stop'], JSON.stringify({ session_id: 'new' }));
       assert.equal(stop.code, 2, stop.err);
       // Whichever comes first: the watcher's own signal for the unread result (it has no memory of one yet), or the background network worker's problem (no gh here).
       assert.match(stop.err, /signal: 1-build done: PR opened|recovery: 1 queued wake\(s\) not yet handled \(newest: check: session-start network checks: gh is not installed\)/);

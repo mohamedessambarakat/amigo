@@ -1,4 +1,4 @@
-// A stand-in for tasks-axi in tests: the commands amigo uses, on a JSON store at the --file path, with tasks-axi's output shapes
+// A stand-in for tasks-axi in tests: the commands mate uses, on a JSON store at the --file path, with tasks-axi's output shapes
 // (a JSON object for a mutation with --json, a TOON table for list, `error:` lines and a non-zero exit for a refusal).
 // FAKE_TASKS_AXI_VERSION overrides the version it reports; FAKE_TASKS_AXI_FAIL=<command> makes that command fail.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';

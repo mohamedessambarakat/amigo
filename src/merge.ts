@@ -1,3 +1,4 @@
+import { riskyRefusal } from './risky.ts';
 import { awayMergeRefusal } from './away.ts';
 import { closeMember } from './close.ts';
 import { loadProjects, type Project } from './config.ts';
@@ -14,18 +15,18 @@ import { mutateTask, requireTask, type MergeRecord, type Task } from './tasks.ts
 export interface MergeOptions {
   /** The PR to merge; else the one the task recorded. */
   url?: string;
-  /** The Boss explicitly said to merge this, now. Without it only a yolo project's green work may be merged. */
-  boss?: boolean;
-  /** Waive exactly this one check that is not green (needs --boss). */
+  /** The user explicitly said to merge this, now. Without it only a yolo project's green work may be merged. */
+  approved?: boolean;
+  /** Waive exactly this one check that is not green (needs --approved). */
   allowRed?: string;
-  /** Waive exactly this one required check that has not reported (needs --boss). */
+  /** Waive exactly this one required check that has not reported (needs --approved). */
   allowMissing?: string;
   /** Merge only if the PR's head is exactly this commit. */
   expectedHead?: string;
   method?: 'squash' | 'merge' | 'rebase';
 }
 
-/** How long to keep re-reading a PR whose mergeability GitHub is still computing. AMIGO_MERGE_RETRY_MS overrides the pause (tests). */
+/** How long to keep re-reading a PR whose mergeability GitHub is still computing. MATE_MERGE_RETRY_MS overrides the pause (tests). */
 const UNKNOWN_BUDGET_MS = 15_000;
 
 function projectOf(t: Task, env: NodeJS.ProcessEnv): Project {
@@ -35,25 +36,25 @@ function projectOf(t: Task, env: NodeJS.ProcessEnv): Project {
 }
 
 /**
- * Who may merge: the Boss's current, explicit instruction, or yolo (the project's standing routine merge authority) for green
- * work only. A red or unreported check is waived only on the Boss's word.
+ * Who may merge: the user's current, explicit instruction, or yolo (the project's standing routine merge authority) for green
+ * work only. A red or unreported check is waived only on the user's word.
  */
-function authority(t: Task, p: Project, opts: MergeOptions, env: NodeJS.ProcessEnv): 'boss' | 'yolo' {
+function authority(t: Task, p: Project, opts: MergeOptions, env: NodeJS.ProcessEnv): 'user' | 'yolo' {
   const away = awayMergeRefusal({ localOnly: t.mode === 'local-only', waiving: Boolean(opts.allowRed || opts.allowMissing) }, env);
   if (away) throw new Error(away);
-  if ((opts.allowRed || opts.allowMissing) && !opts.boss) throw new Error('Waiving a check that is not green or has not reported needs a current, explicit instruction from the Boss (--boss). Nothing was merged.');
-  if (opts.boss) return 'boss';
+  if ((opts.allowRed || opts.allowMissing) && !opts.approved) throw new Error('Waiving a check that is not green or has not reported needs a current, explicit instruction from the user (--approved). Nothing was merged.');
+  if (opts.approved) return 'user';
   if (p.yolo) return 'yolo';
-  throw new Error(`${p.name} is not yolo, so ${t.id} merges only when the Boss says "merge it" (then: amigo merge ${t.id} --boss). Nothing was merged.`);
+  throw new Error(`${p.name} is not yolo, so ${t.id} merges only when the user says "merge it" (then: mate merge ${t.id} --approved). Nothing was merged.`);
 }
 
 function record(id: string, merge: MergeRecord, env: NodeJS.ProcessEnv): void {
   mutateTask(id, () => ({ merge }), env);
-  appendStatus(id, formatStatusLine('note', `merged by amigo (${merge.authority}): ${merge.url ?? merge.how} at ${merge.head.slice(0, 12)}`), env);
+  appendStatus(id, formatStatusLine('note', `merged by mate (${merge.authority}): ${merge.url ?? merge.how} at ${merge.head.slice(0, 12)}`), env);
 }
 
 /**
- * `amigo merge <id>`: land a build. A PR is merged only after a live check that it is open, not a draft, mergeable and green on
+ * `mate merge <id>`: land a build. A PR is merged only after a live check that it is open, not a draft, mergeable and green on
  * every required check at its current head, with that head pinned (--match-head-commit), and counts only once GitHub reads
  * back merged. A local-only build lands by the guarded fast-forward. Then the after-merge steps run.
  */
@@ -61,14 +62,14 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   // The PR and head a remote crew member reported are imported first, and checked against this machine's clone (remote.ts).
   syncRemote(env, Date.now(), id);
   const t = requireTask(id, env);
-  if (t.merge) throw new Error(`${id} is already merged (${t.merge.url ?? t.merge.how}, ${t.merge.at}). Run amigo land ${id} to finish the cleanup.`);
+  if (t.merge) throw new Error(`${id} is already merged (${t.merge.url ?? t.merge.how}, ${t.merge.at}). Run mate land ${id} to finish the cleanup.`);
   if (!t.mode || !t.branch) throw new Error(`${id} is not a build, so there is nothing to merge`);
   const p = projectOf(t, env);
   const by = authority(t, p, opts, env);
   const out: string[] = [];
   if (t.mode === 'local-only') {
     if (opts.url) throw new Error('A local-only build has no PR: leave out --pr');
-    const line = mergeLocal(t, env);
+    const line = mergeLocal(t, env, by === 'yolo');
     out.push(line);
     record(id, { how: 'local fast-forward', head: t.localDoneHead as string, at: new Date().toISOString(), authority: by }, env);
     return [...out, ...afterMerge(id, env)];
@@ -79,14 +80,14 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   if (t.pr && opts.url && opts.url !== t.pr) throw new Error(`${id} recorded ${t.pr}, not ${opts.url}; refusing to merge a PR the task did not report`);
   const foreign = prBindingProblem(t, ref);
   if (foreign) throw new Error(`refusing to merge ${url}: ${foreign}. Nothing was merged.`);
-  // The head to merge is the one the done was accepted at; a Boss can name another one outright (--expected-head).
-  if (opts.expectedHead && opts.expectedHead !== t.prHead && !opts.boss) {
-    throw new Error(`--expected-head names a head other than the accepted one${t.prHead ? ` (${t.prHead})` : ''}, which needs a current, explicit instruction from the Boss (--boss). Nothing was merged.`);
+  // The head to merge is the one the done was accepted at; a user can name another one outright (--expected-head).
+  if (opts.expectedHead && opts.expectedHead !== t.prHead && !opts.approved) {
+    throw new Error(`--expected-head names a head other than the accepted one${t.prHead ? ` (${t.prHead})` : ''}, which needs a current, explicit instruction from the user (--approved). Nothing was merged.`);
   }
   const accepted = opts.expectedHead ?? t.prHead;
-  if (!accepted) throw new Error(`${id} has no accepted PR head to merge: have the crew member report done again, or name the head the Boss reviewed with --expected-head <sha>. Nothing was merged.`);
+  if (!accepted) throw new Error(`${id} has no accepted PR head to merge: have the crew member report done again, or name the head the user reviewed with --expected-head <sha>. Nothing was merged.`);
   const cwd = t.repo ?? p.path;
-  const retryMs = Number(env.AMIGO_MERGE_RETRY_MS) || 3000;
+  const retryMs = Number(env.MATE_MERGE_RETRY_MS) || 3000;
   let view: PrView;
   let checks: ReturnType<typeof verifyMergeable>;
   for (const end = Date.now() + UNKNOWN_BUDGET_MS; ; ) {
@@ -96,11 +97,11 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     if (!opts.expectedHead && view.headRefOid !== accepted) {
       const moved = `refusing to merge ${url}: its head moved from ${accepted} to ${view.headRefOid} after ${id}'s done was accepted. The new head was never checked: `;
       if (t.mode !== 'no-mistakes') throw new Error(`${moved}have the crew member report done again, so it is accepted, then merge. Nothing was merged.`);
-      // The pipeline's rebase and CI monitor move the head; anything else that did is for the Boss to look at, not to detach to.
+      // The pipeline's rebase and CI monitor move the head; anything else that did is for the user to look at, not to detach to.
       const ran = pipelineHeadCheck(t, url, view.headRefOid, env);
       throw new Error(ran.state === 'vouched' || ran.state === 'unreadable'
         ? `${moved}the no-mistakes pipeline (its CI monitor rebases when the branch falls behind or conflicts) probably pushed it (${ran.why}). Have the crew member run \`git checkout --detach ${view.headRefOid}\` in its worktree and report done again, so it is accepted, then merge. Nothing was merged.`
-        : `${moved}no-mistakes does not vouch for it (${ran.why}), so something other than the pipeline moved the branch. Do not detach to it: the Boss looks at the PR first. Nothing was merged.`);
+        : `${moved}no-mistakes does not vouch for it (${ran.why}), so something other than the pipeline moved the branch. Do not detach to it: the user looks at the PR first. Nothing was merged.`);
     }
     checks = verifyMergeable(view, readProducers(ref, view.headRefOid, requiredChecks(ref, view.baseRefName, cwd, env), cwd, env), { allowRed: opts.allowRed, allowMissing: opts.allowMissing, expectedHead: accepted, noCi: p.noCi });
     if (!checks.unknownOnly || Date.now() >= end) break;
@@ -111,16 +112,16 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
     throw new Error(`refusing to merge ${url}${pending}:\n${checks.refusals.map((r) => `  - ${r}`).join('\n')}`);
   }
   // A yolo self-merge of a no-mistakes build is the pipeline's pass, not the crew member's word: a done line is only text.
-  // The Boss's own "merge it" (--boss) is not gated, and direct-PR and local-only have no pipeline to ask.
+  // The user's own "merge it" (--approved) is not gated, and direct-PR and local-only have no pipeline to ask.
   let reviewLine: string | null = null;
   if (by === 'yolo' && t.mode === 'no-mistakes') {
     const proof = pipelineReviewProof(t, url, checks.head, env);
     if (!proof.ok) {
-      throw new Error(`refusing a yolo self-merge of ${id}: no-mistakes does not show a passed review for head ${checks.head.slice(0, 12)} (${proof.why}). Ask the Boss; if the Boss says "merge it", run \`amigo merge ${id} --boss\`. Nothing was merged.`);
+      throw new Error(`refusing a yolo self-merge of ${id}: no-mistakes does not show a passed review for head ${checks.head.slice(0, 12)} (${proof.why}). Ask the user; if the user says "merge it", run \`mate merge ${id} --approved\`. Nothing was merged.`);
     }
     reviewLine = `no-mistakes: ${proof.why}`;
   }
-  // Not a waivable check: secret-looking files refuse even on the Boss's word, in the final files and in every commit, whatever
+  // Not a waivable check: secret-looking files refuse even on the user's word, in the final files and in every commit, whatever
   // the method (a merge queue can pick its own). The lists are pinned to the base and head commits verified above, and the PR is
   // read again after them: a moved head, base commit or base branch refuses, so they belong to what the merge pins.
   const method = opts.method ?? 'squash';
@@ -136,6 +137,10 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   }
   const secrets = secretRefusal(url, landed.files, landed.history, added, unscanned);
   if (secrets) throw new Error(secrets);
+  if (by === 'yolo') {
+    const risky = riskyRefusal(url, id, landed.files);
+    if (risky) throw new Error(risky);
+  }
   const again = viewPr(url, cwd, env);
   const moved = [
     again.headRefOid !== checks.head ? `its head moved from ${checks.head} to ${again.headRefOid}` : '',
@@ -152,7 +157,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   }
   record(id, { url, head: checks.head, at: new Date().toISOString(), authority: by, how: method, ...(after.mergeCommit?.oid ? { commit: after.mergeCommit.oid } : {}) }, env);
   mutateTask(id, () => ({ prHead: checks.head }), env);
-  out.push(`merged ${url} (${method}, head ${checks.head.slice(0, 12)}, authority: ${by === 'boss' ? 'the Boss' : 'yolo'})`);
+  out.push(`merged ${url} (${method}, head ${checks.head.slice(0, 12)}, authority: ${by === 'user' ? 'the user' : 'yolo'})`);
   return [...out, ...afterMerge(id, env)];
 }
 
@@ -170,7 +175,7 @@ export function afterMerge(id: string, env: NodeJS.ProcessEnv = process.env): st
   if (live) out.push(live);
   if (t.status === 'closed') return out;
   if (isActive(t)) {
-    out.push(`cleanup waits: ${id} is still ${t.status}. When it stops: amigo land ${id}`);
+    out.push(`cleanup waits: ${id} is still ${t.status}. When it stops: mate land ${id}`);
     return out;
   }
   try {
@@ -182,7 +187,7 @@ export function afterMerge(id: string, env: NodeJS.ProcessEnv = process.env): st
 }
 
 /**
- * `amigo pr-check <id>`: the after-PR watch. Reads the PR live and reports CI and merge state; a PR merged on GitHub (by the Boss
+ * `mate pr-check <id>`: the after-PR watch. Reads the PR live and reports CI and merge state; a PR merged on GitHub (by the user
  * or anyone) is recorded and the after-merge steps run. With watchMs, polls until it is merged or closed, CI turns red, or time
  * runs out.
  */
@@ -204,14 +209,14 @@ export async function prCheck(id: string, opts: { url?: string; watchMs?: number
     const view = viewPr(url, cwd, env);
     const line = describePr(view);
     if (view.state.toUpperCase() === 'MERGED') return [`${url}: merged`, ...forgeMerged(id, url, view, env)];
-    if (view.state.toUpperCase() === 'CLOSED') return [`${url}: closed without merging. The work is not landed; the worktree stays until the Boss decides.`];
+    if (view.state.toUpperCase() === 'CLOSED') return [`${url}: closed without merging. The work is not landed; the worktree stays until the user decides.`];
     if (/CI red/.test(line) || Date.now() >= end) return [`${url}: ${line}`];
     if (line !== last && opts.watchMs) last = line;
-    await sleep(opts.pollMs ?? (Number(env.AMIGO_PR_POLL_MS) || 30_000));
+    await sleep(opts.pollMs ?? (Number(env.MATE_PR_POLL_MS) || 30_000));
   }
 }
 
-/** A PR found merged on GitHub (by the Boss or anyone): record it, if not yet, then run the after-merge steps. */
+/** A PR found merged on GitHub (by the user or anyone): record it, if not yet, then run the after-merge steps. */
 function forgeMerged(id: string, url: string, view: PrView, env: NodeJS.ProcessEnv): string[] {
   const t = requireTask(id, env);
   // A merge is recorded only for the task's own branch: that record is what close's landed test trusts.
@@ -234,20 +239,20 @@ export function prWatch(id: string, env: NodeJS.ProcessEnv = process.env): { sig
   const view = viewPr(t.pr, t.repo ?? process.cwd(), env);
   const state = view.state.toUpperCase();
   if (state === 'MERGED') return { sig: 'merged', line: `${t.pr}: merged on GitHub. ${forgeMerged(id, t.pr, view, env).join(' ')}` };
-  if (state === 'CLOSED') return { sig: 'closed', line: `${t.pr}: closed without merging. The work is not landed; the worktree stays until the Boss decides.` };
+  if (state === 'CLOSED') return { sig: 'closed', line: `${t.pr}: closed without merging. The work is not landed; the worktree stays until the user decides.` };
   const line = describePr(view);
   const head = view.headRefOid;
   if (/CI red/.test(line)) return { sig: `red:${head}`, line: `${t.pr}: ${line}` };
   const project = loadProjects(env).find((p) => p.name === t.project);
   // No check has reported yet: CI may not have started, so that is not green (unless the project has no CI).
   if (/CI running/.test(line) || view.isDraft || (!view.statusCheckRollup.length && !project?.noCi)) return { sig: `pending:${head}`, line: `${t.pr}: ${line}` };
-  const next = project?.yolo ? `ready: amigo merge ${id}` : `ready for the Boss's "merge it" (amigo merge ${id} --boss)`;
+  const next = project?.yolo ? `ready: mate merge ${id}` : `ready for the user's "merge it" (mate merge ${id} --approved)`;
   return { sig: `green:${head}:${view.mergeable}`, line: `${t.pr}: ${line}${view.mergeable === 'MERGEABLE' ? ` - ${next}` : ''}` };
 }
 
-/** `amigo land <id>`: finish the after-merge steps of a merged build (after its crew member stopped, or a refusal was fixed). */
+/** `mate land <id>`: finish the after-merge steps of a merged build (after its crew member stopped, or a refusal was fixed). */
 export function landTask(id: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const t = requireTask(id, env);
-  if (!t.merge) throw new Error(`${id} has no confirmed merge: amigo merge ${id}, or amigo pr-check ${id} when it was merged on GitHub`);
+  if (!t.merge) throw new Error(`${id} has no confirmed merge: mate merge ${id}, or mate pr-check ${id} when it was merged on GitHub`);
   return afterMerge(id, env);
 }

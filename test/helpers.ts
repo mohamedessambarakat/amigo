@@ -8,7 +8,7 @@ import { terminalBackend } from '../src/terminal.ts';
 
 export const fakeAgent = join(codeRoot, 'test', 'fake-agent.mjs');
 
-export function tmpDir(prefix = 'amigo-test-'): string {
+export function tmpDir(prefix = 'mate-test-'): string {
   // native: the long form of a Windows 8.3 short temp path (C:\Users\RUNNER~1), the form git prints
   return realpathSync.native(mkdtempSync(join(os.tmpdir(), prefix)));
 }
@@ -31,26 +31,27 @@ export function cleanup(dir: string): void {
 }
 
 /**
- * The environment a test starts from: this process's, without any AMIGO_* or GIT_* variable (a git hook sets GIT_DIR and friends, which would point every test git call at the hooked repo). Crew member tabs set
- * AMIGO_TASK and AMIGO_HOME, so `npm test` run inside a crew member would otherwise act as that crew member, on its home.
+ * The environment a test starts from: this process's, without any MATE_* or GIT_* variable (a git hook sets GIT_DIR and friends, which would point every test git call at the hooked repo). Crew member tabs set
+ * MATE_TASK and MATE_HOME, so `npm test` run inside a crew member would otherwise act as that crew member, on its home.
  * Tests set only what they need on top.
  */
 export function cleanEnv(from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(from).filter(([k]) => !/^(AMIGO_|GIT_|TREEHOUSE_)/.test(k.toUpperCase())));
+  return Object.fromEntries(Object.entries(from).filter(([k]) => !/^(MATE_|GIT_|TREEHOUSE_)/.test(k.toUpperCase())));
 }
 
 // Code that falls back to process.env, git and other child processes see the clean environment too.
-for (const k of Object.keys(process.env)) if (/^(AMIGO_|GIT_|TREEHOUSE_)/.test(k.toUpperCase())) delete process.env[k];
+for (const k of Object.keys(process.env)) if (/^(MATE_|GIT_|TREEHOUSE_)/.test(k.toUpperCase())) delete process.env[k];
 
-// Code that falls back to process.env (a function called without an env) must never reach the real ~/.amigo or ~/.claude.json: point it at a throwaway home.
-const strayHome = mkdtempSync(join(os.tmpdir(), 'amigo-stray-home-'));
-process.env.AMIGO_HOME = strayHome;
-process.env.AMIGO_CLAUDE_JSON = join(strayHome, 'claude.json');
+// Code that falls back to process.env (a function called without an env) must never reach the real ~/.mate or ~/.claude.json: point it at a throwaway home.
+const strayHome = mkdtempSync(join(os.tmpdir(), 'mate-stray-home-'));
+process.env.MATE_HOME = strayHome;
+process.env.MATE_CLAUDE_JSON = join(strayHome, 'claude.json');
+process.env.MATE_CODEX_HOME = join(strayHome, 'codex');
 process.on('exit', () => rmSync(strayHome, { recursive: true, force: true }));
 
 /**
  * The git config every test git call (and every child that gets it in its env) reads as global: a clone's own config holds only what
- * amigo allows (see ALLOWED_CONFIG), so a url.<bare>.insteadOf rewrite (githubOrigin) lives here, never in a clone. It also keeps the
+ * mate allows (see ALLOWED_CONFIG), so a url.<bare>.insteadOf rewrite (githubOrigin) lives here, never in a clone. It also keeps the
  * developer's own global git config out of the tests.
  */
 const globalGitConfig = join(strayHome, 'gitconfig');
@@ -67,18 +68,18 @@ function leadShim(dir: string): string {
 }
 
 /**
- * A home with the fake agent configured. Never the user's real ~/.amigo or ~/.claude.json. Crew member tabs open as
- * detached processes (AMIGO_TERMINAL=test). With members > 0, free memory is faked so exactly that many crew members fit.
+ * A home with the fake agent configured. Never the user's real ~/.mate or ~/.claude.json. Crew member tabs open as
+ * detached processes (MATE_TERMINAL=test). With members > 0, free memory is faked so exactly that many crew members fit.
  */
 export function makeHome(members = 0, member: string[] = [process.execPath, fakeAgent, '{prompt}']): { dir: string; env: NodeJS.ProcessEnv } {
   const dir = tmpDir();
   const home = join(dir, 'home');
   mkdirSync(join(home, 'config'), { recursive: true });
-  // amigo leads only on Claude Code: the fake agent's lead template is a `claude` shim (never run by these tests), its crew members the fake agent.
-  writeFileSync(join(home, 'config', 'config.json'), JSON.stringify({ agents: { fake: { amigo: [leadShim(dir), '{prompt}'], member } }, memberMb: members ? 100 : 0, reserveMb: 0 }));
-  const env: NodeJS.ProcessEnv = { ...cleanEnv(), AMIGO_LEAD_SESSION: '1', AMIGO_HOME: home, AMIGO_TERMINAL: 'test', AMIGO_CLAUDE_JSON: join(dir, 'claude.json'), GIT_CONFIG_GLOBAL: globalGitConfig, AMIGO_FREE_MB: String(members ? members * 100 + 50 : 4096), ...fakeTreehouseEnv(dir), AMIGO_TASKS_AXI: fakeTasksAxi,
-    // Never the Boss's no-mistakes or its daemon: no binary by default (test/fake-no-mistakes.mjs where a test needs one), and a temporary NM_HOME.
-    AMIGO_NO_MISTAKES: join(dir, 'no-mistakes-not-installed'), NM_HOME: join(dir, 'nm-home') };
+  // mate leads only on Claude Code: the fake agent's lead template is a `claude` shim (never run by these tests), its crew members the fake agent.
+  writeFileSync(join(home, 'config', 'config.json'), JSON.stringify({ agents: { fake: { lead: [leadShim(dir), '{prompt}'], member } }, memberMb: members ? 100 : 0, reserveMb: 0 }));
+  const env: NodeJS.ProcessEnv = { ...cleanEnv(), MATE_LEAD_SESSION: '1', MATE_HOME: home, MATE_TERMINAL: 'test', MATE_CLAUDE_JSON: join(dir, 'claude.json'), MATE_CODEX_HOME: join(dir, 'codex-home'), GIT_CONFIG_GLOBAL: globalGitConfig, MATE_FREE_MB: String(members ? members * 100 + 50 : 4096), ...fakeTreehouseEnv(dir), MATE_TASKS_AXI: fakeTasksAxi,
+    // Never the user's no-mistakes or its daemon: no binary by default (test/fake-no-mistakes.mjs where a test needs one), and a temporary NM_HOME.
+    MATE_NO_MISTAKES: join(dir, 'no-mistakes-not-installed'), NM_HOME: join(dir, 'nm-home') };
   return { dir, env };
 }
 
@@ -87,8 +88,8 @@ export const fakeTasksAxi = join(codeRoot, 'test', 'fake-tasks-axi.mjs');
 
 /** Make the home keep a backlog (data/backlog.md exists), so spawn and close move its items. */
 export function startBacklog(env: NodeJS.ProcessEnv): void {
-  mkdirSync(join(env.AMIGO_HOME as string, 'data'), { recursive: true });
-  writeFileSync(join(env.AMIGO_HOME as string, 'data', 'backlog.md'), JSON.stringify({ tasks: [] }));
+  mkdirSync(join(env.MATE_HOME as string, 'data'), { recursive: true });
+  writeFileSync(join(env.MATE_HOME as string, 'data', 'backlog.md'), JSON.stringify({ tasks: [] }));
 }
 
 /** The environment for the fake treehouse (test/fake-treehouse.mjs): its pool is the home's own state/worktrees. */
@@ -96,17 +97,17 @@ export function fakeTreehouseEnv(dir: string, script = join(codeRoot, 'test', 'f
   const win = process.platform === 'win32';
   const shim = join(dir, win ? 'treehouse.cmd' : 'treehouse');
   writeFileSync(shim, win ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
-  return { AMIGO_TREEHOUSE: shim, FAKE_TREEHOUSE_LOG: join(dir, 'treehouse.log') };
+  return { MATE_TREEHOUSE: shim, FAKE_TREEHOUSE_LOG: join(dir, 'treehouse.log') };
 }
 
-/** amigo's clone of a registered project. */
-export const cloneOf = (env: NodeJS.ProcessEnv, name: string): string => join(env.AMIGO_HOME as string, 'projects', name);
+/** mate's clone of a registered project. */
+export const cloneOf = (env: NodeJS.ProcessEnv, name: string): string => join(env.MATE_HOME as string, 'projects', name);
 
 /** The path of a file in a task's runtime folder (state/tasks/<id>). */
 /** The branch spawn named a build after (task.json's branch). */
 export const branchOf = (env: NodeJS.ProcessEnv, id: string): string => (JSON.parse(readFileSync(taskFilePath(env, id, 'task.json'), 'utf8')) as { branch: string }).branch;
 
-export const taskFilePath = (env: NodeJS.ProcessEnv, id: string, file: string): string => join(env.AMIGO_HOME as string, 'state', 'tasks', id, file);
+export const taskFilePath = (env: NodeJS.ProcessEnv, id: string, file: string): string => join(env.MATE_HOME as string, 'state', 'tasks', id, file);
 
 export function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' });
@@ -122,14 +123,14 @@ export function makeRepo(dir: string): string {
 }
 
 /**
- * A build's brief in the two sections spawn requires: a leading `Title:` line stays on top, the rest is the Boss's intent (where
+ * A build's brief in the two sections spawn requires: a leading `Title:` line stays on top, the rest is the user's intent (where
  * the fake agent finds its MODE: words). Text that already has the sections is returned as it is.
  */
 export function asBuildBrief(text: string): string {
-  if (!text.trim() || /^## Boss's intent$/m.test(text)) return text;
+  if (!text.trim() || /^## Intent$/m.test(text)) return text;
   const lines = text.split(/\r?\n/);
   const title = /^title:/i.test(lines[0] ?? '') ? `${lines.shift()}\n` : '';
-  return `${title}## Boss's intent\n${lines.join('\n').trim() || 'Do the task in the title.'}\n## amigo spec\nDo what the intent asks; keep it small.\n`;
+  return `${title}## Intent\n${lines.join('\n').trim() || 'Do the task in the title.'}\n## mate spec\nDo what the intent asks; keep it small.\n`;
 }
 
 /**
@@ -153,7 +154,7 @@ let lastCli: { args: string[]; code: number; out: string; err: string } | null =
 export function idFrom(out: string): string {
   const m = /task:\s+(\S+)/.exec(out);
   if (!m) {
-    const why = lastCli && lastCli.out === out ? ` (amigo ${lastCli.args.join(' ')} exited ${lastCli.code}; stderr: ${lastCli.err.trim() || 'empty'})` : '';
+    const why = lastCli && lastCli.out === out ? ` (mate ${lastCli.args.join(' ')} exited ${lastCli.code}; stderr: ${lastCli.err.trim() || 'empty'})` : '';
     throw new Error(`no task id in: ${out}${why}`);
   }
   return m[1] as string;
@@ -192,7 +193,7 @@ export async function waitForTabExit(id: string, env: NodeJS.ProcessEnv, timeout
 
 /** Lets every MODE:hold crew member of this home finish, now and on every later start. */
 export function releaseHeld(env: NodeJS.ProcessEnv): void {
-  writeFileSync(`${env.AMIGO_HOME}.release-held`, '');
+  writeFileSync(`${env.MATE_HOME}.release-held`, '');
 }
 
 /** A bare repo to act as origin for `repo`. */
@@ -212,7 +213,7 @@ export function fakeGhEnv(dir: string, issue?: object): { env: NodeJS.ProcessEnv
   const shim = join(dir, win ? 'gh.cmd' : 'gh');
   writeFileSync(shim, win ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
   const log = join(dir, 'gh.log');
-  return { env: { AMIGO_GH: shim, FAKE_GH_LOG: log, ...(issue ? { FAKE_GH_ISSUE: JSON.stringify(issue) } : {}) }, log };
+  return { env: { MATE_GH: shim, FAKE_GH_LOG: log, ...(issue ? { FAKE_GH_ISSUE: JSON.stringify(issue) } : {}) }, log };
 }
 
 /** Every call the fake gh logged. */
@@ -226,9 +227,9 @@ export function ghCalls(log: string): { cwd: string; args: string[]; body?: stri
 }
 
 /**
- * A github.com URL that fetches and pushes still reach `bare`: register a project from it (`amigo add <url>`) and its clone's origin names
+ * A github.com URL that fetches and pushes still reach `bare`: register a project from it (`mate add <url>`) and its clone's origin names
  * a github.com repository, so the gates that tie a PR to the project's repository (see prBindingProblem) can be tested with the fake gh,
- * while the clone's registered source and origin agree (amigo fetches from the registered source). The rewrite lives in the test-only
+ * while the clone's registered source and origin agree (mate fetches from the registered source). The rewrite lives in the test-only
  * global git config, never in a clone.
  */
 export function githubSource(bare: string, slug = 'example/repo'): string {

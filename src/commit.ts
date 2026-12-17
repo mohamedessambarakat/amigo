@@ -1,4 +1,4 @@
-/** The commit types amigo accepts, as in `type: imperative summary`. */
+/** The commit types mate accepts, as in `type: imperative summary`. */
 const COMMIT_TYPES = ['feat', 'fix', 'refactor', 'docs', 'style', 'test', 'chore', 'perf', 'build', 'ci'];
 const MAX_SUBJECT = 50;
 

@@ -28,10 +28,10 @@ function claudeShim(dir: string): string {
 
 /**
  * A PC home, a bare "GitHub" origin with a project registered from it, and a second temporary home that plays the Mac mini: the PC's
- * hc is test/fake-hc.mjs, which runs what the PC asks for there (its own HOME, AMIGO_HOME, treehouse pool and gh).
+ * hc is test/fake-hc.mjs, which runs what the PC asks for there (its own HOME, MATE_HOME, treehouse pool and gh).
  */
 function world(opts: { project?: boolean; mode?: string; satSha?: string; env?: NodeJS.ProcessEnv } = {}) {
-  const shimDir = join(tmpDir('amigo-remote-shim-'), 'bin');
+  const shimDir = join(tmpDir('mate-remote-shim-'), 'bin');
   const { dir, env: home } = makeHome(0, [claudeShim(shimDir), '{prompt}']);
   const gh = fakeGhEnv(dir);
   const macHome = join(dir, 'mac');
@@ -44,11 +44,11 @@ function world(opts: { project?: boolean; mode?: string; satSha?: string; env?: 
   const hcLog = join(dir, 'hc.log');
   const down = join(dir, 'hc.down');
   const satelliteEnv = {
-    AMIGO_TERMINAL: 'test',
-    AMIGO_CLAUDE_JSON: join(dir, 'mac-claude.json'),
-    AMIGO_FREE_MB: '4096',
-    AMIGO_TASKS_AXI: home.AMIGO_TASKS_AXI,
-    AMIGO_NO_MISTAKES: join(dir, 'no-mistakes-not-installed'),
+    MATE_TERMINAL: 'test',
+    MATE_CLAUDE_JSON: join(dir, 'mac-claude.json'),
+    MATE_FREE_MB: '4096',
+    MATE_TASKS_AXI: home.MATE_TASKS_AXI,
+    MATE_NO_MISTAKES: join(dir, 'no-mistakes-not-installed'),
     NM_HOME: join(dir, 'nm-home'),
     ...fakeTreehouseEnv(macTools),
     ...gh.env,
@@ -61,8 +61,8 @@ function world(opts: { project?: boolean; mode?: string; satSha?: string; env?: 
     ...gh.env,
     FAKE_GH_PR: prFile,
     FAKE_GH_ORIGIN: bare,
-    AMIGO_MERGE_RETRY_MS: '50',
-    AMIGO_HC: fakeHc,
+    MATE_MERGE_RETRY_MS: '50',
+    MATE_HC: fakeHc,
     FAKE_HC_LOG: hcLog,
     FAKE_HC_DOWN: down,
     FAKE_HC_MAC_HOME: macHome,
@@ -75,7 +75,7 @@ function world(opts: { project?: boolean; mode?: string; satSha?: string; env?: 
     const added = cli(env, ['add', source, '--name', 'repo', '--mode', opts.mode ?? 'direct-PR', ...(opts.mode && opts.mode !== 'direct-PR' ? [] : ['--machine', 'fake-mac'])]);
     assert.equal(added.code, 0, added.err);
   }
-  return { dir, env, macHome, satHome: join(macHome, '.amigo'), bare, source, prFile, hcLog, down, satelliteEnv, repo, clone: cloneOf(env, 'repo') };
+  return { dir, env, macHome, satHome: join(macHome, '.mate'), bare, source, prFile, hcLog, down, satelliteEnv, repo, clone: cloneOf(env, 'repo') };
 }
 
 type World = ReturnType<typeof world>;
@@ -83,16 +83,16 @@ type World = ReturnType<typeof world>;
 /** Lets every MODE:hold crew member go: the PC's own, and the Mac's (its fake agent reads the gate beside the Mac's home). */
 function release(w: World): void {
   mkdirSync(w.macHome, { recursive: true });
-  for (const home of [w.env.AMIGO_HOME as string, w.satHome]) writeFileSync(`${home}.release-held`, '');
+  for (const home of [w.env.MATE_HOME as string, w.satHome]) writeFileSync(`${home}.release-held`, '');
 }
 
 const hcCalls = (w: World): { on: string; argv: string[]; input?: string }[] => (existsSync(w.hcLog) ? readFileSync(w.hcLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const remoteCalls = (w: World, command: string) => hcCalls(w).filter((c) => c.argv[2] === '_remote' && c.argv[3] === command);
 
-/** The Mac's amigo, run the way hc would run it. */
+/** The Mac's mate, run the way hc would run it. */
 function onMac(w: World, args: string[], extra: NodeJS.ProcessEnv = {}) {
-  const { AMIGO_TASK: _t, ...base } = w.env;
-  const env = { ...base, ...JSON.parse(w.env.FAKE_HC_ENV as string), HOME: w.macHome, AMIGO_HOME: w.satHome, ...extra };
+  const { MATE_TASK: _t, ...base } = w.env;
+  const env = { ...base, ...JSON.parse(w.env.FAKE_HC_ENV as string), HOME: w.macHome, MATE_HOME: w.satHome, ...extra };
   const r = spawnSync(process.execPath, [cliPath, ...args], { env, encoding: 'utf8' });
   return { code: r.status ?? -1, out: r.stdout, err: r.stderr };
 }
@@ -137,7 +137,7 @@ describe('remote crew members: refusals and guards', () => {
     }
   });
 
-  it('keeps a project\'s machine to builds, and refuses a machine for a project it cannot serve (amigo add --machine)', () => {
+  it('keeps a project\'s machine to builds, and refuses a machine for a project it cannot serve (mate add --machine)', () => {
     const w = world({ project: false });
     try {
       assert.match(cli(w.env, ['add', w.source, '--name', 'repo', '--mode', 'local-only', '--machine', 'fake-mac']).err, /--machine fake-mac: repo delivers local-only/);
@@ -185,27 +185,27 @@ describe('remote crew members: refusals and guards', () => {
     }
   });
 
-  it('_remote refuses a crew member (AMIGO_TASK set), and a home that is a PC\'s amigo', () => {
+  it('_remote refuses a crew member (MATE_TASK set), and a home that is a PC\'s mate', () => {
     const w = world();
     try {
-      const refused = onMac(w, ['_remote', 'export'], { AMIGO_TASK: '3-x' });
+      const refused = onMac(w, ['_remote', 'export'], { MATE_TASK: '3-x' });
       assert.notEqual(refused.code, 0);
       assert.match(refused.err, /a crew member must not run it/);
-      const empty = onMac(w, ['_remote', 'export'], { AMIGO_TASK: '' });
-      assert.notEqual(empty.code, 0, 'an empty AMIGO_TASK counts too');
+      const empty = onMac(w, ['_remote', 'export'], { MATE_TASK: '' });
+      assert.notEqual(empty.code, 0, 'an empty MATE_TASK counts too');
       // The PC's own home holds projects: it is never turned into a satellite.
       const pc = spawnSync(process.execPath, [cliPath, '_remote', 'export'], { env: w.env, encoding: 'utf8' });
       assert.notEqual(pc.status, 0);
-      assert.match(pc.stderr, /is an amigo home that holds projects.*not a satellite/);
-      assert.equal(existsSync(join(w.env.AMIGO_HOME as string, 'config', 'satellite.json')), false);
+      assert.match(pc.stderr, /is an mate home that holds projects.*not a satellite/);
+      assert.equal(existsSync(join(w.env.MATE_HOME as string, 'config', 'satellite.json')), false);
       // A fresh home becomes a satellite on its first call, and a satellite home refuses the PC's commands.
       // A satellite on another commit than the one asked for answers that and nothing else.
-      const other = onMac(w, ['_remote', 'info', '--amigo', 'e'.repeat(40)]);
+      const other = onMac(w, ['_remote', 'info', '--mate', 'e'.repeat(40)]);
       assert.equal(other.code, 3);
       assert.deepEqual(Object.keys(JSON.parse(other.out).mismatch).sort(), ['have', 'root', 'want']);
       assert.equal(onMac(w, ['_remote', 'export']).code, 0);
       assert.equal(existsSync(join(w.satHome, 'config', 'satellite.json')), true);
-      assert.match(onMac(w, ['spawn', '--scratch'], {}).err, /satellite home of another machine's amigo/);
+      assert.match(onMac(w, ['spawn', '--scratch'], {}).err, /satellite home of another machine's mate/);
       assert.match(onMac(w, ['close', 'x']).err, /satellite home/);
     } finally {
       cleanup(w.dir);
@@ -217,7 +217,7 @@ describe('remote crew members: a build on the machine, end to end', () => {
   it('runs on the machine, reports to the PC (status, PR, head, wake), takes steering through its inbox, and closes only once landed', async () => {
     const w = world();
     try {
-      const pcConfig = join(w.env.AMIGO_HOME as string, 'config', 'config.json');
+      const pcConfig = join(w.env.MATE_HOME as string, 'config', 'config.json');
       writeFileSync(pcConfig, JSON.stringify({ ...JSON.parse(readFileSync(pcConfig, 'utf8')), memberContextTokens: 250_000 }));
       const spawned = cli(w.env, ['spawn', '--project', 'repo'], BRIEF);
       assert.equal(spawned.code, 0, spawned.err);
@@ -261,10 +261,10 @@ describe('remote crew members: a build on the machine, end to end', () => {
       const messages = (await import('node:fs')).readdirSync(inboxDir).filter((f) => f.endsWith('.msg'));
       assert.equal(messages.length, 1);
       assert.match(readFileSync(join(inboxDir, messages[0]!), 'utf8'), /please also add a line to the notes/);
-      assert.equal(existsSync(join(w.env.AMIGO_HOME as string, 'state', 'tasks', id, 'inbox')), false, 'nothing is written to the PC\'s own inbox');
+      assert.equal(existsSync(join(w.env.MATE_HOME as string, 'state', 'tasks', id, 'inbox')), false, 'nothing is written to the PC\'s own inbox');
       assert.equal(getTask(id, w.env)!.remote!.pending, 1);
-      const input = (await import('node:fs')).readdirSync(join(w.env.AMIGO_HOME as string, 'state', 'test-terminals')).filter((f) => f.endsWith('.input'));
-      if (input.length) assert.match(readFileSync(join(w.env.AMIGO_HOME as string, 'state', 'test-terminals', input[0]!), 'utf8'), new RegExp(`${w.satHome.replaceAll('\\', '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/state/tasks/${id}/inbox`));
+      const input = (await import('node:fs')).readdirSync(join(w.env.MATE_HOME as string, 'state', 'test-terminals')).filter((f) => f.endsWith('.input'));
+      if (input.length) assert.match(readFileSync(join(w.env.MATE_HOME as string, 'state', 'test-terminals', input[0]!), 'utf8'), new RegExp(`${w.satHome.replaceAll('\\', '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/state/tasks/${id}/inbox`));
       // The crew member acknowledges on the machine; the PC sees the inbox empty.
       mkdirSync(join(inboxDir, 'handled'), { recursive: true });
       (await import('node:fs')).renameSync(join(inboxDir, messages[0]!), join(inboxDir, 'handled', messages[0]!));
@@ -274,7 +274,7 @@ describe('remote crew members: a build on the machine, end to end', () => {
       // Merge it on green, then close: the Mac's worktree goes back to its pool.
       writeFileSync(w.prFile, JSON.stringify(prState(head, done.branch as string)));
       assert.equal(cli(w.env, ['add', w.source, '--name', 'repo', '--yolo']).code, 0);
-      const merged = cli(w.env, ['merge', id, '--boss']);
+      const merged = cli(w.env, ['merge', id, '--approved']);
       assert.equal(merged.code, 0, merged.err + merged.out);
       assert.match(merged.out, /merged https:\/\/github.com\/example\/repo\/pull\/7/);
       assert.equal(getTask(id, w.env)!.status, 'closed', merged.out);
@@ -289,7 +289,7 @@ describe('remote crew members: a build on the machine, end to end', () => {
 });
 
 describe('remote crew members: closing', () => {
-  it('refuses to close while the work has not landed (the machine\'s own test), and --force discards it on the Boss\'s word', async () => {
+  it('refuses to close while the work has not landed (the machine\'s own test), and --force discards it on the user\'s word', async () => {
     const w = world();
     try {
       // A crew member that commits and reports its PR without pushing: its done is refused on the machine, and the work exists only there.
@@ -306,7 +306,7 @@ describe('remote crew members: closing', () => {
       assert.equal(remoteCalls(w, 'return').length, 0, 'nothing was torn down on the machine');
       const forced = cli(w.env, ['close', id, '--force']);
       assert.equal(forced.code, 0, forced.err);
-      assert.match(forced.out, /Discarded the worktree on the Boss's word/);
+      assert.match(forced.out, /Discarded the worktree on the user's word/);
       assert.equal(getTask(id, w.env)!.status, 'closed');
       assert.equal(getTask(id, w.env)!.returnedWorktree, worktree);
       assert.equal(JSON.parse(readFileSync(join(w.satHome, 'state', 'tasks', id, 'task.json'), 'utf8')).status, 'closed', 'closed on the machine too');
@@ -318,7 +318,7 @@ describe('remote crew members: closing', () => {
 
 describe('remote crew members: liveness and the process of another machine', () => {
   it('fails a crew member whose machine is silent only after REMOTE_UNREACHABLE_MS, and revives it when the machine answers again', async () => {
-    const w = world({ env: { AMIGO_POLL_SECS: '0.05' } });
+    const w = world({ env: { MATE_POLL_SECS: '0.05' } });
     try {
       const id = idFrom(cli(w.env, ['spawn', '--project', 'repo'], 'Title: Hold\nMODE:hold').out);
       const running = await pull(w, id, ['running']);
@@ -355,7 +355,7 @@ describe('remote crew members: liveness and the process of another machine', () 
 
   it('never signals a pid for a remote crew member: control exit, a follow-up and close --force leave a process of that number alone', async () => {
     const w = world();
-    // A process whose pid the PC's record is made to hold: if amigo ever killed "the crew member's pid", this would die.
+    // A process whose pid the PC's record is made to hold: if mate ever killed "the crew member's pid", this would die.
     const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     try {
       const id = idFrom(cli(w.env, ['spawn', '--project', 'repo'], BRIEF).out);
@@ -407,7 +407,7 @@ describe('remote crew members: what the PC re-checks, and the version it runs', 
       syncRemote(w.env);
       const t = getTask(id, w.env)!;
       assert.equal(t.status, 'blocked');
-      assert.match(t.summary ?? '', /reported PR head aaaaaaaaaaaa, but it is on no remote branch in amigo's own clone/);
+      assert.match(t.summary ?? '', /reported PR head aaaaaaaaaaaa, but it is on no remote branch in mate's own clone/);
       assert.equal(t.pr, undefined, 'the PR is not recorded');
       assert.equal(t.prHead, undefined);
       assert.equal(t.seen, false);
@@ -421,9 +421,9 @@ describe('remote crew members: what the PC re-checks, and the version it runs', 
     }
   });
 
-  it('moves a machine that runs another amigo commit to the PC\'s (fetch, then checkout --detach), and says so when that commit is not on origin', () => {
+  it('moves a machine that runs another mate commit to the PC\'s (fetch, then checkout --detach), and says so when that commit is not on origin', () => {
     const want = 'c'.repeat(40);
-    const w = world({ satSha: 'd'.repeat(40), env: { AMIGO_CODE_SHA: want } });
+    const w = world({ satSha: 'd'.repeat(40), env: { MATE_CODE_SHA: want } });
     try {
       const spawned = cli(w.env, ['spawn', '--project', 'repo', '--dry-run'], BRIEF);
       assert.equal(spawned.code, 0, spawned.err);
@@ -435,7 +435,7 @@ describe('remote crew members: what the PC re-checks, and the version it runs', 
       assert.equal(git[3]!.argv.at(-1), want);
       assert.ok(git[3]!.argv.includes('--detach'));
       const calls = hcCalls(w).filter((c) => c.argv[2] === '_remote');
-      assert.ok(calls.every((c) => c.argv.includes('--amigo') && c.argv[c.argv.indexOf('--amigo') + 1] === want), 'every _remote call carried the PC\'s commit');
+      assert.ok(calls.every((c) => c.argv.includes('--mate') && c.argv[c.argv.indexOf('--mate') + 1] === want), 'every _remote call carried the PC\'s commit');
       assert.equal(calls.filter((c) => c.argv[3] === 'info').length, 1, 'the machine was moved before it was asked anything');
       const id = idFrom(real.out);
       release(w);
@@ -444,11 +444,11 @@ describe('remote crew members: what the PC re-checks, and the version it runs', 
       release(w);
       cleanup(w.dir);
     }
-    const lost = world({ satSha: 'd'.repeat(40), env: { AMIGO_CODE_SHA: want, FAKE_HC_NO_SHA: '1' } });
+    const lost = world({ satSha: 'd'.repeat(40), env: { MATE_CODE_SHA: want, FAKE_HC_NO_SHA: '1' } });
     try {
       const refused = cli(lost.env, ['spawn', '--project', 'repo'], BRIEF);
       assert.notEqual(refused.code, 0);
-      assert.match(refused.err, /amigo's commit cccccccccccc on this machine is not on origin, so fake-mac cannot run it. Push it/);
+      assert.match(refused.err, /mate's commit cccccccccccc on this machine is not on origin, so fake-mac cannot run it. Push it/);
       assert.equal(getTask('1', lost.env), null);
     } finally {
       cleanup(lost.dir);
@@ -477,30 +477,30 @@ describe('remote crew members: the terminal', () => {
       const answer = cmd === 'herdr-app' ? { space: 'fake-mac/sp1', tab: 'fake-mac/tb1', terminal: 'fake-mac/t7' } : {};
       return { status: 0, stdout: JSON.stringify(answer), stderr: '' };
     };
-    const env = { AMIGO_TERMINAL: 'herdr-app', AMIGO_HOME: tmpDir() };
+    const env = { MATE_TERMINAL: 'herdr-app', MATE_HOME: tmpDir() };
     const backend = terminalBackend(env, { runner });
     const ep = backend.open({
       task: '4-x',
-      cwd: '/Users/mac/.amigo/state/tasks/4-x',
+      cwd: '/Users/mac/.mate/state/tasks/4-x',
       argv: [],
-      dir: '/Users/mac/.amigo/state/tasks/4-x',
+      dir: '/Users/mac/.mate/state/tasks/4-x',
       env,
       placement: { label: '4-x · Remote', ownSpace: true, spaces: ['sp-lead'] },
       machine: 'fake-mac',
-      remoteLine: "sh '/Users/mac/.amigo/state/tasks/4-x/tab.sh'; exit",
+      remoteLine: "sh '/Users/mac/.mate/state/tasks/4-x/tab.sh'; exit",
       remoteArgv: ['node', 'cli.ts'],
     });
     assert.deepEqual(ep, { backend: 'herdr-app', task: '4-x', space: 'fake-mac/sp1', tab: 'fake-mac/tb1', terminal: 'fake-mac/t7' });
-    assert.deepEqual(calls[0], ['herdr-app', 'do', 'space.new', '--name', '4-x · Remote', '--tab', '4-x · Remote', '--machine', 'fake-mac', '--folder', '/Users/mac/.amigo/state/tasks/4-x', '--focus', 'false']);
+    assert.deepEqual(calls[0], ['herdr-app', 'do', 'space.new', '--name', '4-x · Remote', '--tab', '4-x · Remote', '--machine', 'fake-mac', '--folder', '/Users/mac/.mate/state/tasks/4-x', '--focus', 'false']);
     assert.ok(!calls.some((c) => c.includes('tab.new')), 'never a tab in the lead\'s own space');
-    assert.deepEqual(calls.at(-1), ['hc', 'send', '--json', 'fake-mac/t7', "sh '/Users/mac/.amigo/state/tasks/4-x/tab.sh'; exit"]);
-    assert.ok(calls.some((c) => c[0] === 'hc' && c[1] === 'label' && c.includes('fake-mac/t7') && c.includes('amigo.task=4-x')));
+    assert.deepEqual(calls.at(-1), ['hc', 'send', '--json', 'fake-mac/t7', "sh '/Users/mac/.mate/state/tasks/4-x/tab.sh'; exit"]);
+    assert.ok(calls.some((c) => c[0] === 'hc' && c[1] === 'label' && c.includes('fake-mac/t7') && c.includes('mate.task=4-x')));
   });
 
-  it('runs hc through AMIGO_HC: a script through Node, any other file as it is', () => {
+  it('runs hc through MATE_HC: a script through Node, any other file as it is', () => {
     assert.deepEqual(hcInvocation({}), { file: 'hc', pre: [] });
-    assert.deepEqual(hcInvocation({ AMIGO_HC: '/x/fake-hc.mjs' }), { file: process.execPath, pre: ['/x/fake-hc.mjs'] });
-    assert.deepEqual(hcInvocation({ AMIGO_HC: '/usr/bin/hc2' }), { file: '/usr/bin/hc2', pre: [] });
+    assert.deepEqual(hcInvocation({ MATE_HC: '/x/fake-hc.mjs' }), { file: process.execPath, pre: ['/x/fake-hc.mjs'] });
+    assert.deepEqual(hcInvocation({ MATE_HC: '/usr/bin/hc2' }), { file: '/usr/bin/hc2', pre: [] });
   });
 });
 
@@ -547,7 +547,7 @@ describe('remote crew members: review fixes', () => {
       const id = idFrom(cli(w.env, ['spawn', '--project', 'repo'], 'Title: Quiet\nMODE:hold').out);
       await pull(w, id, ['running']);
       // The PC was asleep for an hour: the machine last answered then.
-      const healthFile = join(w.env.AMIGO_HOME as string, 'state', 'remote', 'fake-mac.json');
+      const healthFile = join(w.env.MATE_HOME as string, 'state', 'remote', 'fake-mac.json');
       writeFileSync(healthFile, JSON.stringify({ ...JSON.parse(readFileSync(healthFile, 'utf8')), lastOkAt: Date.now() - 3_600_000 }));
       writeFileSync(w.down, '');
       const first = syncRemote(w.env);
@@ -667,7 +667,7 @@ describe('remote crew members: review fixes', () => {
       syncRemote(w.env);
       const t = getTask(id, w.env)!;
       assert.equal(t.status, 'blocked', t.summary);
-      assert.match(t.summary ?? '', /^Stopped by amigo \(control exit\)/);
+      assert.match(t.summary ?? '', /^Stopped by mate \(control exit\)/);
       assert.equal(JSON.parse(readFileSync(join(w.satHome, 'state', 'tasks', id, 'task.json'), 'utf8')).status, 'blocked');
       assert.equal(scan(w.env).filter((x) => x.reason.includes(id)).length, 0, `no wake for it (${wakesBefore} before)`);
     } finally {
@@ -678,7 +678,7 @@ describe('remote crew members: review fixes', () => {
 
   it('only checks a commit out on the machine once a branch of origin has it (git branch -r --contains), and refuses otherwise', () => {
     const want = 'c'.repeat(40);
-    const w = world({ satSha: 'd'.repeat(40), env: { AMIGO_CODE_SHA: want, FAKE_HC_NO_SHA: '1' } });
+    const w = world({ satSha: 'd'.repeat(40), env: { MATE_CODE_SHA: want, FAKE_HC_NO_SHA: '1' } });
     try {
       const refused = cli(w.env, ['spawn', '--project', 'repo'], BRIEF);
       assert.notEqual(refused.code, 0);

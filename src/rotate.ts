@@ -7,17 +7,17 @@ import { stateDir } from './paths.ts';
 import { lockState, type Identity } from './session.ts';
 
 /**
- * Context rotation for amigo's own session. Durable records, not conversation memory, are the truth, so a long session is
+ * Context rotation for mate's own session. Durable records, not conversation memory, are the truth, so a long session is
  * rotated rather than left to fill up or compact:
  *
  *   1. NUDGE    past config.json's rotateAtTokens (0 turns it off) and MIN_GROWTH_TOKENS past the session's first model call,
- *               the turn-end guard asks amigo, once per session and again every RENUDGE_TOKENS more, to run the /remember
- *               sweep and then `amigo rotate`
- *   2. REQUEST  `amigo rotate` records state/rotate.json for this session's amigo command (LAUNCHER_ENV)
- *   3. STOP     the next turn end marks the rotation stopped; the `amigo` command that started the session sees the mark and
- *               ends the Claude process tree. It must be the amigo command: a hook is inside
+ *               the turn-end guard asks mate, once per session and again every RENUDGE_TOKENS more, to run the /remember
+ *               sweep and then `mate rotate`
+ *   2. REQUEST  `mate rotate` records state/rotate.json for this session's mate command (LAUNCHER_ENV)
+ *   3. STOP     the next turn end marks the rotation stopped; the `mate` command that started the session sees the mark and
+ *               ends the Claude process tree. It must be the mate command: a hook is inside
  *               that tree, so a tree kill started from a hook ends itself before it reaches Claude
- *   4. RESTART  once the session has exited, the amigo command starts a fresh one in the same terminal; its SessionStart
+ *   4. RESTART  once the session has exited, the mate command starts a fresh one in the same terminal; its SessionStart
  *               hook prints the full digest
  */
 const RENUDGE_TOKENS = 25_000;
@@ -30,11 +30,11 @@ const MIN_GROWTH_TOKENS = 20_000;
 const TAIL_BYTES = 2 * 1024 * 1024;
 
 /**
- * The variable that ties a session to the amigo command that started it: `<pid>:<random>`, one per amigo command. Only that
- * command ends and restarts its session, so two amigo terminals on one home never act on each other's rotation, and a
- * session started by an older amigo (no token, no restart loop) is never asked to rotate.
+ * The variable that ties a session to the mate command that started it: `<pid>:<random>`, one per mate command. Only that
+ * command ends and restarts its session, so two mate terminals on one home never act on each other's rotation, and a
+ * session started by an older mate (no token, no restart loop) is never asked to rotate.
  */
-export const LAUNCHER_ENV = 'AMIGO_LAUNCHER';
+export const LAUNCHER_ENV = 'MATE_LAUNCHER';
 
 interface RotationRecord {
   launcher: string;
@@ -80,13 +80,16 @@ export function contextTokens(transcript: string | undefined, which: 'newest' | 
     const order = which === 'first' ? lines.map((_, i) => i) : lines.map((_, i) => lines.length - 1 - i);
     for (const i of order) {
       const line = lines[i]!;
-      if (!line.includes('"usage"')) continue;
-      let o: { type?: string; isSidechain?: boolean; message?: { usage?: Record<string, number> } };
+      if (!line.includes('"usage"') && !line.includes('"token_count"')) continue;
+      let o: { type?: string; isSidechain?: boolean; message?: { usage?: Record<string, number> }; payload?: { type?: string; info?: { last_token_usage?: Record<string, number> } | null } };
       try {
         o = JSON.parse(line);
       } catch {
         continue; // a line at either end of the read may be cut
       }
+      // Codex: a token_count event; its input count already includes the cached part.
+      const codex = o.payload?.type === 'token_count' ? o.payload.info?.last_token_usage : undefined;
+      if (codex) return codex.input_tokens ?? null;
       const u = o.message?.usage;
       if (o.type !== 'assistant' || o.isSidechain || !u) continue;
       return (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
@@ -97,13 +100,13 @@ export function contextTokens(transcript: string | undefined, which: 'newest' | 
   }
 }
 
-/** A new launcher token for an amigo command. */
+/** A new launcher token for an mate command. */
 export const newLauncher = (): string => `${process.pid}:${randomUUID()}`;
 
 const launcherPid = (token: string): number => Number(token.split(':')[0]);
 
 /**
- * The turn-end nudge to rotate, or null: only in a session whose amigo command can restart it, past the rotation point, once
+ * The turn-end nudge to rotate, or null: only in a session whose mate command can restart it, past the rotation point, once
  * per session and again every RENUDGE_TOKENS.
  */
 export function rotationNudge(me: Identity, transcript: string | undefined, env: NodeJS.ProcessEnv): string | null {
@@ -118,24 +121,24 @@ export function rotationNudge(me: Identity, transcript: string | undefined, env:
   if (last?.session === me.session && tokens < last.tokens + RENUDGE_TOKENS) return null;
   writeJsonAtomic(nudgePath(env), { session: me.session, tokens, at: new Date().toISOString() } satisfies NudgeRecord);
   return (
-    `amigo: this session's context is at ${kTokens(tokens)} tokens, past the rotation point (${kTokens(limit)}). Rotate now: ` +
-    'run the /remember sweep (file open work only this session knows, curate boss.md and learnings.md; report it to the Boss in one line), ' +
-    'then run `amigo rotate` and end the turn with one line saying amigo is restarting fresh. The turn end stops this session and ' +
-    'the amigo command starts a new one with the full digest.\n'
+    `mate: this session's context is at ${kTokens(tokens)} tokens, past the rotation point (${kTokens(limit)}). Rotate now: ` +
+    'run the /remember sweep (file open work only this session knows, save preferences to the user memory and fleet notes to learnings.md; report it in one line), ' +
+    'then run `mate rotate` and end the turn with one line saying mate is restarting fresh. The turn end stops this session and ' +
+    'the mate command starts a new one with the full digest.\n'
   );
 }
 
-/** `amigo rotate`: record that this session wants a fresh one. Only the session that controls the home can rotate. */
+/** `mate rotate`: record that this session wants a fresh one. Only the session that controls the home can rotate. */
 export function requestRotation(me: Identity, env: NodeJS.ProcessEnv): string {
   const launcher = env[LAUNCHER_ENV];
-  if (!launcher || !me.session) throw new Error('amigo rotate runs only inside an amigo session started by an amigo command that can restart it: if this session was started before rotation existed, the Boss restarts amigo instead.');
-  if (lockState(env, me).state !== 'owned') throw new Error('This session does not hold the session lock: only the amigo session that controls the home can rotate.');
+  if (!launcher || !me.session) throw new Error('mate rotate runs only inside an mate session started by an mate command that can restart it: if this session was started before rotation existed, the user restarts mate instead.');
+  if (lockState(env, me).state !== 'owned') throw new Error('This session does not hold the session lock: only the mate session that controls the home can rotate.');
   writeJsonAtomic(rotatePath(env), { launcher, session: me.session, requestedAt: new Date().toISOString() } satisfies RotationRecord);
-  return 'Rotation set. End this turn now with one line to the Boss: when it ends, amigo stops this session and starts a fresh one in this terminal with the full digest.';
+  return 'Rotation set. End this turn now with one line to the user: when it ends, mate stops this session and starts a fresh one in this terminal with the full digest.';
 }
 
 /**
- * At a turn end of a session whose amigo command has a rotation requested: mark it stopped, so that command ends the
+ * At a turn end of a session whose mate command has a rotation requested: mark it stopped, so that command ends the
  * session (rotationStopped). The session lock is kept: it goes stale when the session ends and the fresh session's digest
  * takes it over. True when it was marked.
  */
@@ -147,17 +150,17 @@ export function stopForRotation(env: NodeJS.ProcessEnv): boolean {
   return true;
 }
 
-/** This session (its amigo command's token in env) is marked stopped for a rotation and is about to be ended. */
+/** This session (its mate command's token in env) is marked stopped for a rotation and is about to be ended. */
 export const stoppingForRotation = (env: NodeJS.ProcessEnv): boolean => Boolean(env[LAUNCHER_ENV]) && rotationStopped(env, env[LAUNCHER_ENV]!);
 
-/** The session this amigo command started has reached the turn end of its rotation: the command ends it now. */
+/** The session this mate command started has reached the turn end of its rotation: the command ends it now. */
 export const rotationStopped = (env: NodeJS.ProcessEnv, launcher: string): boolean => {
   const r = readRotation(env);
   return r?.launcher === launcher && Boolean(r.stoppedAt);
 };
 
 /**
- * After the session this amigo command started has exited: true when it was stopped for a rotation, so the command starts a
+ * After the session this mate command started has exited: true when it was stopped for a rotation, so the command starts a
  * fresh one. Its record is consumed either way; another command's record is left alone.
  */
 export function takeRotation(env: NodeJS.ProcessEnv, launcher: string): boolean {
@@ -167,7 +170,7 @@ export function takeRotation(env: NodeJS.ProcessEnv, launcher: string): boolean 
   return Boolean(r.stoppedAt);
 }
 
-/** Before an amigo command starts a session: drop a record whose amigo command is gone (it died before it could restart). */
+/** Before an mate command starts a session: drop a record whose mate command is gone (it died before it could restart). */
 export function clearOrphanRotation(env: NodeJS.ProcessEnv): void {
   const r = readRotation(env);
   if (!r) return;
@@ -177,4 +180,4 @@ export function clearOrphanRotation(env: NodeJS.ProcessEnv): void {
 
 /** The briefing for the session that follows a rotation. */
 export const ROTATED_NOTE =
-  'This session follows a context rotation: the previous amigo session filed what it knew and restarted to free context. Nothing changed for the Boss; do not repeat the previous session\'s reports. Open with one line that amigo restarted fresh, plus only what needs his action.';
+  'This session follows a context rotation: the previous mate session filed what it knew and restarted to free context. Nothing changed for the user; do not repeat the previous session\'s reports. Open with one line that mate restarted fresh, plus only what needs their action.';

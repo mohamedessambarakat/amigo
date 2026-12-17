@@ -7,7 +7,7 @@ import { getTask, runnerAlive } from '../src/tasks.ts';
 import { branchOf, cleanup, cli, cloneOf, fakeAgent, git, idFrom, makeHome, makeRepo, releaseHeld, tmpDir, waitFor, waitForTabExit } from './helpers.ts';
 
 describe('end to end with a fake agent', () => {
-  it('local-only build: spawn, question, inbox message, relaunch, review, merge on the Boss word, landed cleanup', async () => {
+  it('local-only build: spawn, question, inbox message, relaunch, review, merge on the user word, landed cleanup', async () => {
     const { dir, env } = makeHome();
     try {
       const repo = makeRepo(join(dir, 'my app'));
@@ -37,7 +37,7 @@ describe('end to end with a fake agent', () => {
       assert.match(sent.out, /Recorded for/);
       assert.match(sent.out, /Did not ring/);
       const inboxDir = join(home(env), 'state', 'tasks', id, 'inbox');
-      assert.match(readFileSync(join(inboxDir, '001.msg'), 'utf8'), /^schema=amigo-task-inbox\.v1\n[\s\S]*\n--\nuse blue\n$/);
+      assert.match(readFileSync(join(inboxDir, '001.msg'), 'utf8'), /^schema=mate-task-inbox\.v1\n[\s\S]*\n--\nuse blue\n$/);
       assert.match(cli(env, ['status', id]).out, /inbox:\s+1 message not acknowledged \(oldest 001\.msg\)/);
       assert.equal(getTask(id, env)?.status, 'question', 'send does not restart anything');
 
@@ -65,8 +65,8 @@ describe('end to end with a fake agent', () => {
 
       const notYolo = cli(env, ['merge', id]);
       assert.equal(notYolo.code, 1);
-      assert.match(notYolo.err, /merges only when the Boss says "merge it"/);
-      const merged = cli(env, ['merge', id, '--boss']);
+      assert.match(notYolo.err, /merges only when the user says "merge it"/);
+      const merged = cli(env, ['merge', id, '--approved']);
       assert.equal(merged.code, 0, merged.err);
       assert.match(merged.out, /merged feat\/write-the-file into local main/);
       assert.match(merged.out, /Landed: .* is in the local main/);
@@ -76,7 +76,7 @@ describe('end to end with a fake agent', () => {
       assert.equal(git(wt, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'HEAD', 'the worktree went back to the pool, off the branch');
       const after = getTask(id, env)!;
       assert.equal(after.status, 'closed');
-      assert.equal(after.merge?.authority, 'boss');
+      assert.equal(after.merge?.authority, 'user');
       assert.equal(git(repo, 'branch', '--list', branchOf(env, id)).trim(), '', 'nothing was pushed to the source');
     } finally {
       cleanup(dir);
@@ -136,7 +136,7 @@ describe('end to end with a fake agent', () => {
       assert.equal(t.status, 'blocked');
       assert.match(t.summary ?? '', /done refused: your HEAD \w+ is not your branch feat\/wander/);
       assert.equal(t.localDoneHead, undefined, 'no ready head was latched');
-      assert.match(cli(env, ['merge', id, '--boss']).err, /has no accepted done head/);
+      assert.match(cli(env, ['merge', id, '--approved']).err, /has no accepted done head/);
       assert.ok(existsSync(join(t.worktree as string, 'member-output.txt')), 'the work is still there');
       assert.match(cli(env, ['close', id]).err, /has not landed/);
     } finally {
@@ -144,13 +144,13 @@ describe('end to end with a fake agent', () => {
     }
   });
 
-  it('crew members cannot manage tasks; amigo brief carries the agent and the briefing', async () => {
+  it('crew members cannot manage tasks; mate brief carries the agent and the briefing', async () => {
     const { dir, env } = makeHome();
     try {
       cli(env, ['add', makeRepo(join(dir, 'p'))]);
       const id = idFrom(cli({ ...env, CLI_PATH: cliPath }, ['spawn', '--project', 'p'], 'Title: sneaky\nMODE:manage').out);
       const summary = (await waitFor(id, env, ['done'])).summary ?? '';
-      assert.match(summary, /manage exit 1: amigo: You are running inside crew member/);
+      assert.match(summary, /manage exit 1: mate: You are running inside crew member/);
       assert.match(summary, /inbox exit 1/);
       const brief = cli(env, ['brief', '--agent', 'fake']);
       assert.equal(brief.code, 0, brief.err);
@@ -170,7 +170,7 @@ describe('end to end with a fake agent', () => {
       assert.equal(r.code, 0, r.err);
       assert.match(r.out, /DRY RUN[\s\S]*leased from treehouse, on new branch feat\/try \(from origin's tip\)[\s\S]*fake-agent\.mjs/);
       assert.ok(!existsSync(join(home(env), 'state', 'tasks')) || readdirSync(join(home(env), 'state', 'tasks')).length === 0);
-      assert.match(cli(env, ['--dry-run']).out, /would start amigo \(fake\)/);
+      assert.match(cli(env, ['--dry-run']).out, /would start mate \(fake\)/);
 
       assert.match(cli(env, ['spawn', '--project', 'repo', '--type', 'fix', '--dry-run'], 'Title: Fix sidebar alignment').out, /on new branch fix\/sidebar-alignment /);
       // A taken name, locally or on origin, gets the next free suffix.
@@ -192,9 +192,9 @@ describe('end to end with a fake agent', () => {
     }
   });
 
-  it('runs from inside a crew member: AMIGO_* in the parent environment do not leak into a test', async () => {
+  it('runs from inside a crew member: MATE_* in the parent environment do not leak into a test', async () => {
     const outside = tmpDir();
-    const member = { AMIGO_TASK: 'x-1', AMIGO_HOME: join(outside, 'member-home'), AMIGO_TERMINAL: 'herdr-app', AMIGO_FREE_MB: '1' };
+    const member = { MATE_TASK: 'x-1', MATE_HOME: join(outside, 'member-home'), MATE_TERMINAL: 'herdr-app', MATE_FREE_MB: '1' };
     const saved = Object.fromEntries(Object.keys(member).map((k) => [k, process.env[k]]));
     Object.assign(process.env, member);
     const { dir, env } = makeHome();
@@ -203,13 +203,13 @@ describe('end to end with a fake agent', () => {
       else process.env[k] = v;
     }
     try {
-      assert.equal(env.AMIGO_TASK, undefined);
-      assert.equal(env.AMIGO_TERMINAL, 'test');
+      assert.equal(env.MATE_TASK, undefined);
+      assert.equal(env.MATE_TERMINAL, 'test');
       assert.equal(cli(env, ['add', makeRepo(join(dir, 'p'))]).code, 0);
       const r = cli(env, ['spawn', '--project', 'p'], 'Title: inside');
       assert.equal(r.code, 0, r.err);
       await waitFor(idFrom(r.out), env, ['done']);
-      assert.ok(!existsSync(member.AMIGO_HOME), "the crew member's home is never touched");
+      assert.ok(!existsSync(member.MATE_HOME), "the crew member's home is never touched");
     } finally {
       cleanup(dir);
       cleanup(outside);
@@ -219,7 +219,7 @@ describe('end to end with a fake agent', () => {
   it('first run creates the home folder and says what to do next', () => {
     const { dir, env } = makeHome();
     try {
-      const fresh = { ...env, AMIGO_HOME: join(dir, 'fresh') };
+      const fresh = { ...env, MATE_HOME: join(dir, 'fresh') };
       const help = cli(fresh, ['help']);
       assert.match(help.out, /No agent configured yet/);
       assert.ok(!existsSync(join(dir, 'fresh')), 'help never creates the data folder: that could pre-empt the one-time migration');
@@ -228,7 +228,7 @@ describe('end to end with a fake agent', () => {
       assert.ok(existsSync(join(dir, 'fresh', 'config', 'config.json')) && existsSync(join(dir, 'fresh', 'data', 'projects.json')));
       assert.match(cli(fresh, ['spawn', '--project', 'x'], 'Title: t').err, /No agent configured yet/);
 
-      const untouched = { ...env, AMIGO_HOME: join(dir, 'never'), HOME: join(dir, 'user'), USERPROFILE: join(dir, 'user') };
+      const untouched = { ...env, MATE_HOME: join(dir, 'never'), HOME: join(dir, 'user'), USERPROFILE: join(dir, 'user') };
       assert.match(cli(untouched, ['install-skill', '--remove']).out, /Nothing to remove/);
       assert.ok(!existsSync(join(dir, 'never')), 'removing skills never creates the data folder');
     } finally {
@@ -236,17 +236,17 @@ describe('end to end with a fake agent', () => {
     }
   });
 
-  it('bare amigo starts the session with the briefing in its prompt', () => {
+  it('bare mate starts the session with the briefing in its prompt', () => {
     const { dir, env } = makeHome();
     try {
       // A stand-in Claude Code that exits at once: the briefing goes into the prompt file it is started with.
       const win = process.platform === 'win32';
       const claude = join(dir, win ? 'claude.cmd' : 'claude');
       writeFileSync(claude, win ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-      writeFileSync(join(home(env), 'config', 'config.json'), JSON.stringify({ agents: { fake: { amigo: [claude, '{prompt}'], member: [process.execPath, fakeAgent, '{prompt}'] } } }));
+      writeFileSync(join(home(env), 'config', 'config.json'), JSON.stringify({ agents: { fake: { lead: [claude, '{prompt}'], member: [process.execPath, fakeAgent, '{prompt}'] } } }));
       const r = cli(env, []);
       assert.equal(r.code, 0, r.err);
-      const prompt = readFileSync(join(home(env), 'state', 'amigo-prompt.md'), 'utf8');
+      const prompt = readFileSync(join(home(env), 'state', 'mate-prompt.md'), 'utf8');
       assert.match(prompt, /0 projects registered\.\nNothing finished, nothing waiting on you, nothing open\./);
     } finally {
       cleanup(dir);
@@ -278,14 +278,14 @@ describe('end to end with a fake agent', () => {
     writeFileSync(join(home(env), 'config', 'config.json'), JSON.stringify({ agents: { claude: { member: [shim, '{prompt}'] } }, memberContextTokens: 250_000 }));
     try {
       cli(env, ['add', makeRepo(join(dir, 'p'))]);
-      // spawn runs in amigo's shell, which carries amigo session's variables.
+      // spawn runs in mate's shell, which carries mate session's variables.
       const id = idFrom(cli({ ...env, CLAUDE_CODE_SESSION_ID: 'head-session', CLAUDECODE: '1' }, ['spawn', '--project', 'p'], 'Title: resume').out);
       const t = await waitFor(id, env, ['failed', 'done']);
       assert.equal(t.status, 'failed');
       assert.match(t.summary ?? '', /^The session ended in the middle of a turn \(exit 1\): No conversation found with session ID: [0-9a-f-]{36}$/);
       const log = readFileSync(join(home(env), 'state', 'tasks', id, 'output.log'), 'utf8');
       assert.match(log, /No conversation found with session ID/);
-      assert.doesNotMatch(log, /inherited/, 'the crew member does not inherit amigo session');
+      assert.doesNotMatch(log, /inherited/, 'the crew member does not inherit mate session');
       const settings = JSON.parse(readFileSync(join(home(env), 'state', 'tasks', id, 'claude-settings.json'), 'utf8'));
       assert.equal(settings.autoCompactWindow, 250_000, "its context window is config.json's memberContextTokens");
     } finally {
@@ -314,10 +314,10 @@ describe('interactive crew members of other agents', () => {
       assert.equal(t.summary, 'screen is up');
       assert.equal(t.sessionStarted, true);
       const session = readFileSync(join(t.cwd, 'session.txt'), 'utf8');
-      assert.match(session, /^notes=true$/m, 'its prompt says only the report command reaches amigo');
+      assert.match(session, /^notes=true$/m, 'its prompt says only the report command reaches mate');
       assert.doesNotMatch(session, /^stdout=pipe$/m, "its screen is the tab's own, not a pipe into output.log");
       const log = readFileSync(join(home(env), 'state', 'tasks', id, 'output.log'), 'utf8');
-      assert.match(log, /=== amigo: run 1 \(interactive session in its tab/);
+      assert.match(log, /=== mate: run 1 \(interactive session in its tab/);
       assert.match(log, /fake interactive stderr/, 'stderr is kept in output.log');
       assert.doesNotMatch(log, /fake interactive screen/);
       assert.equal(runnerAlive(id, env), true, 'the session stays open after reporting');
@@ -329,8 +329,8 @@ describe('interactive crew members of other agents', () => {
       assert.match(exited.out, /Stopped .*'s agent/);
       await waitForTabExit(id, env);
       const stopped = getTask(id, env)!;
-      assert.equal(stopped.status, 'blocked', 'a stop by amigo is not a crash');
-      assert.match(stopped.summary ?? '', /Stopped by amigo \(control exit\)/);
+      assert.equal(stopped.status, 'blocked', 'a stop by mate is not a crash');
+      assert.match(stopped.summary ?? '', /Stopped by mate \(control exit\)/);
       const closed = cli(env, ['close', id]);
       assert.equal(closed.code, 0, closed.err);
       assert.equal(getTask(id, env)!.status, 'closed');

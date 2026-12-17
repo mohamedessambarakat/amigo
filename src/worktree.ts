@@ -9,11 +9,11 @@ import { run, safeGitEnv, type RunResult } from './proc.ts';
 const TOOL_TIMEOUT_MS = 5 * 60_000;
 
 /**
- * treehouse: AMIGO_TREEHOUSE (another program, for tests), else `treehouse` on PATH, else where its installer puts it on Windows
+ * treehouse: MATE_TREEHOUSE (another program, for tests), else `treehouse` on PATH, else where its installer puts it on Windows
  * (%LOCALAPPDATA%\treehouse\treehouse.exe): a shell opened before the install does not see the PATH change.
  */
 export function treehousePath(env: NodeJS.ProcessEnv): string | null {
-  if (env.AMIGO_TREEHOUSE) return resolveExecutable(env.AMIGO_TREEHOUSE, env);
+  if (env.MATE_TREEHOUSE) return resolveExecutable(env.MATE_TREEHOUSE, env);
   const onPath = resolveExecutable('treehouse', env);
   if (onPath) return onPath;
   if (process.platform === 'win32' && env.LOCALAPPDATA) {
@@ -28,8 +28,8 @@ export const poolRoot = (env: NodeJS.ProcessEnv): string => env.TREEHOUSE_ROOT |
 
 function runTreehouse(args: string[], cwd: string, env: NodeJS.ProcessEnv): RunResult {
   const file = treehousePath(env);
-  if (!file) throw new Error('treehouse is not installed: amigo takes every worktree from its pool. Install it from https://github.com/kunchenguid/treehouse, then try again.');
-  // treehouse runs git in the pool's worktrees, whose shared config a crew member can write: its git carries amigo's safe config too.
+  if (!file) throw new Error('treehouse is not installed: mate takes every worktree from its pool. Install it from https://github.com/kunchenguid/treehouse, then try again.');
+  // treehouse runs git in the pool's worktrees, whose shared config a crew member can write: its git carries mate's safe config too.
   const toolEnv = safeGitEnv({ ...env, TREEHOUSE_ROOT: poolRoot(env) });
   const r = spawnSyncShim(file, args, { cwd, env: toolEnv, encoding: 'utf8', windowsHide: true, timeout: TOOL_TIMEOUT_MS });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', error: r.error };
@@ -54,7 +54,7 @@ export function leasedPath(stdout: string): string | null {
 
 /**
  * Why `path` is not an isolated worktree of the clone, or null when it is. Isolated means: a
- * real folder that is its own worktree root, not the clone itself, whose git dir is not the clone's common git dir. amigo checks
+ * real folder that is its own worktree root, not the clone itself, whose git dir is not the clone's common git dir. mate checks
  * it from the clone's own records (a worktree git dir under <common>/worktrees naming <path>/.git), never trusting <path>/.git.
  */
 export function isolationProblem(clone: string, path: string): string | null {
@@ -83,7 +83,7 @@ export interface Leased {
  * A worktree for a build: lease one from treehouse's pool for the task, prove it is isolated from the clone, require it clean, then
  * start it from origin's tip (or from `from`, a commit the clone has, for a task that follows another), never from the clone's
  * checkout, and create the task's branch there. Refuses rather than launching from a stale or unknown base. A slot that is dirty or
- * not isolated stays leased, named in the error, for the Boss to inspect; any other failure returns it to the pool.
+ * not isolated stays leased, named in the error, for the user to inspect; any other failure returns it to the pool.
  */
 export function leaseWorktree(clone: string, taskId: string, branch: string, env: NodeJS.ProcessEnv, from?: string): Leased {
   assertConfigSafe(['-C', clone], clone, clone, env);
@@ -120,7 +120,7 @@ export function leaseWorktree(clone: string, taskId: string, branch: string, env
         const head = wt(['ls-remote', '--symref', source, 'HEAD'], TOOL_TIMEOUT_MS);
         if (head.status !== 0) throw fail("Could not resolve origin's current default branch", head);
         def = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(head.stdout)?.[1] ?? '';
-        // origin/HEAD is what the rest of amigo reads the default branch from.
+        // origin/HEAD is what the rest of mate reads the default branch from.
         if (def) wt(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${def}`]);
       } else {
         const head = wt(['remote', 'set-head', 'origin', '--auto'], TOOL_TIMEOUT_MS);

@@ -5,7 +5,7 @@ import { home, lockPath, stateDir } from './paths.ts';
 import { run } from './proc.ts';
 
 /**
- * One controlling amigo per home (ported from fm-lock / fm-session-lock-lib). The session that runs the
+ * One controlling mate per home (ported from fm-lock / fm-session-lock-lib). The session that runs the
  * session-start digest takes state/session.lock; every other Claude session on the same home is read-only: it may look
  * (status, inbox, digest) but not spawn, send, close, drain or acknowledge wakes.
  *
@@ -30,13 +30,39 @@ export interface Identity {
 
 export const sessionLockPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'session.lock');
 
-/** This process's Claude session, if it runs inside one: from Claude's own variables, or a hook payload's session id. */
-export function identity(env: NodeJS.ProcessEnv, payloadSession?: string | null): Identity {
-  const pid = Number(env.CLAUDE_PID);
-  return { pid: Number.isInteger(pid) && pid > 0 ? pid : null, session: payloadSession || env.CLAUDE_CODE_SESSION_ID || null };
+/**
+ * Where a Codex lead's session id is kept: Codex names no session in the environment of the commands it runs, so the lead's
+ * SessionStart hook records the id it was given, tagged with the mate command (launcher) that started the session.
+ */
+const leadSessionPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'lead-session.json');
+
+export function recordLeadSession(env: NodeJS.ProcessEnv, session: string | undefined): void {
+  if (!session || !env.MATE_LEAD_PID || env.CLAUDE_PID || !env.MATE_LAUNCHER) return;
+  writeJsonAtomic(leadSessionPath(env), { launcher: env.MATE_LAUNCHER, session });
 }
 
-/** True when this process runs as a command or hook of a Claude session (crew members' sessions excluded by the caller). */
+function leadSession(env: NodeJS.ProcessEnv): string | null {
+  if (!env.MATE_LAUNCHER) return null;
+  try {
+    const r = JSON.parse(readFileSync(leadSessionPath(env), 'utf8')) as { launcher?: string; session?: string };
+    return r.launcher === env.MATE_LAUNCHER && r.session ? r.session : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * This process's lead session, if it runs inside one. Claude Code names its own process (CLAUDE_PID) and session; a Codex lead is
+ * known by the mate command that started it (MATE_LEAD_PID, alive exactly as long as the session) and the id its hook recorded.
+ */
+export function identity(env: NodeJS.ProcessEnv, payloadSession?: string | null): Identity {
+  const claude = Number(env.CLAUDE_PID);
+  const lead = Number(env.MATE_LEAD_PID);
+  const pid = Number.isInteger(claude) && claude > 0 ? claude : !env.MATE_TASK && Number.isInteger(lead) && lead > 0 ? lead : null;
+  return { pid, session: payloadSession || env.CLAUDE_CODE_SESSION_ID || (env.CLAUDE_PID ? null : leadSession(env)) || null };
+}
+
+/** True when this process runs as a command or hook of a lead session (crew members' sessions excluded by the caller). */
 export const inClaudeSession = (me: Identity): boolean => me.pid !== null || me.session !== null;
 
 /**
@@ -121,7 +147,7 @@ export const describeHolder = (l: SessionLock): string => `pid ${l.pid}${l.sessi
 
 /**
  * Why this process may not run a managing command, or null when it may. Only another Claude session is refused while a
- * live session holds the lock: the Boss at a plain terminal is never locked out of his own home.
+ * live session holds the lock: the user at a plain terminal is never locked out of their own home.
  */
 export function controlRefusal(env: NodeJS.ProcessEnv): string | null {
   if (!existsSync(sessionLockPath(env))) return null;
@@ -129,5 +155,5 @@ export function controlRefusal(env: NodeJS.ProcessEnv): string | null {
   if (!inClaudeSession(me)) return null;
   const cur = lockState(env, me);
   if (cur.state !== 'foreign') return null;
-  return `This session is read-only: another amigo session controls ${home(env)} (${describeHolder(cur.lock)}). Work in that session, or close it first; a new session takes over once it is gone.`;
+  return `This session is read-only: another mate session controls ${home(env)} (${describeHolder(cur.lock)}). Work in that session, or close it first; a new session takes over once it is gone.`;
 }

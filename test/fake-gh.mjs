@@ -1,4 +1,4 @@
-// A stand-in for the GitHub CLI, used by the tests. It logs every call (FAKE_GH_LOG) and answers the calls amigo makes.
+// A stand-in for the GitHub CLI, used by the tests. It logs every call (FAKE_GH_LOG) and answers the calls mate makes.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
@@ -64,7 +64,7 @@ if (args[0] === 'pr' && args[1] === 'merge' && prFile) {
   process.exit(0);
 }
 if (args[0] === 'api' && args.some((a) => /\/check-runs$/.test(a))) {
-  // FAKE_GH_CHECK_RUNS: JSON lines {name, app, head_sha}, as amigo's --jq filter prints them; "fail" fails the read.
+  // FAKE_GH_CHECK_RUNS: JSON lines {name, app, head_sha}, as mate's --jq filter prints them; "fail" fails the read.
   if (process.env.FAKE_GH_CHECK_RUNS === 'fail') {
     console.error('gh: Server Error (HTTP 502)');
     process.exit(1);
@@ -72,7 +72,7 @@ if (args[0] === 'api' && args.some((a) => /\/check-runs$/.test(a))) {
   process.stdout.write(process.env.FAKE_GH_CHECK_RUNS ?? '');
   process.exit(0);
 }
-// What a merge would land, for the compare read and each commit read, as amigo's --jq filters print them.
+// What a merge would land, for the compare read and each commit read, as mate's --jq filters print them.
 // FAKE_GH_PR_FILES: JSON lines {filename, status}, the PR's final files; "fail" fails the compare read. Unset: no files.
 // FAKE_GH_PR_COMMITS: a JSON object {sha: [{filename, status}, ...]} in commit order; "fail" fails each commit read. Unset: one
 // commit, the PR's head, holding the final files. FAKE_GH_PR_MERGES: a JSON list of the commit shas that are merge commits.

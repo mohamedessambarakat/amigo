@@ -4,8 +4,8 @@ import { readJson, writeJsonAtomic } from './fsx.ts';
 import { stateDir } from './paths.ts';
 
 /**
- * The away posture, ported as an afk record: one file, state/away.json, written only by `amigo away` in the turn the
- * Boss types /afk or /quiet. Nothing infers the posture from chat. `afk` holds what needs the Boss for his return and narrows
+ * The away posture, ported as an afk record: one file, state/away.json, written only by `mate away` in the turn the
+ * user types /afk or /quiet. Nothing infers the posture from chat. `afk` holds what needs the user for their return and narrows
  * what merge may do; `quiet` is presentation only. Neither ever expands authority. Leaving archives the record.
  */
 
@@ -14,7 +14,7 @@ export const AWAY_MODES: readonly AwayMode[] = ['afk', 'quiet'];
 
 export interface AwayRecord {
   mode: AwayMode;
-  /** The Boss's away words, verbatim; null when he gave none. Never parsed. */
+  /** The user's away words, verbatim; null when they gave none. Never parsed. */
   words: string | null;
   enteredAt: string;
   /** When the words were last replaced (a refresh with new words). */
@@ -36,17 +36,17 @@ export function readAway(env: NodeJS.ProcessEnv = process.env): AwayRecord | nul
   return r;
 }
 
-/** True while the Boss is away (afk): merges narrow to green work under standing authority. */
-export const bossAway = (env: NodeJS.ProcessEnv = process.env): boolean => readAway(env)?.mode === 'afk';
+/** True while the user is away (afk): merges narrow to green work under standing authority. */
+export const userAway = (env: NodeJS.ProcessEnv = process.env): boolean => readAway(env)?.mode === 'afk';
 
 /**
- * Why a merge must wait while the Boss is away, or null. Away never widens authority: waiving a check is attended-only, and a
- * local-only landing waits for his return. Quiet mode changes nothing here.
+ * Why a merge must wait while the user is away, or null. Away never widens authority: waiving a check is attended-only, and a
+ * local-only landing waits for their return. Quiet mode changes nothing here.
  */
 export function awayMergeRefusal(m: { localOnly: boolean; waiving: boolean }, env: NodeJS.ProcessEnv = process.env): string | null {
-  if (!bossAway(env)) return null;
-  if (m.waiving) return 'The Boss is away (afk): waiving a check needs him present. Nothing was merged.';
-  if (m.localOnly) return 'The Boss is away (afk): a local-only landing waits for his return. Nothing was merged.';
+  if (!userAway(env)) return null;
+  if (m.waiving) return 'The user is away (afk): waiving a check needs them present. Nothing was merged.';
+  if (m.localOnly) return 'The user is away (afk): a local-only landing waits for their return. Nothing was merged.';
   return null;
 }
 
@@ -87,12 +87,12 @@ export function leaveAway(env: NodeJS.ProcessEnv = process.env): AwayRecord | nu
   return record;
 }
 
-/** The record in plain lines, for `amigo away`, the digest and the return brief. */
+/** The record in plain lines, for `mate away`, the digest and the return brief. */
 export function describeAway(r: AwayRecord): string {
   const lines = [
     r.mode === 'afk'
-      ? `AWAY (afk) since ${r.enteredAt}: the Boss is away. What needs him waits for his return; his first ordinary message is the return (amigo away return).`
-      : `AWAY (quiet) since ${r.enteredAt}: the Boss is present; batch routine updates. Only /quiet off ends it (amigo away return).`,
+      ? `AWAY (afk) since ${r.enteredAt}: the user is away. What needs them waits for their return; their first ordinary message is the return (mate away return).`
+      : `AWAY (quiet) since ${r.enteredAt}: the user is present; batch routine updates. Only /quiet off ends it (mate away return).`,
   ];
   if (r.expectedReturn) lines.push(`Expected back: ${r.expectedReturn}`);
   lines.push(r.words ? `His words (verbatim):\n${r.words}` : 'His words: none recorded.');

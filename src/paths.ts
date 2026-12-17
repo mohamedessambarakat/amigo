@@ -7,14 +7,14 @@ export const codeRoot: string = resolve(dirname(fileURLToPath(import.meta.url)),
 export const cliPath: string = join(codeRoot, 'src', 'cli.ts');
 
 /**
- * Everything amigo stores: ~/.amigo, or AMIGO_HOME. Split by what each record is:
+ * Everything mate stores: ~/.mate, or MATE_HOME. Split by what each record is:
  *   config/    local choices (agents)
- *   data/      durable records: the project registry, boss.md, learnings.md, backlog.md, <id>/brief.md and <id>/report.md
+ *   data/      durable records: the project registry, learnings.md, backlog.md, <id>/brief.md and <id>/report.md
  *   state/     runtime records: task records, locks, notices, scratch folders, the worktree pool
- *   projects/  amigo's own clones, one per registered project, read-only to amigo except through the guarded sync
+ *   projects/  mate's own clones, one per registered project, read-only to mate except through the guarded sync
  */
 export function home(env: NodeJS.ProcessEnv = process.env): string {
-  return env.AMIGO_HOME ? resolve(env.AMIGO_HOME) : join(os.homedir(), '.amigo');
+  return env.MATE_HOME ? resolve(env.MATE_HOME) : join(os.homedir(), '.mate');
 }
 
 export const configDir = (env: NodeJS.ProcessEnv = process.env): string => join(home(env), 'config');
@@ -25,16 +25,16 @@ export const projectsDir = (env: NodeJS.ProcessEnv = process.env): string => joi
 export const configPath = (env: NodeJS.ProcessEnv = process.env): string => join(configDir(env), 'config.json');
 /** The project registry: each project's clone source and standing delivery posture (see config.ts). */
 export const projectsPath = (env: NodeJS.ProcessEnv = process.env): string => join(dataDir(env), 'projects.json');
-/** The Boss's preferences and working style. */
-export const bossPath = (env: NodeJS.ProcessEnv = process.env): string => join(dataDir(env), 'boss.md');
-/** Operational facts and gotchas amigo learned. */
+/** Where the user's preferences were kept before they moved to the user's own memory (config memoryDir): read until it is gone. */
+export const legacyBossPath = (env: NodeJS.ProcessEnv = process.env): string => join(dataDir(env), 'boss.md');
+/** Operational facts and gotchas mate learned. */
 export const learningsPath = (env: NodeJS.ProcessEnv = process.env): string => join(dataDir(env), 'learnings.md');
 /** The task queue, kept by tasks-axi. */
 export const backlogPath = (env: NodeJS.ProcessEnv = process.env): string => join(dataDir(env), 'backlog.md');
 /** A task's durable records: its brief, and a survey's report. They outlive the task's runtime record. */
 export const taskDataDir = (id: string, env: NodeJS.ProcessEnv = process.env): string => join(dataDir(env), id);
 
-/** Where amigo's clone of a project lives. */
+/** Where mate's clone of a project lives. */
 export const clonePath = (name: string, env: NodeJS.ProcessEnv = process.env): string => join(projectsDir(env), name);
 
 export const tasksDir = (env: NodeJS.ProcessEnv = process.env): string => join(stateDir(env), 'tasks');
@@ -46,5 +46,5 @@ export const lockPath = (name: string, env: NodeJS.ProcessEnv = process.env): st
 export const scratchDir = (id: string, env: NodeJS.ProcessEnv = process.env): string => join(stateDir(env), 'scratch', id);
 /** Results that are not crew members' (the briefing's live checks): inbox prints them once. */
 export const noticesPath = (env: NodeJS.ProcessEnv = process.env): string => join(stateDir(env), 'notices.json');
-/** Where amigo writes the briefs and messages it drafts. */
+/** Where mate writes the briefs and messages it drafts. */
 export const draftsDir = (env: NodeJS.ProcessEnv = process.env): string => join(stateDir(env), 'drafts');

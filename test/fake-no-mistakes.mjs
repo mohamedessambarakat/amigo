@@ -11,16 +11,16 @@
 // (a branch_sync with its own id, branch and head_sha), which is not the run's. Without FAKE_NM_RUN it fails.
 // The run is a real passed one, with the steps table no-mistakes prints: every step completed. FAKE_NM_REVIEW=<status> sets the review step's status (skipped, failed, running),
 // FAKE_NM_STEP_<NAME>=<status> any other step's (FAKE_NM_STEP_PUSH=running; `none` leaves its row out), FAKE_NM_RUN_STATUS the run's status (default completed; `none` leaves the line out), FAKE_NM_OUTCOME the closing `outcome:` line
-// (default passed; `none` leaves it out), FAKE_NM_HEAD another head_sha, and FAKE_NM_STEPS=none leaves the steps table out (output in a shape amigo cannot read).
+// (default passed; `none` leaves it out), FAKE_NM_HEAD another head_sha, and FAKE_NM_STEPS=none leaves the steps table out (output in a shape mate cannot read).
 // FAKE_NM_NEWER=1 adds a newer run (id 01FAKENEWER) of the same branch at the same head_sha that failed and has no PR; FAKE_NM_ID_MISMATCH=1 makes `--run <id>` answer with another run's block first.
 // `daemon start` turns the state to up, after FAKE_NM_START_DELAY_MS (FAKE_NM_START_FAILS: it fails instead). Every call is logged
-// to FAKE_NM_LOG with NM_HOME and the names of any amigo or Claude Code variables it was given.
+// to FAKE_NM_LOG with NM_HOME and the names of any mate or Claude Code variables it was given.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 const stateFile = process.env.FAKE_NM_STATE;
-if (process.env.FAKE_NM_LOG) appendFileSync(process.env.FAKE_NM_LOG, `${JSON.stringify({ args, nmHome: process.env.NM_HOME ?? null, leaked: Object.keys(process.env).filter((k) => /^(AMIGO_|CLAUDE)/i.test(k)) })}\n`);
+if (process.env.FAKE_NM_LOG) appendFileSync(process.env.FAKE_NM_LOG, `${JSON.stringify({ args, nmHome: process.env.NM_HOME ?? null, leaked: Object.keys(process.env).filter((k) => /^(MATE_|CLAUDE)/i.test(k)) })}\n`);
 const state = () => readFileSync(stateFile, 'utf8').trim();
 
 if (args[0] === 'axi' && args[1] === 'status') {

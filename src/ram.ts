@@ -10,9 +10,9 @@ export function parseVmStat(out: string): number | null {
   return Math.floor((total * size) / 1024 / 1024);
 }
 
-/** Free memory in MB. AMIGO_FREE_MB overrides the measurement. */
+/** Free memory in MB. MATE_FREE_MB overrides the measurement. */
 export function freeMemMb(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): number {
-  if (env.AMIGO_FREE_MB !== undefined && env.AMIGO_FREE_MB !== '') return Number(env.AMIGO_FREE_MB);
+  if (env.MATE_FREE_MB !== undefined && env.MATE_FREE_MB !== '') return Number(env.MATE_FREE_MB);
   if (platform === 'darwin') {
     const r = run('vm_stat', []);
     const mb = r.status === 0 ? parseVmStat(r.stdout) : null;
