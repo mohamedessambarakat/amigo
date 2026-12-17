@@ -8,7 +8,7 @@ Each task is a **build** (it changes a project) or a **survey** (it produces a w
 
 mate itself, the **lead**, runs on Claude Code or Codex inside the herdr desktop app; crew members can run on any supported agent CLI. It is a small Node.js tool with no runtime dependencies and works natively on Windows, Linux and macOS. (mate was called amigo before; see [Upgrading](#upgrading).)
 
-Made by [essam](https://essam.pro). Workflow ported from firstmate by Kun Chen (MIT).
+Made by [essam](https://essam.pro).
 
 ```
 you ──▶ mate ──spawn──▶ crew member 1 (build: worktree, branch fix/<title>, PR)
@@ -342,7 +342,3 @@ Tests run the real CLI against a fake agent (`test/fake-agent.mjs`), a fake GitH
 | `skills/` | mate's agent-only playbooks (`agent/`) and your slash commands (`user/`) |
 | `test/` | Unit tests, end-to-end tests and the fakes |
 | `docs/` | Images for this README, plans (`docs/plans/`) and research (`docs/research/`) |
-
-## License
-
-MIT. Workflow ported from firstmate by Kun Chen (MIT); both notices are in [LICENSE](LICENSE).
