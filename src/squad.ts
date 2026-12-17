@@ -69,6 +69,7 @@ import { laneAdmission, projectCapacityProblem, readVitals, type Vitals } from '
 import { claudeProfileArgs, resolveDispatch } from './dispatch.ts';
 import { tendDaemon } from './nmdaemon.ts';
 import { kindOf, reportPath, surveyContract, surveyGitEnv, TASK_KINDS } from './survey.ts';
+import { loadRole, roleFor, roleSection } from './roles.ts';
 import type { TaskKind } from './tasks.ts';
 
 const readPrompt = (name: string): string => readFileSync(join(codeRoot, 'prompts', name), 'utf8').trim();
@@ -127,6 +128,12 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
     parts.push(
       `## You are a reviewer\n\nYou check the work of task ${t.reviewOf} in this folder. Read, run and report only: do not edit, commit, stage, reset or delete anything. Check the brief's criteria, then the blast radius: what the change could break outside its own diff, each risk with a real file:line ("searched, nothing found" is an answer; never invent a caller). Prove the fact its safety rests on by running real code, such as a small script or test that fails loudly if you are wrong; if you could not, say **unproven**. Never run anything against live data or production services. End with STATUS: done - PASS - <findings> only if every Done-when criterion holds and no risk is left unproven, otherwise STATUS: done - FAIL - <findings>. The verdict must be the first word after the dash.`,
     );
+  }
+  const role = roleFor(t, env);
+  if (role) {
+    parts.push(role);
+    // A role's instructions may say to fix or change things; a reviewer or a survey changes nothing whatever its role.
+    if (t.reviewOf || kindOf(t) === 'survey') parts.push('Your role is a lens for this task, not a licence to change the project: where it says to fix or change something, report what you would change instead.');
   }
   parts.push(`## Project notes (hard rules)\n\n${notes?.trim() || 'None.'}`);
   parts.push(`## Brief\n\n${brief.trim()}`);
@@ -229,6 +236,8 @@ export interface SpawnInput {
   task?: string;
   /** simple, normal, hard or premium: config.json says which agent, model and effort that is (see dispatch.ts). */
   category?: string;
+  /** The crew member's role (see roles.ts); a reviewer is one unless this names another. Its category is the default. */
+  role?: string;
   /** The user's own choice of model and effort, over the category's. */
   model?: string;
   effort?: string;
@@ -307,7 +316,10 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   if (input.kind !== undefined && !TASK_KINDS.includes(input.kind)) throw new Error(`Unknown task kind "${input.kind}": build or survey`);
   if (input.review && (input.kind || input.task)) throw new Error('--review is a reviewer of another task: it takes no --survey or --task');
   const config = loadConfig(env);
-  const dispatched = resolveDispatch(input, config, {
+  const role = input.role !== undefined || input.review ? loadRole(input.role ?? 'reviewer', env) : null;
+  // The role's category applies only when the lead chose nothing of the profile itself, and config.json has categories.
+  const ownProfile = input.category !== undefined || input.agent !== undefined || input.model !== undefined || !config.categories;
+  const dispatched = resolveDispatch(role?.category && !ownProfile ? { ...input, category: role.category } : input, config, {
     headroom: (a) => headroom(usageFor(agentKind(config.agents[a]), env)),
     running: (a) => listTasks(env).filter((t) => t.agent === a && (t.status === 'running' || t.status === 'queued')).length,
   });
@@ -414,6 +426,11 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
         delete task.mode;
       }
     }
+    if (role) {
+      task.role = role.name;
+      // A snapshot, used when the role file is later removed or broken, so the crew member can still start again.
+      task.roleText = roleSection(role.name, task.scratch ? undefined : task.project, env);
+    }
     if (dispatched.category) task.category = dispatched.category;
     if (dispatched.model) task.model = dispatched.model;
     if (dispatched.effort) task.effort = dispatched.effort;
@@ -424,7 +441,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
     const where = task.leased
       ? `a worktree of ${machine ? `${project?.name} leased on ${machine}` : `${task.repo} leased from treehouse`}, on new branch ${task.branch} (from ${task.after ? `${task.after}'s commit, once it is closed with one` : "origin's tip"})`
       : `${task.cwd} (${task.scratch && !task.reviewOf ? 'scratch folder, not git' : 'in place'}${task.reviewOf ? `, reviewing ${task.reviewOf}` : ''})`;
-    const profile = [task.category ?? '', task.model ? `model ${task.model}` : '', task.effort ? `effort ${task.effort}` : ''].filter(Boolean).join(', ');
+    const profile = [task.role ? `role ${task.role}` : '', task.category ?? '', task.model ? `model ${task.model}` : '', task.effort ? `effort ${task.effort}` : ''].filter(Boolean).join(', ');
     const shape = task.kind === 'survey' ? [`kind:    survey: writes ${task.report}, never pushes`] : [];
     text = [
       `task:    ${id}  "${title}"`,

@@ -98,6 +98,8 @@ mate spawn --project app --on my-mac --type fix < brief.md                  # or
 
 **Choosing the crew.** `mate dispatch` lists the categories (simple, normal, hard, premium), the models each gives, and how much usage each agent has left. mate judges the category, then the model whose `bestFor` note fits. When several models fit equally, mate names only the category (`spawn --category <name>`, no `--agent` or `--model`) and the spawn picks the model whose agent has the most usage left: Codex's from its own session logs, Claude Code's from the status line mate wraps (your own status line still runs). An agent that is nearly out is passed over while another can take the work. When a reading is missing, work is spread by how many crew members each agent already runs. Your explicit choice ("use Codex", "do it as premium") always wins.
 
+**Roles.** A role is a kind of crew member: `designer`, `frontend`, `backend`, `debugger`, `tester`, `reviewer`, `security`, `devops` and `researcher` are built in (`roles/<name>.md`: a description, a default category, the skills to load, a few lines of instructions). `spawn --role designer` puts the role's instructions and notes into the crew member's prompt and, when you named no category, agent or model, uses the role's category. A reviewer (`spawn --review`) is the `reviewer` role, so `hard` by default, unless `--role` names another; whatever its role, a reviewer or a survey changes nothing. A role file removed or broken later never stops a crew member from starting again: it keeps the role as it was at spawn. Add or replace a role with a file of the same shape in `~/.mate/roles/`. Role notes are what earlier crew members of a role taught mate, one line each: `~/.mate/data/roles/<role>/_general.md` for every project and `<project>.md` for one, curated by mate through `/remember`. Each notes file counts up to 1.5 KB in a prompt (about 30 lines); the digest flags one over it. A big job is several crew members of one role in parallel, each on its own slice; there are no standing specialist sessions.
+
 **Builds and delivery.** A build's brief (`data/<id>/brief.md`) is your intent and mate's spec, wrapped by code in an isolation check, the rules, the status protocol, the steering inbox and the definition of done of the project's mode, which opens with a fixed `Delivery contract: mode=<mode>` line; spawn refuses a brief whose mode disagrees with the registry. `no-mistakes`: the crew member commits, reports a first done (the handoff), then on `mate send <id> --validate` runs the pipeline, which pushes and opens the pull request, and reports `done: PR <url> checks green`. `direct-PR`: it pushes and opens a ready pull request and reports `done: PR <url>`. `local-only`: it commits on its branch and reports `done: ready in branch <branch>`. A done line is gated in code: a pull request line counts only when the head is pushed and the worktree is clean, a local-only line only when the head is the branch itself.
 
 **Surveys.** `spawn --survey` writes `~/.mate/data/<id>/report.md` and never pushes (every push from its session is refused). Its worktree is a laboratory, thrown away at cleanup. `close` refuses a survey until its report exists and its open questions for you are held in the backlog and attested (`mate complete`).
@@ -142,8 +144,10 @@ mate: your right hand. Runs the crew.
                                                     brief is "## Intent" and "## mate spec"; mate adds the rules and the definition of done.
                                                     A build needs --type feat|fix|refactor|docs|style|test|chore|perf|build|ci: its
                                                     branch is <type>/<title words>, as fix/sidebar-alignment
-            [--category simple|normal|hard|premium] [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--approved-max]
+            [--category simple|normal|hard|premium] [--role <name>] [--survey] [--task <backlog id>] [--model <m>] [--effort low|medium|high|xhigh|max] [--approved-max]
                                                     --category takes agent, model and effort from config.json (--agent or --model picks another of its models);
+                                                    --role gives the crew member a role's instructions and notes, and its category when none is named
+                                                    (mate dispatch lists the roles; a reviewer is one by default);
                                                     a survey writes data/<id>/report.md and never pushes; --task dispatches a backlog item;
                                                     --on runs a direct-PR build on another machine (not with --survey, --review, --scratch or --after)
   mate status [<id>]                               tasks by station, or one in detail (status, inbox, PR, uncommitted files)
@@ -339,6 +343,7 @@ Tests run the real CLI against a fake agent (`test/fake-agent.mjs`), a fake GitH
 |---|---|
 | `src/` | The CLI: commands, agent launching, task state, delivery, merge, supervision, git worktrees, skill files |
 | `prompts/` | The instructions given to mate (`mate.md`) and to every crew member (`member.md`) |
+| `roles/` | The built-in roles a crew member can be spawned as (`spawn --role`) |
 | `skills/` | mate's agent-only playbooks (`agent/`) and your slash commands (`user/`) |
 | `test/` | Unit tests, end-to-end tests and the fakes |
 | `docs/` | Images for this README, plans (`docs/plans/`) and research (`docs/research/`) |

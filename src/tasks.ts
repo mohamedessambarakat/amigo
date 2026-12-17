@@ -140,6 +140,11 @@ export interface Task {
   report?: string;
   /** The category it was dispatched as (see dispatch.ts). */
   category?: string;
+  /** The role it was spawned as (see roles.ts): its instructions and notes go into the prompt. */
+  role?: string;
+  /** The role section as rendered at spawn (and, on a remote machine, as the PC sent it: the role notes live on the PC). Used when
+   * the role cannot be rendered fresh here. */
+  roleText?: string;
   /** The model and effort it was dispatched with; passed to a Claude Code crew member, recorded for other agents. */
   model?: string;
   effort?: string;

@@ -9,6 +9,7 @@ import { ghPath, runGh } from './github.ts';
 import { BEAT_MS, beginNotice, finishNotice, touchNotice } from './notices.ts';
 import { tangleBranch } from './projects.ts';
 import { cliPath, home, learningsPath, legacyBossPath, stateDir } from './paths.ts';
+import { roleNotesLine } from './roles.ts';
 import { backlogActive, replayPendingCloses } from './backlog.ts';
 import { acquireSessionLock, describeHolder, identity, type Acquired, type Identity } from './session.ts';
 import { syncProjects } from './sync.ts';
@@ -163,6 +164,7 @@ function contextDigest(env: NodeJS.ProcessEnv): string {
     // Before preferences moved to the user's own memory they lived here: shown until /remember moves them and the file is deleted.
     ...(existsSync(legacyBossPath(env)) ? [file('boss.md (old: move what still matters into the user memory with /remember, then delete this file)', legacyBossPath(env), '')] : []),
     file('learnings.md', learningsPath(env), 'nothing learned yet'),
+    roleNotesLine(env),
   ].join('\n');
 }
 
