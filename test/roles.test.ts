@@ -31,7 +31,7 @@ describe('roles', () => {
   it('ships the built-in roles, and a user role of the same name replaces the built-in whole', () => {
     const { dir, env } = makeHome();
     try {
-      assert.deepEqual(listRoles(env).map((r) => r.name), ['backend', 'debugger', 'designer', 'devops', 'frontend', 'researcher', 'reviewer', 'security', 'tester']);
+      assert.deepEqual(listRoles(env).map((r) => r.name), ['backend', 'debugger', 'designer', 'devops', 'enduser', 'frontend', 'researcher', 'reviewer', 'security', 'tester']);
       assert.equal(loadRole('designer', env).category, 'hard');
       assert.deepEqual(loadRole('designer', env).skills, ['design']);
 
@@ -50,7 +50,7 @@ describe('roles', () => {
   it('refuses an unknown role, naming the ones there are, and a role file without a description or category it knows', () => {
     const { dir, env } = makeHome();
     try {
-      assert.throws(() => loadRole('painter', env), /Unknown role "painter"\. Roles: backend, debugger, designer, devops, frontend, researcher, reviewer, security, tester/);
+      assert.throws(() => loadRole('painter', env), /Unknown role "painter"\. Roles: backend, debugger, designer, devops, enduser, frontend, researcher, reviewer, security, tester/);
       mkdirSync(join(homeOf(env), 'roles'), { recursive: true });
       writeFileSync(join(homeOf(env), 'roles', 'odd.md'), '---\ncategory: hard\n---\nBody.\n');
       assert.throws(() => loadRole('odd', env), /needs a description/);
@@ -150,7 +150,7 @@ describe('spawn --role', () => {
       assert.equal(own.code, 0, own.err);
       assert.doesNotMatch(own.out, /hard/, 'the lead chose the agent: no role category');
       const review = memberPrompt({ id: 'r-1', project: 'p', cwd: '/w', followUps: [], reviewOf: 'x-1', role: 'designer' } as unknown as Task, 'Title: review', undefined, undefined, env);
-      assert.match(review, /do not edit, commit[\s\S]*blast radius[\s\S]*\*\*unproven\*\*[\s\S]*## Your role: designer[\s\S]*Your role is a lens for this task/);
+      assert.match(review, /do not edit, commit[\s\S]*The verdict must be the first word[\s\S]*## Your role: designer[\s\S]*Your role is a lens for this task/);
       const build = memberPrompt({ id: 'b-1', project: 'p', cwd: '/w', followUps: [], kind: 'build', role: 'designer' } as unknown as Task, 'Title: build', undefined, undefined, env);
       assert.doesNotMatch(build, /a lens for this task/, 'a build may change things');
     } finally {
@@ -190,3 +190,22 @@ describe('a role that breaks after spawn', () => {
     }
   });
 });
+
+describe('the enduser role', () => {
+  it('is a reviewer judged by its role: no code-review checks, the no-change rule, an evidence folder and the verdict', () => {
+    const { dir, env } = makeHome();
+    try {
+      const prompt = memberPrompt({ id: 'e-1', project: 'p', cwd: '/w', followUps: [], reviewOf: 'b-1', role: 'enduser' } as unknown as Task, 'Title: use it', undefined, undefined, env);
+      assert.match(prompt, /do not edit, commit, stage, reset or delete anything\. Running the app is fine/);
+      assert.doesNotMatch(prompt, /blast radius|\*\*unproven\*\*/);
+      assert.match(prompt, /Files you make as evidence \(screenshots, logs\) go in [^\n]*\/data\/e-1\./);
+      assert.match(prompt, /PASS - <findings> only if your role finds nothing that should stop this work from landing/);
+      assert.match(prompt, /## Your role: enduser[\s\S]*non-technical first-timer[\s\S]*A breaker[\s\S]*Load these skills before the work: agent-browser\./);
+      const review = memberPrompt({ id: 'r-1', project: 'p', cwd: '/w', followUps: [], reviewOf: 'b-1', role: 'reviewer' } as unknown as Task, 'Title: review', undefined, undefined, env);
+      assert.match(review, /blast radius[\s\S]*no risk is left unproven/, 'the code reviewer keeps its checks');
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+

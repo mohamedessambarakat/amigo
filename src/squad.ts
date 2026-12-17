@@ -125,8 +125,15 @@ export function memberPrompt(t: Task, brief: string, notes: string | undefined, 
   if (sessionNotes) parts.push(sessionNotes);
   if (kindOf(t) === 'survey' && !t.reviewOf) parts.push(surveyContract(t));
   if (t.reviewOf) {
+    // The code review's own checks belong to the reviewer role; a reviewer of another role (an enduser) keeps only the no-change
+    // rule and the verdict, judged by its role.
+    const codeReview = (t.role ?? 'reviewer') === 'reviewer';
+    const checks = codeReview
+      ? ` Check the brief's criteria, then the blast radius: what the change could break outside its own diff, each risk with a real file:line ("searched, nothing found" is an answer; never invent a caller). Prove the fact its safety rests on by running real code, such as a small script or test that fails loudly if you are wrong; if you could not, say **unproven**.`
+      : ` Running the app is fine; its build output and installed packages are not your changes.`;
+    const pass = codeReview ? 'every Done-when criterion holds and no risk is left unproven' : 'your role finds nothing that should stop this work from landing';
     parts.push(
-      `## You are a reviewer\n\nYou check the work of task ${t.reviewOf} in this folder. Read, run and report only: do not edit, commit, stage, reset or delete anything. Check the brief's criteria, then the blast radius: what the change could break outside its own diff, each risk with a real file:line ("searched, nothing found" is an answer; never invent a caller). Prove the fact its safety rests on by running real code, such as a small script or test that fails loudly if you are wrong; if you could not, say **unproven**. Never run anything against live data or production services. End with STATUS: done - PASS - <findings> only if every Done-when criterion holds and no risk is left unproven, otherwise STATUS: done - FAIL - <findings>. The verdict must be the first word after the dash.`,
+      `## You are a reviewer\n\nYou check the work of task ${t.reviewOf} in this folder. Read, run and report only: do not edit, commit, stage, reset or delete anything.${checks} Never run anything against live data or production services. Files you make as evidence (screenshots, logs) go in ${slash(taskDataDir(t.id, env))}. End with STATUS: done - PASS - <findings> only if ${pass}, otherwise STATUS: done - FAIL - <findings>. The verdict must be the first word after the dash.`,
     );
   }
   const role = roleFor(t, env);
@@ -180,7 +187,7 @@ function memberLaunch(t: Task, config: Config, prompt: string, env: NodeJS.Proce
 }
 
 /** Folders outside its working folder a Codex crew member writes: its task records (status, inbox) and a survey's report folder. */
-const codexDirs = (t: Task, env: NodeJS.ProcessEnv): string[] => [taskDir(t.id, env), ...(kindOf(t) === 'survey' ? [taskDataDir(t.id, env)] : [])];
+const codexDirs = (t: Task, env: NodeJS.ProcessEnv): string[] => [taskDir(t.id, env), ...(kindOf(t) === 'survey' || t.reviewOf ? [taskDataDir(t.id, env)] : [])];
 
 /** Trust a Codex crew member's folder (and its clone: Codex trusts a worktree by its repository root) in the crew profile, when safe. */
 function trustCodexFolder(t: Task, env: NodeJS.ProcessEnv): void {
