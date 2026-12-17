@@ -1,4 +1,4 @@
-![mate wordmark beside a white square with an amber square at its lower right. Your right hand. Runs the crew.](docs/images/2026-11-21-banner.png)
+![mate wordmark with an amber square. Your right hand. One lead, a crew of agents, your projects done.](docs/images/2026-12-17-banner.png)
 
 # mate
 
