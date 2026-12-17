@@ -183,6 +183,7 @@ export function validateConfig(raw: unknown, where = 'config.json'): Config {
       effortFits(p.agent, p.effort, `${where}: categories.${name}.use[${i}]`);
     }
   }
+  if (lead && !lead.agent && (lead.model || lead.effort)) throw new Error(`${where}: lead needs an "agent" when it names a model or effort`);
   if (lead?.agent && !(lead.agent in agents)) throw new Error(`${where}: lead.agent "${lead.agent}" is not in "agents"`);
   if (lead?.agent && lead.effort) {
     const takes = effortsFor(leadKind(agents[lead.agent]));

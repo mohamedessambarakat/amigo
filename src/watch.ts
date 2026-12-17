@@ -557,6 +557,9 @@ export async function watchCycle(env: NodeJS.ProcessEnv, opts: { signal?: AbortS
       // A watcher whose home or state folder is gone (a deleted temporary home) stops instead of running on as an orphan.
       if (!existsSync(homeDir) || !existsSync(stateDir(env))) return { kind: 'failed', text: `watcher: exiting - ${homeDir} no longer exists` };
       if (readWatchLock(env)?.token !== token) return { kind: 'failed', text: 'watcher: FAILED - another watcher took the lock over' };
+      // A lead whose mate command is gone (its session ended) has nobody to wake: the watcher stops instead of living on.
+      const leadPid = Number(env.MATE_LEAD_PID);
+      if (Number.isInteger(leadPid) && leadPid > 0 && !pidAlive(leadPid)) return { kind: 'failed', text: 'watcher: exiting - the lead session ended' };
       writeFileSync(beaconPath(env), String(Date.now()));
       let wakes = scan(env);
       if (wakes.length && wakes.every((w) => w.kind === 'signal') && tun.signalGrace > 0) {

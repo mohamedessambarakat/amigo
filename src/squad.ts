@@ -101,6 +101,15 @@ export function interactiveMemberNotes(): string {
   return `## Your session\n\nYou are an interactive session in a terminal tab the user can see and type in, and your session stays open after each turn: mate may type a line into it saying an instruction waits in your inbox. Nothing reads your screen, so mate hears from you only through the report command under "Your task": run it whenever a turn ends (done, blocked or a question), then end with your STATUS line.`;
 }
 
+/** Whether a task's agent is Codex. An agent no longer in config.json (or a config that cannot be read) is not. */
+function runsCodex(t: Pick<Task, 'agent'>, env: NodeJS.ProcessEnv): boolean {
+  try {
+    return isCodex(loadConfig(env).agents[t.agent]?.member ?? []);
+  } catch {
+    return false;
+  }
+}
+
 /** What a Codex crew member gets: its turns end in a Stop hook that needs a report and a STATUS line, as interactive ones do. */
 export function codexMemberNotes(): string {
   return `## Your session\n\nYou are a Codex session in a terminal tab the user can see and type in, and your session stays open after each turn: mate may type a line into it saying an instruction waits in your inbox. mate hears from you only through the report command under "Your task": run it whenever a turn ends (done, blocked or a question), then end with your STATUS line.`;
@@ -174,7 +183,8 @@ function trustCodexFolder(t: Task, env: NodeJS.ProcessEnv): void {
     const text = `${t.id} was not trusted: ${problem}. Its Codex session opens with Codex's own trust question. Ask the user whether to trust it as it is.`;
     appendLog(t.id, `mate: ${text}\n`, env);
     finishNotice(beginNotice(`trust ${t.id}`, env), text, env);
-    updateMemberProfile({ remove: [t.cwd] }, env);
+    // Codex trusts a worktree through its clone, so the clone's trust goes too: this worktree then asks the user itself.
+    updateMemberProfile({ remove: [t.cwd, ...(t.repo ? [t.repo] : [])] }, env);
     return;
   }
   updateMemberProfile({ add: [t.cwd, ...(t.repo ? [t.repo] : [])] }, env);
@@ -986,7 +996,7 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
   if (transcript) mutateTask(id, (cur) => (cur.transcriptPath === transcript ? null : { transcriptPath: transcript }), env);
   // Codex picks its session id itself: the first hook brings it, and a follow-up resumes that session.
   const session = payload.session_id;
-  if (validSessionId(session)) mutateTask(id, (cur) => (cur.sessionId === session || !isCodex(memberTemplate(cur, loadConfig(env))) ? null : { sessionId: session }), env);
+  if (validSessionId(session)) mutateTask(id, (cur) => (cur.sessionId === session || !runsCodex(cur, env) ? null : { sessionId: session }), env);
   if (name === 'prompt') {
     mutateTask(id, (cur) => (live(cur.status) ? { ...(cur.status !== 'running' ? { status: 'running' as const } : {}), turnStartedAt: new Date().toISOString() } : null), env);
     return '';
@@ -1011,7 +1021,8 @@ export async function applyHook(name: string, payload: HookPayload, id: string, 
     (cur) => {
       if (!live(cur.status)) return null;
       if (!payload.stop_hook_active) {
-        const messaged = !cur.mateAddress || transcriptMessagedMate(payload.transcript_path, cur.mateAddress);
+        // Only a Claude crew member can message a Claude lead; a Codex one reports through its status file alone.
+        const messaged = !cur.mateAddress || runsCodex(cur, env) || transcriptMessagedMate(payload.transcript_path, cur.mateAddress);
         if (!messaged || (!report && !filedEnds)) {
           out = JSON.stringify({ decision: 'block', reason: reportReason(messaged, Boolean(report) || filedEnds, cur.mateAddress) });
           return null;

@@ -291,7 +291,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       const wide = files(...Array.from({ length: 300 }, (_, i): [string, string] => [`f${i}.txt`, 'added']));
       assert.match(cli({ ...env, FAKE_GH_PR_FILES: wide }, ['merge', id]).err, /GitHub lists at most 300 files/);
       const clean = prLandedFiles(parsePrUrl('https://github.com/example/repo/pull/7'), baseSha, head, dir, { ...viaHistory, FAKE_GH_PR_FILES: files(['a.txt', 'added'], ['b.txt', 'added']), FAKE_GH_PR_COMMITS: JSON.stringify({ [first]: [{ filename: 'a.txt', status: 'added' }, { filename: 'old.key', status: 'removed' }], [head]: [{ filename: 'b.txt', status: 'modified' }] }) });
-      assert.deepEqual(clean, { files: ['a.txt', 'b.txt'], history: ['a.txt', 'b.txt'], added: [], unscanned: [], merges: [] }, 'a clean history reads every commit, deletions left out');
+      assert.deepEqual(clean, { files: ['a.txt', 'b.txt'], touched: ['a.txt', 'b.txt'], history: ['a.txt', 'b.txt'], added: [], unscanned: [], merges: [] }, 'a clean history reads every commit, deletions left out');
       // The PR is read again after the lists: a moved base commit or a retargeted base refuses, as does an unknown base commit.
       assert.match(cli({ ...env, FAKE_GH_AFTER_COMPARE: JSON.stringify({ baseRefOid: 'd'.repeat(40) }) }, ['merge', id]).err, new RegExp(`its base main moved from ${baseSha} to d{40} while its files were read`));
       writeFileSync(prFile, JSON.stringify(prState(head)));

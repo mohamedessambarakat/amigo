@@ -1,10 +1,18 @@
-import { existsSync, readdirSync, renameSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { holderAlive, readSessionLock } from './session.ts';
 import { listTasks } from './tasks.ts';
 import { run } from './proc.ts';
-import { projectsDir } from './paths.ts';
+import { projectsDir, worktreePoolDir } from './paths.ts';
+
+/** Folders under `root` (a few levels down) that are linked git worktrees: their `.git` is a file. */
+function gitWorktreesUnder(root: string, depth = 5): string[] {
+  if (depth < 0 || !existsSync(root)) return [];
+  const dotGit = join(root, '.git');
+  if (existsSync(dotGit) && statSync(dotGit).isFile()) return [root];
+  return readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== '.git').flatMap((e) => gitWorktreesUnder(join(root, e.name), depth - 1));
+}
 
 /** The default home before mate was called mate. */
 export const formerHome = (userHome: string = os.homedir()): string => join(userHome, '.amigo');
@@ -31,8 +39,10 @@ export function migrateHome(env: NodeJS.ProcessEnv = process.env, userHome: stri
   } catch (err) {
     throw new Error(`Could not move ${from} to ${to}: ${(err as Error).message}. Close anything that has a file or terminal open in it, then start mate again.`);
   }
-  // Worktrees of finished tasks were registered in the clones under the old path: forget the ones that no longer exist.
-  const clones = existsSync(projectsDir({ MATE_HOME: to })) ? readdirSync(projectsDir({ MATE_HOME: to })) : [];
-  for (const name of clones) run('git', ['-C', join(projectsDir({ MATE_HOME: to }), name), 'worktree', 'prune'], { timeoutMs: 20_000 });
+  // The worktree pool moved with the clones: each pooled worktree and its clone still name each other by the old paths. git
+  // worktree repair, given the new paths, rewrites both sides (a prune would instead drop them and leave the pool broken).
+  const clones = existsSync(projectsDir({ MATE_HOME: to })) ? readdirSync(projectsDir({ MATE_HOME: to })).map((n) => join(projectsDir({ MATE_HOME: to }), n)) : [];
+  const pooled = gitWorktreesUnder(worktreePoolDir({ MATE_HOME: to }));
+  for (const clone of clones) if (pooled.length) run('git', ['-C', clone, 'worktree', 'repair', ...pooled], { timeoutMs: 60_000 });
   return `Moved your home from ${from} to ${to} (amigo is now mate).`;
 }

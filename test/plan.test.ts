@@ -204,11 +204,11 @@ describe('dispatch categories', () => {
       const claude = join(dir, process.platform === 'win32' ? 'claude.cmd' : 'claude');
       const agents = { claude: { lead: [claude, '{prompt}'], member: [claude, '{prompt}'] } };
       const on = (model: string, effort: string) => Object.fromEntries(Object.entries(categories).map(([k, c]) => [k, { when: c.when, use: [{ agent: 'claude', model, effort }] }]));
-      setConfig(env, { agents, categories: on('haiku', 'medium'), lead: { model: 'opus', effort: 'medium' } });
+      setConfig(env, { agents, categories: on('haiku', 'medium'), lead: { agent: 'claude', model: 'opus', effort: 'medium' } });
       const spawn = () => cli(env, ['spawn', '--scratch', '--category', 'simple', '--dry-run'], 'do it').out;
       assert.match(spawn(), /--model haiku --effort medium --name mate-/);
       assert.match(cli(env, ['--dry-run']).out, /--model opus --effort medium --name mate /);
-      setConfig(env, { categories: on('sonnet', 'high'), lead: { model: 'fable' } });
+      setConfig(env, { categories: on('sonnet', 'high'), lead: { agent: 'claude', model: 'fable' } });
       assert.match(spawn(), /--model sonnet --effort high --name mate-/);
       assert.match(cli(env, ['--dry-run']).out, /--model fable --name mate /);
       assert.match(cli(env, ['spawn', '--scratch'], 'do it').err, /Name the task's category/);

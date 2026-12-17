@@ -18,7 +18,7 @@ import { closeMember } from './close.ts';
 import { addNote, ensureHome, isSatellite, loadConfig, loadProjects } from './config.ts';
 import { remoteCommand } from './remote-side.ts';
 import { crewMember, resolveId } from './tasks.ts';
-import { logHookError } from './fsx.ts';
+import { logHookError, sleepSync } from './fsx.ts';
 import { codeRoot, configPath, home } from './paths.ts';
 import { installSkills, removeSkills } from './skills.ts';
 import { terminalBackend, typeInto } from './terminal.ts';
@@ -134,7 +134,17 @@ function codexHookAnswer(name: string, r: { code: number; stdout?: string; stder
   }
   const terminal = env.MATE_LEAD_TERMINAL;
   if (!terminal) throw new Error(`no terminal to type the wake into (MATE_LEAD_TERMINAL is not set): ${reason.split('\n')[0]}`);
-  typeInto(terminal, reason.split(/\r?\n/).filter(Boolean).join(' | '));
+  // The wake is already queued; a failed delivery is retried, since nothing else wakes an idle Codex lead until its next turn end.
+  const line = reason.split(/\r?\n/).filter(Boolean).join(' | ');
+  for (let attempt = 1; ; attempt++) {
+    try {
+      typeInto(terminal, line);
+      break;
+    } catch (err) {
+      if (attempt >= 5) throw err;
+      sleepSync(15_000 * attempt);
+    }
+  }
   process.stdout.write('{}');
   return 0;
 }

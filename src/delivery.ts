@@ -15,6 +15,7 @@ import { SUBJECT_FORMAT } from './commit.ts';
 export const INTENT_HEADING = '## Intent';
 /** The intent heading of briefs written before the rename: still read. */
 const OLD_INTENT_HEADING = "## Boss's intent";
+const OLD_SPEC_HEADING = '## amigo spec';
 export const SPEC_HEADING = '## mate spec';
 export const CONTRACT_RE = /^Delivery contract: mode=(\S+)/m;
 
@@ -52,7 +53,7 @@ export function parseBriefInput(text: string): BriefInput {
       at = 'intent';
       continue;
     }
-    if (!fence && norm(line) === norm(SPEC_HEADING)) {
+    if (!fence && (norm(line) === norm(SPEC_HEADING) || norm(line) === norm(OLD_SPEC_HEADING))) {
       at = 'spec';
       continue;
     }

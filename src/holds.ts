@@ -18,7 +18,7 @@ const SET_LABEL = 'User hold set: ';
 const ORIGIN_LABEL = 'User hold origin: ';
 const DECISION_LABEL = 'User decision:';
 /** Items written before the rename say "Boss" where these say "User": read them as the same labels. */
-const modern = (body: string): string => body.replace(/^Boss (hold set: |hold origin: |decision:)/gm, 'User $1');
+const modern = (body: string): string => body.replace(/^Boss (hold set: |hold origin: |decision:)/gm, 'User $1').replace(/^Resolution recorded by amigo\.$/gm, RESOLUTION_LINE);
 const RESOLUTION_LINE = 'Resolution recorded by mate.';
 /** The longest answer recorded, in bytes. */
 const MAX_ANSWER_BYTES = 8192;
@@ -29,7 +29,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const holdOrigin = (body: string): string | null => modern(body).split(/\r?\n/).find((l) => l.startsWith(ORIGIN_LABEL))?.slice(ORIGIN_LABEL.length).trim() || null;
 
 /** True when the body carries a recorded user answer. */
-export const hasResolution = (body: string): boolean => body.includes(RESOLUTION_LINE) && modern(body).includes(DECISION_LABEL);
+export const hasResolution = (body: string): boolean => modern(body).includes(RESOLUTION_LINE) && modern(body).includes(DECISION_LABEL);
 
 /** True when the item carries user-hold provenance: an active user hold, or the stamp a hold leaves in the body. */
 const userProvenance = (item: BacklogItem): boolean => item.holdKind === USER_HOLD_KIND || modern(item.body).split(/\r?\n/).some((l) => l.startsWith(SET_LABEL));

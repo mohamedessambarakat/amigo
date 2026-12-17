@@ -100,7 +100,8 @@ async function askUntil<T>(ask: Ask, question: string, fallback: string, parse: 
 /** Every answer, from the current config. The result is validated as a whole before anything is written. */
 export async function setupConfig(current: Config, ask: Ask, say: (s: string) => void, defaults: { memoryDir: string }): Promise<Config> {
   const userName = (await ask('Your first name (mate uses it now and then)', current.userName)).trim() || current.userName;
-  const memoryDir = (await ask('Your agent memory folder (mate saves your preferences there; "-" for none)', current.memoryDir || defaults.memoryDir)).trim();
+  const memoryFallback = current.memoryDir || defaults.memoryDir;
+  const memoryDir = (await ask('Your agent memory folder (mate saves your preferences there; "-" for none)', memoryFallback)).trim() || memoryFallback;
   const leaders = Object.keys(current.agents).filter((a) => leadKind(current.agents[a]) !== 'other');
   if (!leaders.length) throw new Error('No agent that can lead is configured: install Claude Code or Codex, then run mate setup again.');
   say(`\nThe lead is the session you talk to. Agents that can lead: ${leaders.join(', ')}.`);

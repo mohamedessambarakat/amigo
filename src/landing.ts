@@ -389,7 +389,10 @@ export function mergeLocal(t: Task, env: NodeJS.ProcessEnv, selfMerge = false): 
     const secrets = secretRefusal(branch, names(['diff', before, head]), names(['log', '--diff-merges=separate', '--format=', `${before}..${head}`]), added);
     if (secrets) throw new Error(secrets);
     if (selfMerge) {
-      const risky = riskyRefusal(branch, t.id, names(['diff', before, head]));
+      // Deleted and renamed files count too: removing a CI workflow is as risky as changing it.
+      const touched = real(['diff', before, head, '--no-renames', '--name-only', '-z']);
+      if (touched.status !== 0) throw new Error(`Could not read the files ${branch} touches in ${clone}: ${firstLine(touched.stderr || touched.stdout)}. Nothing was merged.`);
+      const risky = riskyRefusal(branch, t.id, touched.stdout.split(/[\0\r\n]+/).filter(Boolean));
       if (risky) throw new Error(risky);
     }
     // The two-tree checkout stages the fast-forward and refuses obstructing files; the transaction moves the ref only if the branch still holds the head.
