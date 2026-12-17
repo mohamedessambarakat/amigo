@@ -205,6 +205,10 @@ describe('agent templates and skills', () => {
       const theirs = join(userHome, '.claude', 'skills', 'quiet', 'SKILL.md');
       mkdirSync(dirname(theirs), { recursive: true });
       writeFileSync(theirs, 'their own quiet');
+      // A home other than ~/.mate leaves ~/.claude alone: a test or a trial install must not touch another install's commands.
+      installSkills('claude', env, userHome);
+      assert.ok(existsSync(old), 'a MATE_HOME install never cleans ~/.claude');
+      env.MATE_HOME = join(userHome, '.mate');
       const lines = installSkills('claude', env, userHome);
       for (const root of [join(home(env), '.claude', 'skills'), join(home(env), '.agents', 'skills')]) {
         assert.match(readFileSync(join(root, 'mate', 'SKILL.md'), 'utf8'), /^---\nname: mate\n[\s\S]*mate brief/);

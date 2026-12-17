@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { resolveExecutable } from './command.ts';
 import { loadConfig } from './config.ts';
 import { writeJsonAtomic } from './fsx.ts';
@@ -54,6 +54,12 @@ export function installHomeSkills(env: NodeJS.ProcessEnv = process.env): string[
   return out;
 }
 
+/**
+ * Only the default home (~/.mate) cleans up ~/.claude/skills: a home set with MATE_HOME (a second install, a test, a trial run)
+ * must never change the commands another install, such as a running amigo, put there.
+ */
+export const isDefaultHome = (env: NodeJS.ProcessEnv, userHome: string): boolean => resolve(home(env)).toLowerCase() === resolve(join(userHome, '.mate')).toLowerCase();
+
 /** Remove the commands mate (or amigo) once installed in the user's own ~/.claude/skills, where every session listed them. */
 export function removeGlobalSkills(userHome: string = os.homedir()): string[] {
   const out: string[] = [];
@@ -94,7 +100,7 @@ export function installSkills(agent: string | undefined, env: NodeJS.ProcessEnv 
   }
   if (changed) writeJsonAtomic(configPath(env), config);
   out.push(...installHomeSkills(env), `mate's commands are in ${homeSkillDirs(env).join(' and ')} (they load only in a mate session)`);
-  out.push(...removeGlobalSkills(userHome));
+  if (isDefaultHome(env, userHome)) out.push(...removeGlobalSkills(userHome));
   return out;
 }
 
@@ -110,6 +116,6 @@ export function removeSkills(env: NodeJS.ProcessEnv = process.env, userHome: str
       out.push(`removed ${file}`);
     }
   }
-  out.push(...removeGlobalSkills(userHome));
+  if (isDefaultHome(env, userHome)) out.push(...removeGlobalSkills(userHome));
   return out.length ? out : ['Nothing to remove.'];
 }

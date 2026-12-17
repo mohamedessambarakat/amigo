@@ -175,7 +175,8 @@ function writeCodexProfile(t: Task, env: NodeJS.ProcessEnv): void {
     appendLog(t.id, `mate: ${text}\n`, env);
     finishNotice(beginNotice(`trust ${t.id}`, env), text, env);
   }
-  writeProfile(t.id, { model: t.model, effort: t.effort, hooks: memberHooks(), trust: problem ? [] : [t.cwd] }, env);
+  // Codex trusts a linked worktree by its repository's root, the clone: both are named.
+  writeProfile(t.id, { model: t.model, effort: t.effort, hooks: memberHooks(), trust: problem ? [] : [t.cwd, ...(t.repo ? [t.repo] : [])] }, env);
 }
 
 /** A build's brief: the scaffold (delivery.ts) around the two sections mate wrote, in the project's registered delivery mode. */
@@ -1260,7 +1261,7 @@ export function matePrompt(agent: string, env: NodeJS.ProcessEnv = process.env, 
   const memory = memoryFolder(config);
   const setup = [
     `- You run as the "${agent}" agent. ${config.categories ? 'Every spawn names its `--category`.' : `Pass \`--agent ${agent}\` to every spawn so crew members use the same agent${others.length ? `, unless a task is better suited to another configured agent: ${others.join(', ')}` : ''}.`}`,
-    config.userName ? `- The user's name is ${config.userName}.` : "- You do not know the user's name yet: don't guess one.",
+    config.userName ? `- The user's name is ${config.userName}: write it exactly like that, same letters and case.` : "- You do not know the user's name yet: don't guess one.",
     memory ? `- The user's memory folder is ${memory.replaceAll('\\', '/')} (index: MEMORY.md).` : '- No memory folder is set (`memoryDir` in config.json): /remember lists preferences in chat instead.',
     `- Write briefs and messages to new files in ${drafts} (create the folder if needed) and pass them with \`--brief-file\` or \`--file\`.`,
     `- mate's code folder is ${codeRoot.replaceAll('\\', '/')}: \`skills/agent/\`, \`prompts/\` and \`src/\` are relative to it. Your home is ${home(env).replaceAll('\\', '/')}.`,

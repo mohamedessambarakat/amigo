@@ -50,6 +50,14 @@ export interface ProfileInput {
   trust?: string[];
 }
 
+/**
+ * How Codex names a folder in its trust table. On Windows it lowercases the path and uses backslashes (`d:\\work\\repo`); another
+ * spelling is not matched and the trust question still shows (tested with Codex 0.177).
+ */
+export function trustKey(dir: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? win32.resolve(dir).toLowerCase() : resolve(dir);
+}
+
 /** The profile file's text. */
 export function profileText(p: ProfileInput): string {
   const node = `node "${cliPath.replaceAll('\\', '/')}"`;
@@ -58,7 +66,7 @@ export function profileText(p: ProfileInput): string {
   if (p.effort) lines.push(`model_reasoning_effort = ${str(p.effort)}`);
   if (p.instructions) lines.push(`developer_instructions = ${str(p.instructions)}`);
   lines.push('', '[features]', 'hooks = true');
-  for (const dir of p.trust ?? []) lines.push('', `[projects.${str(dir.replaceAll('\\', '/'))}]`, 'trust_level = "trusted"');
+  for (const dir of p.trust ?? []) lines.push('', `[projects.${str(trustKey(dir))}]`, 'trust_level = "trusted"');
   for (const [event, list] of Object.entries(p.hooks)) {
     lines.push('', `[[hooks.${event}]]`);
     for (const h of list) {

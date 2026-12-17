@@ -240,8 +240,8 @@ Everything you can tune is in one file, `~/.mate/config/config.json`. `mate setu
       "member": ["claude", "--permission-mode", "auto", "{prompt}"]
     },
     "codex": {
-      "lead": ["codex", "--approve-for-me", "--sandbox", "workspace-write", "{prompt}"],
-      "member": ["codex", "--approve-for-me", "--sandbox", "workspace-write", "{prompt}"]
+      "lead": ["codex", "--approve-for-me", "{prompt}"],
+      "member": ["codex", "--approve-for-me", "{prompt}"]
     }
   },
   "memberMb": 600,
@@ -273,7 +273,7 @@ Coming from `crew-dispatch.json`, `lane-capacity` or `project-capacity`? They ar
 | Agent | `lead` | `member` |
 |---|---|---|
 | Claude Code | `["claude", "{prompt}"]` | `["claude", "--permission-mode", "auto", "{prompt}"]` |
-| Codex | `["codex", "--approve-for-me", "--sandbox", "workspace-write", "{prompt}"]` | `["codex", "--approve-for-me", "--sandbox", "workspace-write", "{prompt}"]` |
+| Codex | `["codex", "--approve-for-me", "{prompt}"]` | `["codex", "--approve-for-me", "{prompt}"]` |
 | Gemini CLI | none | `["gemini", "--approval-mode", "auto_edit", "-p", "{prompt}"]` |
 | Grok | none | `["grok", "-p", "--always-approve", "{prompt}"]` |
 
