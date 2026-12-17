@@ -223,7 +223,7 @@ describe('agent templates and skills', () => {
       installSkills('codex', env, userHome);
       assert.deepEqual(JSON.parse(readFileSync(join(home(env), 'config', 'config.json'), 'utf8')).agents.codex, TEMPLATES.codex);
       assert.ok(TEMPLATES.codex!.lead, 'Codex can lead');
-      assert.equal(TEMPLATES.gemini!.lead, undefined);
+      assert.deepEqual(Object.keys(TEMPLATES), ['claude', 'codex'], 'only the agents mate is tested with');
 
       const removed = removeSkills(env, userHome);
       assert.equal(removed.length, 2 * (1 + USER_SKILLS.length));

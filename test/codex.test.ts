@@ -133,7 +133,7 @@ describe('model choice', () => {
 describe('setup', () => {
   it('asks for the name, memory folder, lead and every category, re-asking until an answer is valid', async () => {
     const config = validateConfig({ agents });
-    const answers = ['Sam', '~/notes/memory', 'gemini:x', 'codex:gpt-x:low', 'claude:haiku:ultra', 'claude:haiku:low', '', 'codex:sol:ultra, claude:opus:high', ''];
+    const answers = ['Sam', '~/notes/memory', 'other:x', 'codex:gpt-x:low', 'claude:haiku:ultra', 'claude:haiku:low', '', 'codex:sol:ultra, claude:opus:high', ''];
     const asked: string[] = [];
     const said: string[] = [];
     const next = await setupConfig(config, async (q, fallback) => (asked.push(`${q} [${fallback}]`), answers.shift() ?? ''), (s) => said.push(s), { memoryDir: '' });
@@ -142,7 +142,7 @@ describe('setup', () => {
     assert.deepEqual(next.lead, { agent: 'codex', model: 'gpt-x', effort: 'low' });
     assert.deepEqual(next.categories!.simple.use, [{ agent: 'claude', model: 'haiku', effort: 'low', bestFor: DEFAULT_CATEGORIES.simple.use[0]!.bestFor }]);
     assert.deepEqual(next.categories!.hard.use.map((p) => p.agent), ['codex', 'claude']);
-    assert.ok(said.some((s) => /gemini" is not a configured agent/.test(s)) && said.some((s) => /claude takes effort low, medium, high, xhigh, max, not "ultra"/.test(s)), said.join('\n'));
+    assert.ok(said.some((s) => /other" is not a configured agent/.test(s)) && said.some((s) => /claude takes effort low, medium, high, xhigh, max, not "ultra"/.test(s)), said.join('\n'));
     assert.throws(() => parseUse('', { agents }, []), /at least one model/);
   });
 });
