@@ -117,6 +117,23 @@ function fakeHerdrApp(spaces: string[], opts: { failCreate?: string; failSend?: 
 /** The environment herdr-app gives mate's shell on Windows: no HERDR_* variable, and no terminal carried yet. */
 const appEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, MATE_TERMINAL: undefined, HC_TERMINAL_SOCKET: '\\\\.\\pipe\\herdr-core-u-default.sock', HC_TERMINAL_ID: 't1', TERM_PROGRAM: 'ghostty' });
 
+describe('the lead in herdr-app', () => {
+  it('pins the lead terminal every start and names its space "main" only the first time', () => {
+    const { dir, env } = makeHome();
+    try {
+      const h = fakeHerdrApp(['sp1']);
+      const backend = terminalBackend(appEnv(env), { runner: h.runner, insideApp: () => true });
+      const named = new Set<string>();
+      assert.deepEqual(backend.settleLead(named), []);
+      assert.deepEqual(backend.settleLead(named), []);
+      const app = h.calls.filter((c) => c[0] === 'herdr-app').map((c) => c.slice(2).join(' '));
+      assert.deepEqual(app, ['terminal.pin --terminal t1 --pinned true', 'space.rename --id sp1 --name main', 'terminal.pin --terminal t1 --pinned true']);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
 describe('terminal backend selection', () => {
   it('refuses outside herdr-app, saying why, and picks herdr-app inside it', () => {
     const { dir, env } = makeHome();
@@ -293,11 +310,12 @@ describe('crew member tabs', () => {
     assert.deepEqual(tabEnvArgs({ MATE_TERMINAL: 'herdr-app', MATE_HERDR_SPACE: 'sp1' }), ['--env', 'MATE_TERMINAL=herdr-app', '--env', 'MATE_HERDR_SPACE=sp1']);
   });
 
-  it('labels a tab with the id and a title cut to about 40 characters', () => {
-    assert.equal(herdrLabel('7-fix-footer', 'Fix the footer'), '7-fix-footer · Fix the footer');
-    const long = herdrLabel('12-fix-footer', 'Fix the broken footer link on the pricing page and the blog');
-    assert.ok(long.length <= 40 && long.startsWith('12-fix-footer · Fix the broken') && long.endsWith('…'), long);
-    assert.equal(herdrLabel('3', 'two\nlines   here'), '3 · two lines here');
+  it('labels a tab with the title only, cut to about 40 characters, never with a number', () => {
+    assert.equal(herdrLabel('fix-footer', 'Fix the footer'), 'Fix the footer');
+    const long = herdrLabel('fix-footer', 'Fix the broken footer link on the pricing page and the blog');
+    assert.ok(long.length <= 40 && long.startsWith('Fix the broken') && long.endsWith('…'), long);
+    assert.equal(herdrLabel('task', 'two\nlines   here'), 'two lines here');
+    assert.equal(herdrLabel('task', '   '), 'task', 'no title: the id');
   });
 
   it('places crew members: own space for a worktree, else beside the reviewed crew member, else mate', () => {
@@ -308,8 +326,8 @@ describe('crew member tabs', () => {
       const task = (id: string, more: Partial<Task>): Task => ({ id, title: 'Fix the footer', project: 'p', agent: 'fake', cwd: dir, repo: null, worktree: null, branch: null, baseSha: null, status: 'running', createdAt: now, updatedAt: now, runs: 1, followUps: [], seen: true, ...more });
       mkdirSync(join(home, 'state', 'tasks', '1-a'), { recursive: true });
       saveTask(task('1-a', { endpoint: { backend: 'herdr-app', task: '1-a', space: 'sp4', tab: 'tb4', terminal: 't4' } }), env);
-      assert.deepEqual(herdrPlacement(task('2-b', { worktree: '/w/2-b' }), env, 'sp1'), { label: '2-b · Fix the footer', ownSpace: true, spaces: ['sp1'] });
-      assert.deepEqual(herdrPlacement(task('3-c', {}), env, 'sp1'), { label: '3-c · Fix the footer', ownSpace: false, spaces: ['sp1'] });
+      assert.deepEqual(herdrPlacement(task('2-b', { worktree: '/w/2-b' }), env, 'sp1'), { label: 'Fix the footer', ownSpace: true, spaces: ['sp1'] });
+      assert.deepEqual(herdrPlacement(task('3-c', {}), env, 'sp1'), { label: 'Fix the footer', ownSpace: false, spaces: ['sp1'] });
       assert.deepEqual(herdrPlacement(task('4-d', { reviewOf: '1-a' }), env, 'sp1').spaces, ['sp4', 'sp1']);
       assert.deepEqual(herdrPlacement(task('5-e', { reviewOf: '1-a' }), env, 'sp4').spaces, ['sp4'], 'the same space is tried once');
       assert.deepEqual(herdrPlacement(task('6-f', { reviewOf: '1-a' }), env, null).spaces, ['sp4'], 'no mate space known');
@@ -481,7 +499,7 @@ describe('herdr-app backend', () => {
         return { calls: h.calls.filter((c) => c[0] === 'hc' || c[0] === 'herdr-app').map((c) => c.slice(0, c[0] === 'hc' ? 2 : 5).join(' ')), saved, script };
       };
       const own = start('8-w', join(dir, 'wt'));
-      assert.deepEqual(own.calls, ['hc get', 'hc get', 'herdr-app do space.new --name 8-w · g', 'hc label', 'hc send']);
+      assert.deepEqual(own.calls, ['hc get', 'hc get', 'herdr-app do space.new --name g', 'hc label', 'hc send']);
       assert.equal(own.saved.status, 'running');
       assert.deepEqual(own.saved.endpoint, { backend: 'herdr-app', task: '8-w', space: 'sp9', tab: 'sp9:tb', terminal: 'sp9:t' });
       assert.match(own.script, /MATE_TERMINAL=herdr-app/);

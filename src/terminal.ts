@@ -102,6 +102,11 @@ export interface TerminalBackend {
   readonly name: BackendName;
   /** The space mate itself runs in, where crew members without a worktree open. Null when it is not known. */
   mateSpace(): string | null;
+  /**
+   * Make the lead easy to find: pin its terminal to the top of the agent lists and, the first time mate starts in a space, name that
+   * space LEAD_SPACE_NAME (a name the user gives it later is kept). Returns warnings; never throws.
+   */
+  settleLead(namedSpaces: { has(space: string): boolean; add(space: string): void }): string[];
   /** Open a crew member's terminal running req.argv. Throws with the backend's own message when it cannot. */
   open(req: OpenRequest): Endpoint;
   /** Type one line into the endpoint and submit it. Throws unless the endpoint is this task's and live. */
@@ -278,10 +283,9 @@ export function insideAppTerminal(id: string, runner: Runner = quickRun, pid: nu
 
 /** "<id> · <title>", cut to about 40 characters so it fits a tab. */
 export function herdrLabel(id: string, title: string, max = 40): string {
-  const head = `${id} · `;
-  const room = Math.max(8, max - head.length);
-  const t = title.replace(/\s+/g, ' ').trim();
-  return head + (t.length > room ? `${t.slice(0, room - 1).trimEnd()}…` : t);
+  // The tab shows the task's title only: no id and no number (the id is made from the title anyway).
+  const t = title.replace(/\s+/g, ' ').trim() || id;
+  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
 }
 
 const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -336,6 +340,9 @@ function herdrCli(runner: Runner, bin: string, args: string[]): CliAnswer {
 }
 
 const hcCli = (runner: Runner, args: string[]): CliAnswer => herdrCli(runner, 'hc', args);
+
+/** The name mate gives the herdr-app space its lead runs in, the first time it starts there. */
+export const LEAD_SPACE_NAME = 'main';
 
 /**
  * Type one line into a terminal by its herdr-core address and submit it: how a Codex lead, which has no hook that can wake it,
@@ -410,6 +417,20 @@ function herdrAppBackend(env: NodeJS.ProcessEnv, runner: Runner, warn: (line: st
         return null;
       }
       return str(obj(r.result.labels)['herdr.space']);
+    },
+    settleLead(named) {
+      const terminal = env.HC_TERMINAL_ID;
+      if (!terminal) return [];
+      const out: string[] = [];
+      const pin = app(['terminal.pin', '--terminal', terminal, '--pinned', 'true']);
+      if ('error' in pin) out.push(`mate: could not pin this terminal in herdr-app (${pin.error})`);
+      const space = this.mateSpace();
+      if (space && !named.has(space)) {
+        const r = app(['space.rename', '--id', space, '--name', LEAD_SPACE_NAME]);
+        if ('error' in r) out.push(`mate: could not name this space "${LEAD_SPACE_NAME}" in herdr-app (${r.error})`);
+        else named.add(space);
+      }
+      return out;
     },
     open(req) {
       const place = req.placement;
@@ -575,6 +596,7 @@ function testBackend(env: NodeJS.ProcessEnv): TerminalBackend {
   return {
     name: 'test',
     mateSpace: () => null,
+    settleLead: () => [],
     open(req) {
       const terminal = `tt${randomBytes(4).toString('hex')}`;
       // A remote crew member's "tab" is the machine's command run through hc exec (test/fake-hc.mjs): killing this process ends it.

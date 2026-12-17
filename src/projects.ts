@@ -23,6 +23,7 @@ export interface ProjectFields {
   /** A list replaces the project's list; an empty list clears it. Left out, the old list stays. */
   liveCommands?: string[];
   watch?: string[];
+  riskyPaths?: string[];
 }
 
 /** How long one clone may take. */
@@ -141,6 +142,7 @@ export function addProject(source: string, opts: ProjectFields, env: NodeJS.Proc
     ...((opts.notes ?? old?.notes) ? { notes: opts.notes ?? old?.notes } : {}),
     ...((opts.liveCommands ?? old?.liveCommands) ? { liveCommands: opts.liveCommands ?? old?.liveCommands } : {}),
     ...((opts.watch ?? old?.watch) ? { watch: opts.watch ?? old?.watch } : {}),
+    ...((opts.riskyPaths ?? old?.riskyPaths)?.length ? { riskyPaths: opts.riskyPaths ?? old?.riskyPaths } : {}),
   };
   try {
     const bad = project.live ? liveProblem(dest, project.live, env) : null;

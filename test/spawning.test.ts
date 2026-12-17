@@ -146,15 +146,15 @@ describe('a spawn that throws after claiming its folder', () => {
     const { dir, env } = makeHome();
     try {
       // Making the brief's folder fails: a file sits where it must go.
-      mkdirSync(join(taskDataDir('1-boom', env), '..'), { recursive: true });
-      writeFileSync(taskDataDir('1-boom', env), 'in the way');
+      mkdirSync(join(taskDataDir('boom', env), '..'), { recursive: true });
+      writeFileSync(taskDataDir('boom', env), 'in the way');
       const failed = cli(env, ['spawn', '--scratch'], 'Title: Boom\nDo nothing.');
       assert.notEqual(failed.code, 0);
-      assert.ok(!existsSync(taskDir('1-boom', env)), 'the claimed folder was removed');
-      assert.ok(!existsSync(taskDataDir('1-boom', env)), 'and so was its data folder');
+      assert.ok(!existsSync(taskDir('boom', env)), 'the claimed folder was removed');
+      assert.ok(!existsSync(taskDataDir('boom', env)), 'and so was its data folder');
       const again = cli(env, ['spawn', '--scratch'], 'Title: Boom\nDo nothing.');
       assert.equal(again.code, 0, again.err);
-      assert.match(again.out, /task:\s+1-boom/);
+      assert.match(again.out, /task:\s+boom/);
     } finally {
       cleanup(dir);
     }

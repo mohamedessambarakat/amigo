@@ -10,17 +10,19 @@ const RISKY: { why: string; re: RegExp }[] = [
   { why: 'deploy or infrastructure', re: /(^|\/)(Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|compose\.ya?ml|vercel\.json|netlify\.toml|fly\.toml|render\.yaml|app\.yaml|Procfile|wrangler\.toml|serverless\.ya?ml|[^/]+\.tf|terraform\/|k8s\/|kubernetes\/|helm\/|\.platform\/|infra\/)/i },
 ];
 
-/** The risky paths among `files`, each with why. */
-export function riskyChanges(files: readonly string[]): { file: string; why: string }[] {
+/** The risky paths among `files`, each with why. `own` adds the project's own risky path prefixes (its registry's riskyPaths). */
+export function riskyChanges(files: readonly string[], own: readonly string[] = []): { file: string; why: string }[] {
   return files.flatMap((file) => {
-    const hit = RISKY.find((r) => r.re.test(file.replaceAll('\\', '/')));
-    return hit ? [{ file, why: hit.why }] : [];
+    const path = file.replaceAll('\\', '/');
+    const hit = RISKY.find((r) => r.re.test(path));
+    if (hit) return [{ file, why: hit.why }];
+    return own.some((p) => path === p.replace(/\/$/, '') || path.startsWith(p.endsWith('/') ? p : `${p}/`)) ? [{ file, why: 'marked risky for this project' }] : [];
   });
 }
 
 /** Why a self-merge must wait for the user, or null. */
-export function riskyRefusal(what: string, id: string, files: readonly string[]): string | null {
-  const found = riskyChanges(files);
+export function riskyRefusal(what: string, id: string, files: readonly string[], own: readonly string[] = []): string | null {
+  const found = riskyChanges(files, own);
   if (!found.length) return null;
   const list = found.map((f) => `${f.file} (${f.why})`).join(', ');
   return `not merging ${what} on my own: it changes ${list}. Changes like these wait for the user's yes; then run mate merge ${id} --approved. Nothing was merged.`;

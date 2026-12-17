@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -150,6 +151,8 @@ describe('risky changes', () => {
   it('dependencies, CI, hooks and deploy files are risky; code and docs are not', () => {
     const files = ['package.json', 'web/pnpm-lock.yaml', '.github/workflows/ci.yml', '.husky/pre-commit', 'Dockerfile', 'infra/main.tf', 'src/app.ts', 'README.md', 'docs/package.json.md'];
     assert.deepEqual(riskyChanges(files).map((r) => r.file), ['package.json', 'web/pnpm-lock.yaml', '.github/workflows/ci.yml', '.husky/pre-commit', 'Dockerfile', 'infra/main.tf']);
+    const own = riskyChanges(['core/hooks/sync.js', 'core/hooksmith.js', 'installer', 'src/a.ts'], ['core/hooks/', 'installer']);
+    assert.deepEqual(own, [{ file: 'core/hooks/sync.js', why: 'marked risky for this project' }, { file: 'installer', why: 'marked risky for this project' }], 'a prefix matches whole folder names only');
   });
 });
 
@@ -162,6 +165,27 @@ describe('records from before the rename', () => {
       const f = join(dir, 'rollout.jsonl');
       writeFileSync(f, `${JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 123456, cached_input_tokens: 100000 } } } })}\n`);
       assert.equal(contextTokens(f), 123456);
+    } finally {
+      cleanup(dir);
+    }
+  });
+});
+
+describe('risky paths of a project', () => {
+  it('add records them, normalized; an empty value clears them', () => {
+    const { dir, env } = makeHome();
+    try {
+      const repo = join(dir, 'repo');
+      mkdirSync(repo);
+      const g = (...a: string[]) => cli(env, a);
+      execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+      execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init']);
+      assert.equal(g('add', repo, '--name', 'r', '--mode', 'local-only', '--risky-path', 'core\\hooks\\', '--risky-path', './installer').code, 0);
+      const stored = JSON.parse(readFileSync(join(env.MATE_HOME as string, 'data', 'projects.json'), 'utf8')).projects[0];
+      assert.deepEqual(stored.riskyPaths, ['core/hooks/', 'installer']);
+      assert.match(g('projects').out, /risky paths \(merge asks you\): core\/hooks\/ \| installer/);
+      assert.equal(g('add', repo, '--name', 'r', '--risky-path', '').code, 0);
+      assert.equal(JSON.parse(readFileSync(join(env.MATE_HOME as string, 'data', 'projects.json'), 'utf8')).projects[0].riskyPaths, undefined);
     } finally {
       cleanup(dir);
     }

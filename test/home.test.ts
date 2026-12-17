@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import { loadProjects, projectPosture, saveProjects } from '../src/config.ts';
 import { cliPath, lockPath } from '../src/paths.ts';
 import { syncProject } from '../src/sync.ts';
-import { getTask, listTasks, memberNumber } from '../src/tasks.ts';
+import { getTask, listTasks } from '../src/tasks.ts';
 import { leasedPath } from '../src/worktree.ts';
 import { addOrigin, cleanup, cli, cloneOf, fakeTreehouseEnv, git, idFrom, makeHome, makeRepo, releaseHeld, waitFor } from './helpers.ts';
 
@@ -232,10 +232,10 @@ function spawnAsync(env: NodeJS.ProcessEnv, args: string[], brief: string): Prom
   return new Promise((done) => child.on('exit', (code) => done({ code, out, err })));
 }
 
-const numbers = (env: NodeJS.ProcessEnv): string[] => listTasks(env).map((t) => memberNumber(t.id) as string).sort();
+const ids = (env: NodeJS.ProcessEnv): string[] => listTasks(env).map((t) => t.id).sort();
 
 describe('spawn and the queue lock', () => {
-  it('concurrent spawns with different titles get distinct crew numbers', async () => {
+  it('concurrent spawns get distinct ids, made of their titles', async () => {
     const { dir, env } = makeHome();
     try {
       // A held queue lock lines the spawns up at the same point, so they all read "the next number" together once it is released.
@@ -246,22 +246,22 @@ describe('spawn and the queue lock', () => {
       const runs = titles.map((t) => spawnAsync(env, ['--scratch'], `Title: ${t}\nDo nothing.`));
       await new Promise((r) => setTimeout(r, 2500));
       assert.deepEqual(listTasks(env), [], 'no spawn made a task while the queue lock was held');
-      assert.equal(existsSync(join(home(env), 'state', 'tasks')) ? readdirSync(join(home(env), 'state', 'tasks')).length : 0, 0, 'nor claimed a number');
+      assert.equal(existsSync(join(home(env), 'state', 'tasks')) ? readdirSync(join(home(env), 'state', 'tasks')).length : 0, 0, 'nor claimed an id');
       rmSync(lock);
       for (const r of await Promise.all(runs)) assert.equal(r.code, 0, r.err);
-      assert.deepEqual(numbers(env), ['1', '2', '3', '4', '5', '6']);
-      for (const n of numbers(env)) assert.equal(cli(env, ['status', n]).code, 0, `crew member ${n} resolves on its own`);
+      assert.deepEqual(ids(env), ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot']);
+      for (const n of ids(env)) assert.equal(cli(env, ['status', n]).code, 0, `crew member ${n} resolves on its own`);
     } finally {
       cleanup(dir);
     }
   });
 
-  it('spawns racing without any help from the test never share a number', async () => {
+  it('spawns of the same title racing without any help from the test never share an id', async () => {
     const { dir, env } = makeHome();
     try {
-      const titles = Array.from({ length: 8 }, (_, i) => `Task number ${'abcdefgh'[i]}`);
+      const titles = Array.from({ length: 8 }, () => 'Same task');
       for (const r of await Promise.all(titles.map((t) => spawnAsync(env, ['--scratch'], `Title: ${t}\nDo nothing.`)))) assert.equal(r.code, 0, r.err);
-      assert.deepEqual(numbers(env), ['1', '2', '3', '4', '5', '6', '7', '8']);
+      assert.deepEqual(ids(env), ['same-task', 'same-task-2', 'same-task-3', 'same-task-4', 'same-task-5', 'same-task-6', 'same-task-7', 'same-task-8']);
     } finally {
       cleanup(dir);
     }
@@ -319,7 +319,7 @@ describe('spawn and the queue lock', () => {
       assert.deepEqual(listTasks(env), [], 'its task record is not written yet');
       const refused = cli(env, ['remove', 'repo']);
       assert.equal(refused.code, 1, refused.out);
-      assert.match(refused.err, /Cannot remove repo while it has open tasks: .*1-slow-lease/);
+      assert.match(refused.err, /Cannot remove repo while it has open tasks: .*slow-lease/);
       assert.deepEqual(loadProjects(env).map((p) => p.name), ['repo'], 'still registered');
       const r = await run;
       assert.equal(r.code, 0, r.err);
