@@ -18,8 +18,8 @@ import { closeMember } from './close.ts';
 import { addNote, ensureHome, isSatellite, loadConfig, loadProjects } from './config.ts';
 import { remoteCommand } from './remote-side.ts';
 import { crewMember, resolveId } from './tasks.ts';
-import { logHookError, sleepSync } from './fsx.ts';
-import { codeRoot, configPath, home } from './paths.ts';
+import { logHookError, readJson, sleepSync, writeJsonAtomic } from './fsx.ts';
+import { codeRoot, configPath, home, stateDir } from './paths.ts';
 import { installSkills, removeSkills } from './skills.ts';
 import { terminalBackend, typeInto } from './terminal.ts';
 import { runNetworkChecks, sessionDigest } from './digest.ts';
@@ -36,6 +36,7 @@ import { allItems, clearItems, forgetListed, itemLine, leftovers, leftoversText,
 import { notify } from './notify.ts';
 import { updateMate } from './update.ts';
 import { migrateHome } from './migrate.ts';
+import { queueMessage } from './codex.ts';
 import { runSetup } from './setup.ts';
 
 export const HELP = `mate: your right hand. Runs the crew.
@@ -48,9 +49,10 @@ export const HELP = `mate: your right hand. Runs the crew.
   mate brief [--agent <name>]                      print mate's instructions and the briefing (what /mate runs; only inside a session mate started)
   mate add <git url or path> [--name <name>] [--mode no-mistakes|direct-PR|local-only] [--yolo | --no-yolo] [--no-ci | --ci]
             [--trust-hooks | --no-trust-hooks] [--live <folder>] [--notes <text>] [--live-command <cmd>]... [--watch <text>]...
-            [--machine <hc machine>]
+            [--machine <hc machine>] [--risky-path <path prefix>]...
                                                     clone a project into projects/<name> and register it; the same name and source again updates it
-                                                    (--machine: its builds run on that machine, direct-PR only; --machine "" clears it)
+                                                    (--machine: its builds run on that machine, direct-PR only; --machine "" clears it;
+                                                    --risky-path: files under it never self-merge, they wait for your yes; --risky-path "" clears them)
   mate projects                                    list registered projects
   mate remove <project> [--delete-clone [--force]] unregister a project; refused while it has open tasks. Its clone stays on disk (path printed) unless --delete-clone,
                                                     which refuses a clone with uncommitted changes or commits no remote has unless --force
@@ -122,7 +124,7 @@ export const COMMANDS: readonly string[] = ['setup', 'install-skill', 'brief', '
  * A lead hook's result in Codex's terms. The guard blocks the turn end with a JSON decision. The watcher's hook runs in the
  * background (Codex cannot rewake a session from a hook), so a wake is typed into the lead's own tab as one line.
  */
-function codexHookAnswer(name: string, r: { code: number; stdout?: string; stderr?: string }, env: NodeJS.ProcessEnv): number {
+function codexHookAnswer(name: string, r: { code: number; stdout?: string; stderr?: string }, env: NodeJS.ProcessEnv, session?: string): number {
   const reason = (r.stderr ?? '').trim();
   if (r.code !== 2 || !reason) {
     process.stdout.write('{}');
@@ -132,6 +134,13 @@ function codexHookAnswer(name: string, r: { code: number; stdout?: string; stder
     process.stdout.write(JSON.stringify({ decision: 'block', reason }));
     return 0;
   }
+  // Codex's own queue first: it wakes the idle session and never touches what the user is typing. Typing into the tab is the fallback.
+  const queued = session ? queueMessage(session, reason, env) : 'the hook gave no session id';
+  if (queued === null) {
+    process.stdout.write('{}');
+    return 0;
+  }
+  logHookError(env, `mate stop: codex queue failed (${queued}); typing the wake into the lead's tab instead`);
   const terminal = env.MATE_LEAD_TERMINAL;
   if (!terminal) throw new Error(`no terminal to type the wake into (MATE_LEAD_TERMINAL is not set): ${reason.split('\n')[0]}`);
   // The wake is already queued; a failed delivery is retried, since nothing else wakes an idle Codex lead until its next turn end.
@@ -147,6 +156,13 @@ function codexHookAnswer(name: string, r: { code: number; stdout?: string; stder
   }
   process.stdout.write('{}');
   return 0;
+}
+
+/** The herdr-app spaces mate has named already: each is named once, so a name the user gives it later stays. */
+function namedSpaces(env: NodeJS.ProcessEnv): { has(space: string): boolean; add(space: string): void } {
+  const file = join(stateDir(env), 'named-spaces.json');
+  const list = readJson<string[]>(file, []);
+  return { has: (s) => list.includes(s), add: (s) => writeJsonAtomic(file, [...list, s]) };
 }
 
 function readStdin(what: string): string {
@@ -222,7 +238,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       }
       const r = name === 'guard' ? await turnEndGuard(payload, env) : name === 'stop' || name === 'stop-failure' ? await autoArm(payload, env, name) : null;
       if (!r) throw new Error(`unknown mate hook "${name}"`);
-      if (env.MATE_LEAD_AGENT === 'codex') return codexHookAnswer(name, r, env);
+      if (env.MATE_LEAD_AGENT === 'codex') return codexHookAnswer(name, r, env, payload.session_id);
       if (r.stdout) process.stdout.write(r.stdout);
       if (r.stderr) process.stderr.write(r.stderr);
       return r.code;
@@ -310,6 +326,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       // mate starts only inside herdr-app: this throws with the reason anywhere else, before the briefing starts anything.
       const backend = terminalBackend(env).name;
       const agent = leadAgent(loadConfig(env), values.agent as string | undefined, env);
+      if (!dryRun) for (const w of terminalBackend(env).settleLead(namedSpaces(env))) process.stderr.write(`${w}\n`);
       const briefing = startBriefing(agent, env, { dryRun });
       const launcher = newLauncher();
       let code = await runMate(agent, { dryRun, briefing: briefing.text, live: briefing.live, backend, launcher }, env);
@@ -364,6 +381,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         notes: { type: 'string' },
         'live-command': { type: 'string', multiple: true },
         watch: { type: 'string', multiple: true },
+        'risky-path': { type: 'string', multiple: true },
         machine: { type: 'string' },
       });
       if (!positionals[0]) throw new Error('add needs a git URL or a folder to clone: mate add <git url or path>');
@@ -384,6 +402,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           notes: values.notes as string | undefined,
           liveCommands: list(values['live-command']),
           watch: list(values.watch),
+          riskyPaths: list(values['risky-path']),
           machine: values.machine as string | undefined,
         },
         env,
@@ -433,6 +452,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           p.notes ? `notes: ${p.notes.replace(/\n/g, '\n           ')}` : '',
           p.liveCommands ? `live commands: ${p.liveCommands.length ? p.liveCommands.join(' | ') : '(none)'}` : '',
           p.watch?.length ? `watch: ${p.watch.join(' | ')}` : '',
+          p.riskyPaths?.length ? `risky paths (merge asks you): ${p.riskyPaths.join(' | ')}` : '',
         ].filter(Boolean);
         out([`${p.name}  [${p.mode}${p.yolo ? ' +yolo' : ''}]  ${p.path}  (${state}, from ${p.source})`, ...extra.map((l) => `    ${l}`)].join('\n'));
       }

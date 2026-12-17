@@ -138,7 +138,7 @@ export function mergeTask(id: string, opts: MergeOptions, env: NodeJS.ProcessEnv
   const secrets = secretRefusal(url, landed.files, landed.history, added, unscanned);
   if (secrets) throw new Error(secrets);
   if (by === 'yolo') {
-    const risky = riskyRefusal(url, id, landed.touched);
+    const risky = riskyRefusal(url, id, landed.touched, p.riskyPaths);
     if (risky) throw new Error(risky);
   }
   const again = viewPr(url, cwd, env);

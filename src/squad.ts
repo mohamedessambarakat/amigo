@@ -54,8 +54,7 @@ import {
   logFile,
   markSpawning,
   mutateTask,
-  newId,
-  nextMemberNumber,
+  freeId,
   parseStatus,
   promptFile,
   requireTask,
@@ -288,14 +287,14 @@ function claimMember(itemId: string | undefined, title: string, planned: Project
   return withLock(lockPath('queue', env), () => {
     const project = planned ? registeredProject(planned.name, env) : null;
     const branch = project ? freeBranchFor(project, input, title, env) : null;
-    let id = itemId ?? newId(title, nextMemberNumber(env));
+    let id = itemId ?? freeId(title, env);
     if (itemId) {
       if (!claimTaskDir(id, env)) throw new Error(`A task named ${id} already exists (see mate status ${id})`);
     } else {
       // The lock makes a clash impossible among mate's own spawns; a few tries still cover one made by hand.
       for (let i = 0; !claimTaskDir(id, env); i++) {
         if (i >= 20) throw new Error('Could not find a free task id');
-        id = newId(title, nextMemberNumber(env));
+        id = freeId(title, env);
       }
     }
     markSpawning(id, { project: project?.name ?? null, repo: project?.path ?? null, branch, started, ...(input.after ? { after: input.after } : {}) }, env);
@@ -380,7 +379,7 @@ export function spawnMember(input: SpawnInput, opts: { dryRun?: boolean }, env: 
   // The number and folder are claimed under the queue lock (see claimMember); a dry run claims nothing.
   let id: string;
   if (opts.dryRun) {
-    id = item ? item.id : newId(title, nextMemberNumber(env));
+    id = item ? item.id : freeId(title, env);
   } else {
     // Read before the lock is taken: on Windows it can take seconds. It tells this process apart from a later one that reuses its pid.
     const started = processStarted(process.pid);
@@ -1263,7 +1262,7 @@ export const RESTART_RULE =
 const CODEX_LEAD = `## Talking to crew members (you are Codex)
 
 - Crew members report through their status files; \`mate wait\` and \`mate inbox\` have every result. Steer one with \`mate send <id>\`, which writes to its durable inbox and rings its tab. \`mate control <id> relaunch\` restarts its session.
-- When a crew member finishes while you are idle, mate types a short wake line into this session. Handle it like any wake: \`mate wake drain\` first.`;
+- When a crew member finishes while you are idle, mate sends this session a short wake line. Handle it like any wake: \`mate wake drain\` first.`;
 
 /** The lead's full instructions, for the bare `mate` start and for the /mate command (`mate brief`). */
 export function matePrompt(agent: string, env: NodeJS.ProcessEnv = process.env, briefing = '', opts: { live?: boolean } = {}): string {

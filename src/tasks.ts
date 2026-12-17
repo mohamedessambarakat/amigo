@@ -158,14 +158,29 @@ export function assertValidId(id: string): void {
 }
 
 /** A new id: the crew member's number, then a few words of its title (`7-fix-footer`). The number alone is enough in every command. */
-export function newId(title: string, n: number): string {
+/** A task id from its title: its first words, up to 24 letters (`fix-the-footer-link`); `task` when the title has no Latin words. */
+export function idBase(title: string): string {
   const words = title.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  let slug = (words[0] ?? '').slice(0, 16);
+  let slug = (words[0] ?? '').slice(0, 24);
   for (const w of words.slice(1)) {
-    if (slug.length + 1 + w.length > 16) break;
+    if (slug.length + 1 + w.length > 24) break;
     slug += `-${w}`;
   }
-  return slug ? `${n}-${slug}` : String(n);
+  return slug || 'task';
+}
+
+/** Every id a task ever had, cleared ones included: an id is never given twice, so old records and branches stay unambiguous. */
+const usedIdsPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'used-ids.json');
+
+/** The first free id for a title: its words, then `-2`, `-3`... when a task (open, closed or cleared) already had it. */
+export function freeId(title: string, env: NodeJS.ProcessEnv = process.env): string {
+  const base = idBase(title);
+  const used = new Set(readJson<string[]>(usedIdsPath(env), []));
+  const taken = (id: string): boolean => used.has(id) || existsSync(join(tasksDir(env), id));
+  for (let n = 1; ; n++) {
+    const id = n === 1 ? base : `${base}-${n}`;
+    if (!taken(id)) return id;
+  }
 }
 
 const NUMBER_RE = /^(\d+)(?:-|$)/;
@@ -185,10 +200,12 @@ export function nextMemberNumber(env: NodeJS.ProcessEnv = process.env): number {
 /** The highest number mate clear removed: numbers keep counting up, so a new task never takes the id of a cleared one. */
 const lastNumberPath = (env: NodeJS.ProcessEnv): string => join(stateDir(env), 'last-number.json');
 
-/** Before a task's record is removed: remember its number. */
+/** Before a task's record is removed: remember its id (and, for an id from before, its number), so neither is given again. */
 export function keepMemberNumber(id: string, env: NodeJS.ProcessEnv): void {
   const n = Number(memberNumber(id) ?? 0);
   if (n > readJson<number>(lastNumberPath(env), 0)) writeJsonAtomic(lastNumberPath(env), n);
+  const used = readJson<string[]>(usedIdsPath(env), []);
+  if (!used.includes(id)) writeJsonAtomic(usedIdsPath(env), [...used, id]);
 }
 
 /**

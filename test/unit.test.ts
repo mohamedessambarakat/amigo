@@ -5,7 +5,7 @@ import { after, describe, it } from 'node:test';
 import { age, memberPrompt, memberRun, matePrompt, titleOf } from '../src/squad.ts';
 import { INLINE_LIMIT, buildLaunch, pointerLine, quoteForCmd, resolveExecutable } from '../src/command.ts';
 import { nameFromSource, pickAgent, validateConfig, validateProjects } from '../src/config.ts';
-import { HEARTBEAT_MS, memberNumber, beat, newId, nextMemberNumber, parseStatus, resolveId, runnerAlive, saveTask, type Task } from '../src/tasks.ts';
+import { HEARTBEAT_MS, memberNumber, beat, freeId, idBase, keepMemberNumber, nextMemberNumber, parseStatus, resolveId, runnerAlive, saveTask, type Task } from '../src/tasks.ts';
 import { installSkills, removeSkills, USER_SKILLS } from '../src/skills.ts';
 import { TEMPLATES } from '../src/templates.ts';
 import { codeRoot, home } from '../src/paths.ts';
@@ -132,9 +132,9 @@ describe('tasks', () => {
   });
 
   it('makes short numbered ids and titles from the brief', () => {
-    assert.equal(newId('Fix the Footer Link!', 7), '7-fix-the-footer');
-    assert.equal(newId('Internationalization overhaul', 12), '12-internationaliza', 'one long word is cut at 16 letters');
-    assert.equal(newId('عنوان', 3), '3');
+    assert.equal(idBase('Fix the Footer Link!'), 'fix-the-footer-link');
+    assert.equal(idBase('Internationalization and localization overhaul'), 'internationalization-and', 'words stop at 24 letters');
+    assert.equal(idBase('عنوان'), 'task');
     assert.equal(memberNumber('7-fix-footer'), '7');
     assert.equal(memberNumber('2fa-login-ab12cd34'), null, 'old random ids have no number');
     assert.equal(titleOf('Title: Fix footer\nmore'), 'Fix footer');
@@ -344,5 +344,20 @@ describe('secret files', () => {
   it('flags secret-looking names but not examples', () => {
     for (const p of ['.env', 'app/.env.local', 'keys\\server.pem', 'id_ed25519', 'config/credentials.json', 'secrets.yaml', '.netrc', '.envrc', '.env-prod', '.env_local', '.env.', 'deploy/.ENV.PRODUCTION', '.env.dist']) assert.ok(looksSecret(p), p);
     for (const p of ['.env.example', '.env-sample', '.env_template', '.environment.ts', 'src/env.ts', 'README.md', 'keyboard.ts', 'docs/secrets.md']) assert.ok(!looksSecret(p), p);
+  });
+});
+
+describe('task ids', () => {
+  it('are the title words, with -2, -3 only when the name was taken, and never given twice', () => {
+    const { dir, env } = makeHome();
+    try {
+      assert.equal(freeId('Fix the footer', env), 'fix-the-footer');
+      mkdirSync(join(home(env), 'state', 'tasks', 'fix-the-footer'), { recursive: true });
+      assert.equal(freeId('Fix the footer', env), 'fix-the-footer-2');
+      keepMemberNumber('fix-the-footer-2', env);
+      assert.equal(freeId('Fix the footer', env), 'fix-the-footer-3', 'a cleared id is not reused');
+    } finally {
+      cleanup(dir);
+    }
   });
 });

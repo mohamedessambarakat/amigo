@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join, resolve, sep, win32 } from 'node:path';
+import { resolveExecutable, spawnSyncShim } from './command.ts';
 import { withLock } from './fsx.ts';
 import { cliPath, lockPath } from './paths.ts';
 
@@ -162,6 +163,21 @@ const plainWord = (v: string, what: string): string => {
   if (!/^[A-Za-z0-9._-]+$/.test(v)) throw new Error(`Codex ${what} "${v}" must be letters, digits, dot, dash or underscore`);
   return v;
 };
+
+/**
+ * Wake an idle Codex session with one line through Codex itself (`codex queue`): it reaches the session whether or not its tab is
+ * in front, and leaves whatever the user is typing in its input box alone (tested with Codex 0.177). cmd.exe cannot carry a double
+ * quote or a percent sign in an argument, so those are replaced. Returns null when it was queued, else why not.
+ */
+export function queueMessage(session: string, text: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!validSessionId(session)) return `no Codex session id to queue for (${String(session)})`;
+  const file = resolveExecutable('codex', env);
+  if (!file) return 'codex is not on PATH';
+  const line = text.replace(/\r?\n/g, ' | ').replace(/"/g, "'").replace(/%/g, ' percent');
+  const r = spawnSyncShim(file, ['queue', '--thread', session, '--message', line], { encoding: 'utf8', env, timeout: 30_000, windowsHide: true });
+  if (r.error) return r.error.message;
+  return r.status === 0 ? null : (r.stderr || r.stdout || `codex queue exited ${r.status}`).trim().split(/\r?\n/).at(-1) ?? 'codex queue failed';
+}
 
 /** Codex's session ids are UUIDs; a hook's value is checked before it is ever put on a command line. */
 export const validSessionId = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s);
