@@ -13,17 +13,44 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Decides how much testing a change needs. docs/ and LICENSE are read by nothing: no test job runs (skipped counts as green).
+  # prompts/, skills/ and README.md are text the tests check, but no OS changes them: one Linux job. Anything else: the full matrix.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+      run: ${{ steps.pick.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        shell: bash
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          full='{"os":["ubuntu-latest","macos-latest","windows-latest"],"node":["24"],"include":[{"os":"ubuntu-latest","node":"24.3.0"}]}'
+          linux='{"os":["ubuntu-latest"],"node":["24"]}'
+          # A first push or an unknown base: test everything.
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! files=$(git diff --name-only "$BASE...$HEAD"); then
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo "matrix=$full" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "$files"
+          code=$(printf '%s\n' "$files" | grep -Ev '^(docs/|LICENSE$)' || true)
+          other=$(printf '%s\n' "$code" | grep -Ev '^(prompts/|skills/|README\.md$)' || true)
+          if [ -z "$code" ]; then echo "run=false" >> "$GITHUB_OUTPUT"; echo "matrix=$linux" >> "$GITHUB_OUTPUT"
+          elif [ -z "$other" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; echo "matrix=$linux" >> "$GITHUB_OUTPUT"
+          else echo "run=true" >> "$GITHUB_OUTPUT"; echo "matrix=$full" >> "$GITHUB_OUTPUT"; fi
+
   test:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        node: [24]
-        include:
-          # The engines floor in package.json.
-          - os: ubuntu-latest
-            node: 24.3.0
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
