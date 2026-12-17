@@ -28,8 +28,8 @@ describe('README stays in sync with the code', () => {
   it('the agent table matches the built-in templates', () => {
     assert.doesNotThrow(() => validateConfig(JSON.parse(/```json\n([\s\S]*?)```/.exec(readme)?.[1] ?? '')));
     const json = (cell: string) => (cell === 'none' ? undefined : JSON.parse(cell.replace(/^`|`$/g, '')));
-    const rows = [...readme.matchAll(/^\| (Claude Code|Codex|Gemini CLI|Grok) \| (.+?) \| (.+?) \|$/gm)];
-    const names: Record<string, string> = { 'Claude Code': 'claude', Codex: 'codex', 'Gemini CLI': 'gemini', Grok: 'grok' };
+    const rows = [...readme.matchAll(/^\| (Claude Code|Codex) \| (.+?) \| (.+?) \|$/gm)];
+    const names: Record<string, string> = { 'Claude Code': 'claude', Codex: 'codex' };
     assert.equal(rows.length, Object.keys(TEMPLATES).length);
     for (const [, label, lead, member] of rows) {
       const agent = names[label as string] as string;

@@ -79,7 +79,9 @@ describe('Codex profiles', () => {
       assert.deepEqual(first.argv.slice(first.argv.indexOf('-m'), first.argv.indexOf('-m') + 4), ['-m', 'hard-model', '-c', 'model_reasoning_effort=ultra']);
       assert.match(first.profileText, /_hook stop"/);
       assert.match(first.profileText, /trust_level = "trusted"/);
-      assert.equal(runs()[1].stopOut.trim(), '{}', 'a Stop hook answers Codex in JSON');
+      // The task is done inside the Stop hook; the fake records the hook's answer only after it returns.
+      for (const end = Date.now() + 10_000; !runs().some((r) => 'stopOut' in r) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+      assert.equal(runs().find((r) => 'stopOut' in r)?.stopOut.trim(), '{}', 'a Stop hook answers Codex in JSON');
       assert.equal(getTask(id, env)!.sessionId, '0190a3c4-1111-7222-8333-944455556666', 'the session id from the first hook is kept');
 
       // A relaunch resumes that session with only the new message.
@@ -133,7 +135,7 @@ describe('model choice', () => {
 describe('setup', () => {
   it('asks for the name, memory folder, lead and every category, re-asking until an answer is valid', async () => {
     const config = validateConfig({ agents });
-    const answers = ['Sam', '~/notes/memory', 'gemini:x', 'codex:gpt-x:low', 'claude:haiku:ultra', 'claude:haiku:low', '', 'codex:sol:ultra, claude:opus:high', ''];
+    const answers = ['Sam', '~/notes/memory', 'other:x', 'codex:gpt-x:low', 'claude:haiku:ultra', 'claude:haiku:low', '', 'codex:sol:ultra, claude:opus:high', ''];
     const asked: string[] = [];
     const said: string[] = [];
     const next = await setupConfig(config, async (q, fallback) => (asked.push(`${q} [${fallback}]`), answers.shift() ?? ''), (s) => said.push(s), { memoryDir: '' });
@@ -142,7 +144,7 @@ describe('setup', () => {
     assert.deepEqual(next.lead, { agent: 'codex', model: 'gpt-x', effort: 'low' });
     assert.deepEqual(next.categories!.simple.use, [{ agent: 'claude', model: 'haiku', effort: 'low', bestFor: DEFAULT_CATEGORIES.simple.use[0]!.bestFor }]);
     assert.deepEqual(next.categories!.hard.use.map((p) => p.agent), ['codex', 'claude']);
-    assert.ok(said.some((s) => /gemini" is not a configured agent/.test(s)) && said.some((s) => /claude takes effort low, medium, high, xhigh, max, not "ultra"/.test(s)), said.join('\n'));
+    assert.ok(said.some((s) => /other" is not a configured agent/.test(s)) && said.some((s) => /claude takes effort low, medium, high, xhigh, max, not "ultra"/.test(s)), said.join('\n'));
     assert.throws(() => parseUse('', { agents }, []), /at least one model/);
   });
 });
