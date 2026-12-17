@@ -346,4 +346,4 @@ Tests run the real CLI against a fake agent (`test/fake-agent.mjs`), a fake GitH
 | `roles/` | The built-in roles a crew member can be spawned as (`spawn --role`) |
 | `skills/` | mate's agent-only playbooks (`agent/`) and your slash commands (`user/`) |
 | `test/` | Unit tests, end-to-end tests and the fakes |
-| `docs/` | Images for this README, plans (`docs/plans/`) and research (`docs/research/`) |
+| `docs/` | Images for this README, plans (`docs/plans/`), research (`docs/research/`) and design mockups (`docs/design/`); the design system itself is `DESIGN.md` |

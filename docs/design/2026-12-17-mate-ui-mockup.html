@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mate</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+  :root { --prop: #0a0a0a; --bg: #fff; --fg: #0a0a0a; --card: #fff; --line: #e8e8e8; --muted: #5c5c5c; --soft: #f4f4f4; --accent: #e5484d; --ease: cubic-bezier(.2,.8,.2,1); --t1: 160ms; --t2: 280ms; --t3: 520ms; }
+  .dark { --prop: #e8e8e8; --bg: #0a0a0a; --fg: #f5f5f5; --card: #111; --line: #242424; --muted: #a3a3a3; --soft: #1a1a1a; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font-family: Geist, system-ui, sans-serif; background: var(--bg); color: var(--fg); transition: background var(--t2), color var(--t2); }
+  .app { max-width: 1040px; margin: 0 auto; padding: 28px 28px 60px; }
+  .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; gap: 12px; }
+  .brand { font-size: 22px; font-weight: 600; letter-spacing: -.02em; }
+  .meta { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; display: flex; gap: 8px; align-items: center; }
+  .live { width: 7px; height: 7px; border-radius: 50%; background: var(--fg); display: inline-block; margin-right: 6px; animation: pulse 2s ease-in-out infinite; }
+  .icon-btn { font: inherit; color: var(--muted); background: none; border: 1px solid var(--line); border-radius: 999px; height: 30px; min-width: 30px; padding: 0 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .icon-btn:hover { color: var(--fg); }
+  h2 { font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; display: flex; gap: 8px; align-items: center; }
+  .count { background: var(--accent); color: #fff; border-radius: 999px; padding: 1px 8px; font-size: 11px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+  section { margin-bottom: 36px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+
+  /* Message mate */
+  .talk { display: flex; gap: 8px; margin-bottom: 32px; }
+  .talk input { flex: 1; }
+
+  .ask { border-color: var(--accent); display: grid; grid-template-columns: auto 1fr; gap: 14px; margin-bottom: 10px; animation: drop var(--t3) var(--ease) both; }
+  .ask.leaving { animation: leave var(--t2) var(--ease) both; }
+  .ask h3 { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+  .ask p { color: var(--muted); font-size: 14px; line-height: 1.5; margin-bottom: 14px; max-width: 70ch; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn { font: inherit; font-size: 14px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--fg); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; transition: transform var(--t1) var(--ease), opacity var(--t1); }
+  .btn:active { transform: scale(.96); }
+  .btn.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .btn[aria-busy="true"] { opacity: .6; pointer-events: none; }
+  input { font: inherit; font-size: 14px; flex: 1; min-width: 200px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .empty { color: var(--muted); font-size: 14px; display: flex; gap: 10px; align-items: center; padding: 6px 0 14px; animation: enter var(--t3) var(--ease) both; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 12px; }
+  .crew { display: flex; flex-direction: column; gap: 10px; animation: enter var(--t3) var(--ease) both; transition: border-color var(--t2), transform var(--t1) var(--ease); cursor: pointer; text-align: left; font: inherit; color: inherit; }
+  .crew:hover { border-color: var(--muted); }
+  .crew:active { transform: scale(.985); }
+  .crew.leaving { animation: leave var(--t3) var(--ease) both; }
+  .crew.waiting { border-color: var(--accent); }
+  .head { display: flex; gap: 12px; align-items: center; }
+  .name { font-weight: 600; font-size: 15px; line-height: 1.3; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .says { position: relative; background: var(--soft); border-radius: 10px; padding: 7px 10px; font-size: 13px; line-height: 1.4; animation: tick var(--t2) var(--ease) both; }
+  .says::before { content: ""; position: absolute; top: -5px; left: 16px; width: 10px; height: 10px; background: var(--soft); transform: rotate(45deg); border-radius: 2px; }
+  .doing { font-size: 12px; color: var(--muted); min-height: 1.3em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .now { display: inline-block; animation: tick var(--t2) var(--ease) both; }
+  .state { font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 8px; }
+  .waiting .state { color: var(--accent); }
+  .bar { height: 2px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--fg); width: 0; transition: width var(--t3) var(--ease); }
+  .pr { font-size: 13px; color: var(--fg); text-underline-offset: 3px; }
+
+  /* Faces: the only colour besides "needs you". The expression is the status, the prop is the role. */
+  .face { width: 44px; height: 44px; flex: none; overflow: visible; }
+  .big .face { width: 64px; height: 64px; }
+  .skin { fill: var(--c); transform-box: fill-box; transform-origin: 50% 100%; }
+  .eye { fill: #0a0a0a; transform-box: fill-box; transform-origin: center; }
+  .pupils { transition: transform var(--t2) var(--ease); }
+  .mouth { stroke: #0a0a0a; stroke-width: 2; fill: none; stroke-linecap: round; }
+  .x { display: none; stroke: #0a0a0a; stroke-width: 2; stroke-linecap: round; }
+  .acc { display: none; }
+  .r-designer .acc-designer, .r-debugger .acc-debugger, .r-enduser .acc-enduser, .r-reviewer .acc-reviewer, .r-researcher .acc-researcher, .r-backend .acc-backend { display: inline; }
+  .acc .p { fill: var(--prop); } .acc .ps { stroke: var(--prop); } .ink { fill: #0a0a0a; } .ink-line { fill: none; stroke: #0a0a0a; stroke-width: 2; stroke-linecap: round; }
+  .glass { fill: #ffffff55; stroke: #0a0a0a; stroke-width: 1.6; }
+  .dark .ink { fill: #f5f5f5; } .dark .ink-line { stroke: #f5f5f5; }
+  .acc-designer .ink, .acc-reviewer *, .acc-backend .ink-line { fill-opacity: 1; }
+  .working .eye { animation: blink 4.2s infinite; }
+  .working .pupils { animation: read 2.4s ease-in-out infinite; }
+  .waiting .pupils { transform: translateY(-3px); }
+  .waiting .skin, .waiting .acc { animation: wave 1.8s var(--ease) infinite; transform-box: view-box; transform-origin: 20px 40px; }
+  .done .skin { animation: hop 600ms var(--ease) 2; }
+  .failed .pupils { display: none; }
+  .failed .x { display: block; }
+  .failed .skin { animation: shake 400ms var(--ease) 1; }
+  .queued .face { opacity: .45; }
+  .queued .eye { transform: scaleY(.15); }
+
+  /* Activity */
+  .activity ul { padding: 0; }
+  .activity li { list-style: none; display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 14px; animation: enter var(--t3) var(--ease) both; }
+  .activity li.seen { color: var(--muted); }
+  .activity time { color: var(--muted); font-size: 12px; min-width: 44px; font-variant-numeric: tabular-nums; }
+  .mini { width: 14px; height: 14px; border-radius: 5px; background: var(--c); flex: none; }
+  .activity .divider { list-style: none; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--accent); padding: 6px 0; border: 0; }
+  .activity .divider::after { content: ""; flex: 1; height: 1px; background: var(--accent); opacity: .35; }
+
+  /* Crew detail */
+  .scrim { position: fixed; inset: 0; background: #0006; opacity: 0; pointer-events: none; transition: opacity var(--t2); }
+  .scrim.open { opacity: 1; pointer-events: auto; }
+  .sheet { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100%); background: var(--bg); border-left: 1px solid var(--line); padding: 24px; overflow: auto; transform: translateX(100%); transition: transform var(--t2) var(--ease); display: flex; flex-direction: column; gap: 20px; }
+  .sheet.open { transform: none; }
+  .sheet:focus { outline: none; }
+  .sheet .big { display: flex; gap: 14px; align-items: center; }
+  .sheet h3 { font-size: 18px; font-weight: 600; }
+  .sheet h4 { font-size: 12px; font-weight: 500; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 8px; }
+  .sheet .close { margin-left: auto; align-self: flex-start; }
+  .brief { font-size: 14px; line-height: 1.55; color: var(--fg); background: var(--soft); border-radius: 10px; padding: 12px 14px; }
+  .log { padding: 0; font-size: 13px; }
+  .log li { list-style: none; display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .log time { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 40px; }
+  .files { padding: 0; font-family: "Geist Mono", monospace; font-size: 12px; }
+  .files li { list-style: none; padding: 4px 0; display: flex; justify-content: space-between; }
+  .files .plus { color: #1a7f37; } .files .minus { color: var(--accent); }
+  .dark .files .plus { color: #3fb950; }
+
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px; display: flex; gap: 8px; align-items: center; animation: toast 2.6s var(--ease) both; z-index: 10; }
+  .i { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  @keyframes enter { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+  @keyframes leave { to { opacity: 0; transform: translateY(-6px) scale(.97); } }
+  @keyframes drop { 0% { opacity: 0; transform: translateY(-10px); } 60% { transform: translateY(2px); } }
+  @keyframes tick { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+  @keyframes read { 0%, 100% { transform: translateX(-1.5px); } 50% { transform: translateX(1.5px); } }
+  @keyframes wave { 0%, 100% { transform: rotate(0); } 15% { transform: rotate(-8deg); } 30% { transform: rotate(6deg); } 45% { transform: rotate(0); } }
+  @keyframes hop { 40% { transform: translateY(-6px) scale(1.05); } }
+  @keyframes shake { 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
+  @keyframes pulse { 50% { opacity: .25; } }
+  @keyframes toast { 0% { opacity: 0; transform: translate(-50%, 10px); } 10%, 85% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; transform: translate(-50%, 6px); } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; } }
+  @media (max-width: 560px) { .app { padding: 20px 16px 48px; } .talk { flex-wrap: wrap; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12m0-6.5v-1a1.5 1.5 0 0 1 3 0V12m0-5.5a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-12.6 4.2L3 15.5a1.6 1.6 0 0 1 2.4-2L8 15"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v9.5M8.5 6H13a5 5 0 0 1 5 5v4.5"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-bell-off" viewBox="0 0 24 24"><path d="M8.7 3.4A6 6 0 0 1 18 8c0 3.5.8 5.8 1.6 7.2M17 17H3s3-2 3-9c0-.8.2-1.6.4-2.3"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0M2 2l20 20"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></symbol>
+</svg>
+
+<template id="t-face"><svg class="face" viewBox="0 0 40 40" aria-hidden="true">
+  <rect class="skin" x="2" y="2" width="36" height="36" rx="13"/>
+  <g class="pupils"><ellipse class="eye" cx="14" cy="17" rx="2.4" ry="3"/><ellipse class="eye" cx="26" cy="17" rx="2.4" ry="3"/></g>
+  <g class="x"><path d="M11 14l5 5M16 14l-5 5M23 14l5 5M28 14l-5 5"/></g>
+  <path class="mouth"/>
+  <g class="acc acc-designer"><path d="M3 9 Q12 -5 33 1 Q35 6 30 8 Q16 12 3 9Z" class="p"/><path d="M22 -2.5 l1.5 3.5" class="ps" stroke-width="2.2" stroke-linecap="round"/></g>
+  <g class="acc acc-debugger"><circle cx="30" cy="29" r="7" fill="#ffffffaa" class="ps" stroke-width="2.4"/><path d="M35 34 41.5 40.5" class="ps" stroke-width="3.2" stroke-linecap="round"/></g>
+  <g class="acc acc-enduser"><rect x="28" y="20" width="12" height="20" rx="2.5" class="p"/><rect x="30" y="23" width="8" height="13" rx="1" style="fill:var(--bg)"/></g>
+  <g class="acc acc-reviewer"><circle class="glass" cx="14" cy="17" r="5"/><circle class="glass" cx="26" cy="17" r="5"/><path d="M19 17h2M9 16 5 14M31 16l4-2" class="ps" stroke-width="1.6" fill="none" stroke-linecap="round"/></g>
+  <g class="acc acc-researcher"><path d="M22 30 l9 -3 l9 3 v11 l-9 -3 l-9 3z" fill="#fff" class="ps" stroke-width="2" stroke-linejoin="round"/><path d="M31 27v11" class="ps" stroke-width="1.6"/></g>
+  <g class="acc acc-backend"><path d="M4 18 Q4 1 20 1 Q36 1 36 18" fill="none" class="ps" stroke-width="2.4" stroke-linecap="round"/><rect x="1" y="15" width="5" height="9" rx="2" class="p"/><rect x="34" y="15" width="5" height="9" rx="2" class="p"/></g>
+</svg></template>
+<template id="t-crew"><button type="button" class="card crew"><div class="head"><span class="f"></span><div><div class="name"></div><div class="sub"></div></div></div><div class="says"></div><div class="doing"><span class="now"></span></div><div class="bar"><i></i></div><div class="state"></div></button></template>
+<template id="t-ask"><div class="card ask waiting"><div class="f"></div><div><h3></h3><p></p><div class="row"><button class="btn primary approve"><span>Approve</span></button><input placeholder="Or answer in your own words…" aria-label="Your answer"><button class="btn send">Send</button></div></div></div></template>
+
+<main class="app">
+  <div class="top">
+    <div class="brand">mate</div>
+    <div class="meta"><span><span class="live" aria-hidden="true"></span><span id="summary"></span></span><button class="icon-btn" id="mute" aria-pressed="false"></button><button class="icon-btn" id="theme" aria-label="Switch light or dark"></button></div>
+  </div>
+  <form class="talk" id="talk"><input id="talkText" placeholder="Message mate…" aria-label="Message mate"><button class="btn primary" id="talkSend"><span>Send</span></button></form>
+  <section aria-labelledby="h-ask"><h2 id="h-ask">Needs you <span class="count" id="askCount" hidden></span></h2><div id="asks"></div></section>
+  <section aria-labelledby="h-crew"><h2 id="h-crew">Crew</h2><div class="grid" id="crew"></div></section>
+  <section class="activity" aria-labelledby="h-act"><h2 id="h-act">Activity</h2><ul id="activity"></ul></section>
+</main>
+<div class="scrim" id="scrim"></div>
+<aside class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="d-name" tabindex="-1">
+  <div class="big"><span class="f" id="d-face"></span><div><h3 id="d-name"></h3><div class="sub" id="d-sub"></div></div><button class="icon-btn close" id="d-close" aria-label="Close"></button></div>
+  <div class="row"><button class="btn primary" id="d-focus"><span>Open its terminal</span></button><button class="btn" id="d-msg"><span>Message it</span></button></div>
+  <div><h4>Brief</h4><div class="brief" id="d-brief"></div></div>
+  <div><h4>What it reported</h4><ul class="log" id="d-log"></ul></div>
+  <div><h4>Changed files</h4><ul class="files" id="d-files"></ul></div>
+</aside>
+
+<script>
+// A fake fleet that changes every few seconds, to feel the motion. The real page reads mate's state instead.
+const NS = 'http://www.w3.org/2000/svg';
+const COLORS = ['#f2a65a', '#7cc6a4', '#8fb3f0', '#d99ad8', '#e8d46a', '#f08f8f', '#9ad2e0'];
+const MOUTH = { working: 'M15 27 Q20 28.5 25 27', waiting: 'M18 27 a2 2.4 0 1 0 4 0 a2 2.4 0 1 0 -4 0', done: 'M14 25 Q20 31 26 25', failed: 'M15 28.5 Q20 24.5 25 28.5', queued: 'M16 27 L24 27' };
+const LABEL = { working: ['clock', 'Working'], waiting: ['hand', 'Waiting on you'], done: ['check', 'Ready, checks green'], failed: ['x', 'Failed'], queued: ['clock', 'Queued'] };
+const $ = (id) => document.getElementById(id);
+const clone = (id) => $(id).content.firstElementChild.cloneNode(true);
+function icon(name) { const s = document.createElementNS(NS, 'svg'); s.setAttribute('class', 'i'); s.setAttribute('aria-hidden', 'true'); const u = document.createElementNS(NS, 'use'); u.setAttribute('href', `#i-${name}`); s.append(u); return s; }
+function face(c, state) { const f = clone('t-face'); f.style.setProperty('--c', c.color); f.classList.add(`r-${c.role}`); f.querySelector('.mouth').setAttribute('d', MOUTH[state]); return f; }
+const now = () => new Date().toTimeString().slice(0, 5);
+
+let crew = [
+  { id: 1, name: 'Fix checkout double charge', role: 'debugger', project: 'shop', model: 'Opus', state: 'waiting', progress: .6, says: 'Found it: the payment retry fires twice. The fix needs a new column, so I need your OK.', doing: ['Waiting for your answer'],
+    brief: 'Customers are charged twice when the payment page times out and they retry. Find the cause, fix it with a failing test first.', log: [['21:31', 'Reproduced: two charges after a timeout'], ['21:44', 'Cause: the retry has no idempotency key'], ['21:52', 'Needs a decision: add a column to orders']], files: [['src/payments/retry.ts', 14, 3], ['test/payments.test.ts', 41, 0]] },
+  { id: 2, name: 'Redesign landing hero', role: 'designer', project: 'site', model: 'Opus', state: 'working', progress: .3, says: 'The old headline is too loud; trying a calmer one.', doing: ['Reading DESIGN.md', 'Editing Hero.tsx', 'Screenshot at phone width', 'Tightening the headline'],
+    brief: 'Make the landing hero calmer and clearer, inside the current Mono look.', log: [['21:40', 'Started'], ['21:47', 'Read DESIGN.md and the current hero']], files: [['src/components/Hero.tsx', 28, 19]] },
+  { id: 3, name: 'Use the new signup', role: 'enduser', project: 'site', model: 'Sonnet', state: 'working', progress: .5, says: 'As a first-timer I almost missed the confirm email step.', doing: ['Pass 1: clicking around as a first-timer', 'Pass 2: double-submitting the form', 'Pass 2: refreshing mid-signup'],
+    brief: 'Use the new signup like a real person, then try to break it.', log: [['21:50', 'Pass 1 started'], ['21:56', 'Confirm email step is easy to miss']], files: [] },
+  { id: 4, name: 'Add order export', role: 'backend', project: 'shop', model: 'Codex', state: 'done', progress: 1, says: 'Export works for 10k orders in under 2 s. PR is green.', doing: ['Opened the pull request'], pr: 'github.com/…/shop/pull/42',
+    brief: 'Let shop owners export orders as CSV.', log: [['21:20', 'Started'], ['21:38', 'Tests pass'], ['21:41', 'PR opened, checks green']], files: [['src/orders/export.ts', 96, 0], ['test/export.test.ts', 58, 0]] },
+];
+crew.forEach((c, i) => (c.color = COLORS[i]));
+let asks = [{ id: 1, crew: 1, title: 'Shop checkout: change the orders table?', text: 'The fix for the double-charge bug needs a new column on orders. mate recommends a backward-compatible migration that keeps old rows working.' }];
+let activity = [
+  { t: '21:41', color: COLORS[3], text: 'Add order export is ready, checks green', seen: false },
+  { t: '21:40', color: COLORS[5], text: 'Merged “Fix footer links” on site', seen: true },
+  { t: '21:12', color: COLORS[6], text: 'Enduser failed “New onboarding”: a first-timer got stuck at step 2, fixes sent back', seen: true },
+];
+
+/* Chime: one soft two-note sound when something new needs you. Muting is remembered. */
+let muted = localStorage.getItem('mate-ui-muted') === '1';
+let audio;
+function chime() {
+  if (muted) return;
+  try {
+    audio ??= new AudioContext();
+    [660, 880].forEach((f, i) => { const o = audio.createOscillator(); const g = audio.createGain(); o.type = 'sine'; o.frequency.value = f; const t = audio.currentTime + i * .12; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.08, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .5); o.connect(g).connect(audio.destination); o.start(t); o.stop(t + .55); });
+  } catch {}
+}
+function renderMute() { $('mute').replaceChildren(icon(muted ? 'bell-off' : 'bell')); $('mute').setAttribute('aria-pressed', String(muted)); $('mute').setAttribute('aria-label', muted ? 'Sound off: turn on' : 'Sound on: turn off'); }
+$('mute').onclick = () => { muted = !muted; localStorage.setItem('mate-ui-muted', muted ? '1' : '0'); renderMute(); if (!muted) chime(); };
+
+function renderAsks() {
+  $('askCount').hidden = !asks.length; $('askCount').textContent = asks.length;
+  const box = $('asks');
+  const ids = new Set(asks.map((a) => String(a.id)));
+  [...box.children].forEach((n) => { if (n.dataset.id && !ids.has(n.dataset.id)) { n.classList.add('leaving'); setTimeout(() => n.remove(), 280); } else if (!n.dataset.id && asks.length) n.remove(); });
+  asks.forEach((a) => {
+    if (box.querySelector(`[data-id="${a.id}"]`)) return;
+    const c = crew.find((x) => x.id === a.crew);
+    const n = clone('t-ask'); n.dataset.id = a.id;
+    n.querySelector('.f').append(face(c, 'waiting'));
+    n.querySelector('h3').textContent = a.title; n.querySelector('p').textContent = a.text;
+    const b = n.querySelector('.approve'); b.prepend(icon('check')); b.onclick = () => answer(a, b, 'approved');
+    const s = n.querySelector('.send'); s.onclick = () => { const v = n.querySelector('input').value.trim(); if (v) answer(a, s, v); else n.querySelector('input').focus(); };
+    box.append(n);
+  });
+  if (!asks.length && !box.querySelector('.empty')) setTimeout(() => { if (!asks.length && !box.querySelector('.empty')) { const e = document.createElement('div'); e.className = 'empty'; e.append(icon('check'), 'Nothing needs you. The crew will ask here when it does.'); box.append(e); } }, 300);
+}
+function renderCrew() {
+  const grid = $('crew');
+  const keep = new Set(crew.map((c) => String(c.id)));
+  [...grid.children].forEach((n) => { if (!keep.has(n.dataset.id) && !n.classList.contains('leaving')) { n.classList.add('leaving'); setTimeout(() => n.remove(), 520); } });
+  crew.forEach((c) => {
+    let n = grid.querySelector(`[data-id="${c.id}"]`);
+    if (!n) { n = clone('t-crew'); n.dataset.id = c.id; n.onclick = () => openDetail(c.id); grid.append(n); }
+    if (n.dataset.state !== c.state) { n.querySelector('.f').replaceChildren(face(c, c.state)); n.dataset.state = c.state; const [ic, label] = LABEL[c.state]; n.querySelector('.state').replaceChildren(icon(ic), label); }
+    n.className = `card crew ${c.state}`;
+    n.querySelector('.name').textContent = c.name;
+    n.querySelector('.sub').textContent = `${c.role} · ${c.project} · ${c.model}`;
+    const says = n.querySelector('.says');
+    if (says.textContent !== c.says) { const s = says.cloneNode(); s.textContent = `“${c.says}”`; if (says.textContent !== s.textContent) says.replaceWith(s); }
+    const nowText = c.doing[Math.min(c.step ?? 0, c.doing.length - 1)];
+    const span = n.querySelector('.now');
+    if (span.textContent !== nowText) { const s = span.cloneNode(); s.textContent = nowText; span.replaceWith(s); }
+    n.querySelector('.bar i').style.width = `${Math.round(c.progress * 100)}%`;
+    if (c.pr && !n.querySelector('.pr')) { const a = document.createElement('a'); a.className = 'pr'; a.href = '#'; a.textContent = c.pr; a.onclick = (e) => e.stopPropagation(); n.append(a); }
+  });
+}
+function renderActivity() {
+  const items = [];
+  activity.forEach((a, i) => {
+    // The line sits above the first item seen before, when something newer came in since.
+    if (a.seen && i > 0 && !activity[i - 1].seen) { const d = document.createElement('li'); d.className = 'divider'; d.setAttribute('role', 'separator'); d.textContent = 'New since you last looked'; items.push(d); }
+    const li = document.createElement('li'); if (a.seen) li.className = 'seen';
+    const t = document.createElement('time'); t.textContent = a.t; const m = document.createElement('span'); m.className = 'mini'; m.style.setProperty('--c', a.color); const s = document.createElement('span'); s.textContent = a.text;
+    li.append(t, m, s); items.push(li);
+  });
+  $('activity').replaceChildren(...items);
+}
+function render() { $('summary').textContent = `${crew.filter((c) => c.state === 'working').length} working · ${crew.length} crew`; renderAsks(); renderCrew(); renderActivity(); }
+function toast(text, ic = 'check') { const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.append(icon(ic), text); document.body.append(t); setTimeout(() => t.remove(), 2700); }
+function busy(btn, label) { btn.setAttribute('aria-busy', 'true'); btn.querySelector('span').textContent = label; }
+function answer(a, btn, words) {
+  busy(btn, 'Sending…');
+  setTimeout(() => {
+    asks = asks.filter((x) => x !== a);
+    const c = crew.find((x) => x.id === a.crew); Object.assign(c, { state: 'working', says: words === 'approved' ? 'Got your OK. Writing the migration now.' : 'Got your answer, adjusting the plan.', doing: ['Writing the migration', 'Running the checkout tests'], step: 0 });
+    activity.unshift({ t: now(), color: c.color, text: `You answered “${a.title}”: ${words}` });
+    toast('Sent to mate'); render();
+  }, 600);
+}
+$('talk').onsubmit = (e) => { e.preventDefault(); const v = $('talkText').value.trim(); if (!v) return $('talkText').focus(); busy($('talkSend'), 'Sending…'); setTimeout(() => { $('talkSend').removeAttribute('aria-busy'); $('talkSend').querySelector('span').textContent = 'Send'; $('talkText').value = ''; toast('Sent to mate'); }, 500); };
+
+/* Crew detail sheet */
+let lastFocus;
+function openDetail(id) {
+  const c = crew.find((x) => x.id === id); if (!c) return;
+  lastFocus = document.activeElement;
+  $('d-face').replaceChildren(face(c, c.state)); $('d-face').className = `f ${c.state}`;
+  $('d-name').textContent = c.name; $('d-sub').textContent = `${c.role} · ${c.project} · ${c.model} · ${LABEL[c.state][1]}`;
+  $('d-brief').textContent = c.brief;
+  $('d-log').replaceChildren(...c.log.map(([t, s]) => { const li = document.createElement('li'); const tt = document.createElement('time'); tt.textContent = t; li.append(tt, s); return li; }));
+  $('d-files').replaceChildren(...(c.files.length ? c.files.map(([f, p, m]) => { const li = document.createElement('li'); const n = document.createElement('span'); n.textContent = f; const d = document.createElement('span'); const pl = document.createElement('span'); pl.className = 'plus'; pl.textContent = `+${p} `; const mi = document.createElement('span'); mi.className = 'minus'; mi.textContent = `−${m}`; d.append(pl, mi); li.append(n, d); return li; }) : [Object.assign(document.createElement('li'), { textContent: 'No changes yet.' })]));
+  $('sheet').classList.add('open'); $('scrim').classList.add('open'); $('sheet').focus();
+}
+function closeDetail() { $('sheet').classList.remove('open'); $('scrim').classList.remove('open'); lastFocus?.focus(); }
+$('d-close').append(icon('x')); $('d-close').onclick = closeDetail; $('scrim').onclick = closeDetail;
+$('d-focus').prepend(icon('term')); $('d-focus').onclick = () => toast('Its terminal tab is in front in herdr', 'term');
+$('d-msg').prepend(icon('send')); $('d-msg').onclick = () => { closeDetail(); $('talkText').value = `To ${$('d-name').textContent}: `; $('talkText').focus(); };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('sheet').classList.contains('open')) closeDetail(); });
+
+$('theme').append(icon('moon')); $('theme').onclick = () => document.documentElement.classList.toggle('dark');
+if (matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.classList.add('dark');
+
+let tick = 0;
+setInterval(() => {
+  tick++;
+  crew.forEach((c) => { if (c.state === 'working') { c.step = ((c.step ?? 0) + 1) % c.doing.length; c.progress = Math.min(.95, c.progress + .1); } });
+  if (tick === 3) { const c = crew.find((x) => x.id === 2); Object.assign(c, { state: 'done', progress: 1, says: 'Calmer headline, same layout. Screens at phone and desktop look right.', doing: ['Opened the pull request'], step: 0, pr: 'github.com/…/site/pull/17' }); c.log.push([now(), 'PR opened, checks green']); activity.unshift({ t: now(), color: c.color, text: 'Redesign landing hero is ready, checks green' }); toast('Redesign landing hero is ready'); }
+  if (tick === 5) { const c = crew.find((x) => x.id === 4); activity.unshift({ t: now(), color: c.color, text: `Merged “${c.name}” on ${c.project}` }); crew = crew.filter((x) => x !== c); toast('Merged Add order export', 'merge'); }
+  if (tick === 6) { const c = { id: 5, name: 'Review the export PR', role: 'reviewer', project: 'shop', model: 'Opus', state: 'queued', progress: 0, says: 'I will check the export against its brief once a slot frees up.', doing: ['In the queue, 1 ahead'], color: COLORS[4], brief: 'Check the export change before it lands.', log: [[now(), 'Queued']], files: [] }; crew.push(c); activity.unshift({ t: now(), color: c.color, text: 'Spawned a reviewer for the export PR' }); }
+  if (tick === 7) { const c = crew.find((x) => x.id === 3); Object.assign(c, { state: 'waiting', says: 'Should a second signup with the same email log in or show an error?', doing: ['Waiting for your answer'], step: 0 }); asks.push({ id: 2, crew: 3, title: 'Signup: same email twice?', text: 'A second signup with an existing email currently shows a blank page. Should it log the person in, or say the email is taken?' }); chime(); }
+  if (tick === 8) Object.assign(crew.find((x) => x.id === 5), { state: 'working', says: 'Reading the diff against the brief.', doing: ['Reading the diff', 'Running the export tests'], step: 0, progress: .1 });
+  render();
+}, 2400);
+renderMute(); render();
+</script>
+</body>
+</html>
