@@ -378,7 +378,7 @@ describe('backlog transitions', () => {
 });
 
 describe('user holds', () => {
-  it('hold creates or holds an item, keeps its stamp, defers with --until, and answer records his words', () => {
+  it('hold creates or holds an item, keeps its stamp, defers with --until, and answer records their words', () => {
     const { dir, env } = makeHome();
     try {
       assert.match(cli(env, ['hold', 'pick-db', '--reason', 'postgres or sqlite?']).err, /pass --title/);
@@ -387,7 +387,7 @@ describe('user holds', () => {
       const first = item(env, 'pick-db') as BacklogItem;
       assert.deepEqual([first.kind, first.repo, first.holdKind, first.holdReason], ['boss', 'repo', 'captain', 'postgres or sqlite?']);
       const stamp = first.body.split('\n')[0];
-      assert.match(stamp ?? '', /^user hold set: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+      assert.match(stamp ?? '', /^User hold set: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
       assert.equal(cli(env, ['hold', 'pick-db', '--reason', 'later', '--until', '2099-01-01']).code, 0);
       assert.equal(item(env, 'pick-db')?.body.split('\n')[0], stamp, 'repeating an active hold keeps its stamp');
       assert.equal(item(env, 'pick-db')?.holdUntil, '2099-01-01');
@@ -544,11 +544,11 @@ describe('against the real tasks-axi', { skip: realAxi ? false : 'tasks-axi is n
       holdForUser('db-call', { reason: 'pick (a) or "b"?\nsecond line', title: 'title, with "quotes"', project: 'repo' }, env);
       const it = listItems(env).find((i) => i.id === 'db-call') as BacklogItem;
       assert.deepEqual([it.title, it.state, it.kind, it.repo, it.holdKind, it.holdReason], ['title, with "quotes"', 'queued', 'boss', 'repo', 'captain', 'pick (a) or "b"?\nsecond line']);
-      assert.match(it.body, /^user hold set: /);
+      assert.match(it.body, /^User hold set: /);
       answerUser('db-call', 'b, "obviously"', {}, env);
       const done = listItems(env).find((i) => i.id === 'db-call') as BacklogItem;
       assert.equal(done.state, 'done');
-      assert.match(done.body, /user decision:\nb, "obviously"/);
+      assert.match(done.body, /User decision:\nb, "obviously"/);
       assert.match(readFileSync(join(dir, 'home', 'data', 'backlog.md'), 'utf8'), /## Done/);
     } finally {
       cleanup(dir);

@@ -11,7 +11,7 @@ describe('end to end with a fake agent', () => {
     const { dir, env } = makeHome();
     try {
       const repo = makeRepo(join(dir, 'my app'));
-      assert.equal(cli(env, ['add', repo, '--mode', 'local-only']).code, 0);
+      assert.equal(cli(env, ['add', repo, '--mode', 'local-only', '--no-yolo']).code, 0);
       assert.match(cli(env, ['projects']).out, /my-app  \[local-only\]  .*projects[\\/]my-app  \(clone, from /);
 
       const spawned = cli(env, ['spawn', '--project', 'my-app'], 'Title: Write the file\nMODE:question\nDone when: member-output.txt exists');

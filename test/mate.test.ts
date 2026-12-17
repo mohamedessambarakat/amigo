@@ -459,7 +459,7 @@ describe('the briefing text in the instructions', () => {
       const none = cli(env, ['brief', '--agent', 'fake']);
       assert.doesNotMatch(none.out, /live checks/i, 'no origin on GitHub: no live checks, no mention');
       // A restart carries in-flight work on under its recorded authority; only the user's own decisions are asked.
-      assert.match(none.out, /A restart is a non-event: reconcile each open task from its records, then carry on with every in-flight task's next step under the authority already recorded for it/);
+      assert.match(none.out, /A restart is a non-event: reconcile each open task from its records and carry on with every in-flight task's next step under the authority already recorded for it/);
       assert.doesNotMatch(none.out, /Then wait for the user/);
       git(cloneOf(env, 'repo'), 'remote', 'set-url', 'origin', 'https://github.com/example/repo.git');
       const some = cli(env, ['brief', '--agent', 'fake']);

@@ -226,7 +226,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       git(dir, 'clone', '-q', bare, live);
       const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, FAKE_GH_ORIGIN: bare, MATE_MERGE_RETRY_MS: '50' };
       const source = githubSource(bare);
-      assert.equal(cli(env, ['add', source, '--name', 'repo', '--mode', 'direct-PR', '--live', live]).code, 0);
+      assert.equal(cli(env, ['add', source, '--name', 'repo', '--mode', 'direct-PR', '--no-yolo', '--live', live]).code, 0);
       const clone = cloneOf(env, 'repo');
 
       // A crew member that reports its PR without pushing is refused, and reads blocked with the reason.
@@ -366,7 +366,7 @@ describe('direct-PR delivery, merge and cleanup', () => {
       const repo = makeRepo(join(dir, 'repo'));
       const bare = addOrigin(dir, repo);
       const env = { ...base, ...gh.env, FAKE_GH_PR: prFile, MATE_PR_POLL_SECS: '0', MATE_SIGNAL_GRACE_SECS: '0' };
-      cli(env, ['add', githubSource(bare), '--name', 'repo', '--mode', 'direct-PR']);
+      cli(env, ['add', githubSource(bare), '--name', 'repo', '--mode', 'direct-PR', '--no-yolo']);
       const id = idFrom(cli(env, ['spawn', '--project', 'repo'], BRIEF).out);
       assert.equal((await waitFor(id, env, ['done', 'blocked', 'failed'])).status, 'done');
       const head = git(cloneOf(env, 'repo'), 'rev-parse', branchOf(env, id)).trim();

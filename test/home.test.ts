@@ -73,11 +73,11 @@ describe('projects are clones', () => {
     }
   });
 
-  it('add defaults to no-mistakes, yolo off, and refuses what it must not touch', () => {
+  it('add defaults to no-mistakes, yolo on, and refuses what it must not touch', () => {
     const { dir, env } = makeHome();
     try {
       const { clone } = project(dir, env);
-      assert.deepEqual([loadProjects(env)[0]?.mode, loadProjects(env)[0]?.yolo], ['no-mistakes', false]);
+      assert.deepEqual([loadProjects(env)[0]?.mode, loadProjects(env)[0]?.yolo], ['no-mistakes', true]);
 
       const other = makeRepo(join(dir, 'other'));
       assert.match(cli(env, ['add', other, '--name', 'repo']).err, /already exists, cloned from/);

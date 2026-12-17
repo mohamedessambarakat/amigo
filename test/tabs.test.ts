@@ -724,7 +724,9 @@ describe('Claude Code crew members', () => {
     assert.match(hooks.UserPromptSubmit![0].hooks[0].command, / _hook prompt$/);
     assert.equal(memberSettings(300_000).autoCompactWindow, 300_000, 'a crew member compacts at its own window, whatever the user set for their own sessions');
     assert.ok(!('autoCompactWindow' in memberSettings(0)), "0 leaves the user's own setting");
-    assert.deepEqual(mateSettings(), { crossSessionInbound: 'accept', hooks: mateHooks() }, 'mate accepts messages and runs the supervision hooks: no status line of its own');
+    const lead = mateSettings() as { statusLine: { command: string } };
+    assert.deepEqual({ ...lead, statusLine: undefined }, { crossSessionInbound: 'accept', statusLine: undefined, hooks: mateHooks() }, 'mate accepts messages and runs the supervision hooks');
+    assert.match(lead.statusLine.command, / _statusline$/, "its status line keeps the usage reading, then shows the user's own");
   });
 
   it('keeps the short first prompt and --append-system-prompt-file for direct Claude binaries and Windows .cmd shims, without affecting other agents', () => {
