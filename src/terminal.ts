@@ -281,11 +281,12 @@ export function insideAppTerminal(id: string, runner: Runner = quickRun, pid: nu
   return runsInTerminal(program, pid, platform, runner, unchecked);
 }
 
-/** "<id> · <title>", cut to about 40 characters so it fits a tab. */
-export function herdrLabel(id: string, title: string, max = 40): string {
-  // The tab shows the task's title only: no id and no number (the id is made from the title anyway).
+/** "<role> - <title>" (or the title alone without a role), cut to about 40 characters so it fits a tab. */
+export function herdrLabel(id: string, title: string, role?: string, max = 40): string {
+  // The tab shows the role and the task's title: no id and no number (the id is made from the title anyway).
   const t = title.replace(/\s+/g, ' ').trim() || id;
-  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+  const full = role ? `${role} - ${t}` : t;
+  return full.length > max ? `${full.slice(0, max - 1).trimEnd()}…` : full;
 }
 
 const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;

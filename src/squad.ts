@@ -666,7 +666,7 @@ export function tabEnvArgs(env: NodeJS.ProcessEnv): string[] {
 export function herdrPlacement(t: Task, env: NodeJS.ProcessEnv, mateSpace: string | null): Placement {
   const reviewed = t.reviewOf ? listTasks(env).find((x) => x.id === t.reviewOf)?.endpoint?.space : null;
   const spaces = [reviewed, mateSpace].filter((w, i, all): w is string => Boolean(w) && all.indexOf(w) === i);
-  return { label: herdrLabel(t.id, t.title), ownSpace: Boolean(t.worktree || t.remote), spaces };
+  return { label: herdrLabel(t.id, t.title, t.role ?? (t.reviewOf ? 'reviewer' : undefined)), ownSpace: Boolean(t.worktree || t.remote), spaces };
 }
 
 /**
@@ -792,7 +792,7 @@ function startRemoteMember(t: Task, run: MemberRun, config: Config, env: NodeJS.
     argv: started.argv,
     dir: started.dir,
     env: { ...env, MATE_HOME: home(env) },
-    placement: { label: herdrLabel(t.id, t.title), ownSpace: true, spaces: [] },
+    placement: { label: herdrLabel(t.id, t.title, t.role ?? (t.reviewOf ? 'reviewer' : undefined)), ownSpace: true, spaces: [] },
     machine: t.machine as string,
     remoteLine: started.line,
     remoteArgv: started.argv,
