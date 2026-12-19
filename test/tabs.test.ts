@@ -316,6 +316,9 @@ describe('crew member tabs', () => {
     assert.ok(long.length <= 40 && long.startsWith('Fix the broken') && long.endsWith('…'), long);
     assert.equal(herdrLabel('task', 'two\nlines   here'), 'two lines here');
     assert.equal(herdrLabel('task', '   '), 'task', 'no title: the id');
+    assert.equal(herdrLabel('fix-footer', 'Fix the footer', 'frontend'), 'frontend - Fix the footer', 'the role comes first');
+    const longRole = herdrLabel('fix-footer', 'Fix the broken footer link on the pricing page', 'frontend');
+    assert.ok(longRole.length <= 40 && longRole.startsWith('frontend - Fix') && longRole.endsWith('…'), longRole);
   });
 
   it('places crew members: own space for a worktree, else beside the reviewed crew member, else mate', () => {
